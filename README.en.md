@@ -58,13 +58,17 @@ Want to build it yourself? Jump to [Development](#dev).
 
 ## Pair in three steps
 
-1. Open the pairing panel in AGI Mizar on the computer.
-2. Scan the QR code it shows — or type the pairing code next to it.
-3. Open the app and go.
+1. Install AGI Mizar on the computer, add the `dsh-mizar` plugin inside it, restart DSH.
+2. Sign in to the same account on the computer and on the phone — email, GitHub or Apple.
+3. Open the app and sign in; your computer shows up in the list, tap it and you are connected.
 
-**That's all.** No token, no address, no config file.
+**That's all.** No token, no address, no config file, and no QR code to scan.
 
-On first launch the app asks for notifications and local-network access; **the camera is only requested the moment you tap "Scan"** — asking at launch for something most sessions never use just teaches people to tap "Don't allow" without reading.
+The list comes from your account directory: only computers signed in to the same account, with AGI Mizar running, appear there. Empty list usually means the computer is off or signed in to a different account.
+
+**Self-hosted servers** are picked under Server: type the address, and that mode needs no account — you choose a computer from the list on your server and type the code it shows.
+
+On first launch the app asks for notifications and local-network access.
 
 <a id="features"></a>
 
@@ -111,7 +115,7 @@ On first launch the app asks for notifications and local-network access; **the c
 - **Turn index** (swipe left, or tap the title): one row per turn, like the desktop's turn list. Turns on screen are lit on the timeline, and the thin line under each row is how long that turn took.
 - **The right drawer has three tabs**: turns, subagents, preview. The first two carry the current count; preview lists the files the model delivered.
 - **Connection panel** (tap the pill at the bottom): transport and address, uptime, a live latency curve, and what polling is doing right now. Latency is only measured while the panel is open.
-- **Everything that pops out grows from the button you pressed** — model, context, commands, permissions, new session, refresh progress, settings, switch computer, pairing (the camera opens inside it too). The system share sheet is the only exception.
+- **Everything that pops out grows from the button you pressed** — model, context, commands, permissions, new session, refresh progress, settings, switch computer. The system share sheet is the only exception.
 - **Settings is a directory**: account at the top, then notifications and Live Activities, sending, transport, local agent, local files and cache, community, logs, about. Each row explains itself.
 - **One switch for all haptics.** With Reduce Motion on, every animation becomes a cross-fade; state still changes, nothing moves.
 - **In-app announcements** pushed from the server, with an optional button that opens a settings page; each device sees a given announcement once. **Questionnaires** (Settings → About) pay their reward — 7 days by default — as soon as the server confirms.
@@ -175,7 +179,7 @@ With no computer around, the phone can host the agent itself: the kernel is the 
 
 ## Account and subscription
 
-**The account is optional.** Signed out, everything free still works: pairing, sessions, conversation, approvals, Live Activities, push. Nothing asks you to sign in at launch; the account only exists in Settings.
+**The account is optional, but the official relay needs it.** Signed out you keep two routes — direct LAN and a self-hosted server — and sessions, conversation, approvals and Live Activities all work. Nothing asks you to sign in at launch; the account lives in Settings, plus the one onboarding step that connects a computer.
 
 - **Paid** comes from either an auto-renewing App Store subscription (¥6/month, price read from `product.displayPrice`) or a code granted by an admin; the later expiry wins. Restore and manage-subscription links are right there.
 - **Sign in with Apple** returns no avatar (Apple has no public API for it), so the default is a generated initial; you can pick a photo, kept on this device only.
