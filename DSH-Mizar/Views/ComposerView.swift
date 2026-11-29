@@ -422,8 +422,8 @@ struct ComposerView: View {
         // the tall surface has nothing left to hold and would sit there mostly
         // empty, half a screen of it -- so it folds back to its resting height
         // with the keyboard. Every dismissal is the same fact and takes the
-        // same route here: the chevron, a tap on the conversation, the page
-        // under the title, the sidebar's key.
+        // same route here: the chevron, a tap on the conversation, a toolbar
+        // page under the title, the sidebar's key.
         .onChange(of: focused) { _, isFocused in
             guard !isFocused, expanded else { return }
             withMizarAnimation(.mizarSmooth) { expanded = false }
@@ -1171,6 +1171,7 @@ struct ComposerTextInput: UIViewRepresentable {
         // The draft the screen already holds -- a restored one, or one a
         // command just wrote -- is in the field from the first layout.
         editor.text = text
+        context.coordinator.lastSeenDraft = text
         editor.refreshTokenRendering(force: true)
         return editor
     }
@@ -1219,7 +1220,17 @@ struct ComposerTextInput: UIViewRepresentable {
         editor.accessibilityValue = draft.isEmpty
             ? String(localized: "Ask your agent…")
             : draft
-        if !inserted, !placed, draft != text, editor.markedTextRange == nil {
+        // A draft the screen is *asking* for, which is not the same thing as a
+        // draft that is merely behind. Typing writes the binding from
+        // `textViewDidChange`, but SwiftUI can deliver an update it built
+        // before that write landed, carrying the draft as it stood one or two
+        // keystrokes ago; writing that older value back deletes the characters
+        // just typed and puts the caret at the end -- "my cursor jumped to the
+        // end" was exactly this. A value the screen has already asked for is
+        // therefore not an instruction, and the one it repeats is the stale
+        // one: only a *new* value from outside is written.
+        if !inserted, !placed, draft != text, text != context.coordinator.lastSeenDraft,
+           editor.markedTextRange == nil {
             // A composition in progress is the operator's: the marked text is
             // a candidate being chosen between, and a replacement now takes
             // it away. The write waits for the commit, which comes through
@@ -1233,6 +1244,7 @@ struct ComposerTextInput: UIViewRepresentable {
                 editor.scrollRectToVisible(editor.caretRect(for: caret), animated: false)
             }
         }
+        context.coordinator.lastSeenDraft = text
 
         // A synced skill list that arrived while the field was open is new
         // tokens to draw. The call is a no-op when nothing a pill depends on
@@ -1722,6 +1734,18 @@ final class ComposerTextInputCoordinator: NSObject, UITextViewDelegate, UIGestur
     /// own memory, so `becomeFirstResponder` is asked for once per change
     /// rather than once per update.
     var focused = false
+
+    /// The draft the screen last asked the field to show.
+    ///
+    /// The binding and the field disagree for two different reasons, and only
+    /// one of them is an instruction. Typing writes the binding from
+    /// `textViewDidChange`, but SwiftUI can deliver an update built before that
+    /// write landed, carrying the draft as it stood a keystroke or two ago.
+    /// Writing that value back deletes what was just typed and puts the caret
+    /// at the end of the draft. So the bridge remembers what it has already
+    /// been asked for: a value it has seen is a repeat, not a request, and the
+    /// field is left alone.
+    var lastSeenDraft = ""
 
     init(text: Binding<String>, onFocusChanged: @escaping (Bool) -> Void, onMeasuredHeight: @escaping (CGFloat) -> Void) {
         self.text = text

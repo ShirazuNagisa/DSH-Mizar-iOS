@@ -977,4 +977,55 @@ final class AppFlowTurnLifecycleTests: AppFlowTestBase {
         )
     }
 
+    // MARK: - Typing in the middle
+
+    /// A tap between two characters puts the caret there, and typing leaves it
+    /// there.
+    ///
+    /// It did not: the field rewrote itself from a draft the screen had built
+    /// before the newest keystrokes landed, which deleted what had just been
+    /// typed and put the caret at the end of the draft -- so a sentence typed
+    /// into the middle of a paragraph finished at its end. The draft here is
+    /// longer than the field so the tapped character is real text, not the
+    /// empty tail of the line.
+    func testTypingInTheMiddleLeavesTheCaretThere() {
+        let app = launch(pending: false)
+        expect(app.staticTexts["Refactor the parser and run the tests."], "the conversation never arrived")
+        let field = app.textViews["composer.field"]
+        expect(field, "the composer is missing")
+        focusComposer(field)
+
+        field.typeText(
+            "the first line of a draft that is long enough to wrap\nthe second line\nthe third line",
+        )
+        let drafted = field.value as? String ?? ""
+        XCTAssertTrue(drafted.hasPrefix("the first line"), "the draft never landed")
+
+        // One fifth across the first line: inside the words.
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.15)).tap()
+        Thread.sleep(forTimeInterval: 1)
+        field.typeText("X")
+
+        let value = field.value as? String ?? ""
+        let firstLine = value.components(separatedBy: "\n").first ?? ""
+        XCTAssertTrue(
+            firstLine.contains("X"),
+            "the caret did not stay where the operator put it; the draft reads: \(value)",
+        )
+    }
+
+    /// Put the keyboard in the composer, retrying a tap that landed while the
+    /// page was still moving.
+    private func focusComposer(_ field: XCUIElement, attempts: Int = 4) {
+        for attempt in 0..<attempts {
+            if (field.value(forKey: "hasKeyboardFocus") as? Bool) == true { return }
+            if attempt == 0 {
+                field.tap()
+            } else {
+                field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            Thread.sleep(forTimeInterval: 0.8)
+        }
+    }
+
 }
