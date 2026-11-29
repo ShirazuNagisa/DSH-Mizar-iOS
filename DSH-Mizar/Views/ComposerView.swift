@@ -417,6 +417,17 @@ struct ComposerView: View {
             if onDevice.isEnhancing { onDevice.cancelEnhancement() }
             if onDevice.isRecording { onDevice.cancelHold() }
         }
+        // The expanded composer is the keyboard's shape: it takes every point
+        // above the keys so a long draft is read whole. When the keyboard goes
+        // the tall surface has nothing left to hold and would sit there mostly
+        // empty, half a screen of it -- so it folds back to its resting height
+        // with the keyboard. Every dismissal is the same fact and takes the
+        // same route here: the chevron, a tap on the conversation, the page
+        // under the title, the sidebar's key.
+        .onChange(of: focused) { _, isFocused in
+            guard !isFocused, expanded else { return }
+            withMizarAnimation(.mizarSmooth) { expanded = false }
+        }
         .onAppear {
             configureDesktopEnhancement()
             onDevice.refreshAvailability()
