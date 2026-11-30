@@ -290,3 +290,5 @@ The protocol itself lives in the desktop repository: [`docs/protocol-v1.md`](htt
 Released under the **GNU General Public License v3.0** (GPLv3, SPDX: `GPL-3.0-only`); the full text is in [LICENSE](LICENSE).
 
 There is also an **App Store additional permission** under section 7 of the GPLv3: it allows conveying this program and works based on it through the Apple App Store or TestFlight, resolving the conflict between the GPLv3 and the store's terms, DRM and the section 6 "Installation Information" requirement. The complete corresponding source must still be available under the GPLv3. Full text: [LICENSE-EXCEPTION](LICENSE-EXCEPTION).
+
+<!-- demo -->
