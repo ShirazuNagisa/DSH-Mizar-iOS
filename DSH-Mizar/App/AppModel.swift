@@ -41,31 +41,47 @@ final class AppModel {
     }
 
     private(set) var phase: Phase = .launching
-    /// A Live Activity card that still needs its own sheet: only the overview
-    /// does. A tap on a session card is not a page of its own -- it opens the
-    /// conversation, which is what the operator was looking at on the Lock
-    /// Screen.
+    /// A destination a Live Activity tap once queued for a page of its own.
+    ///
+    /// Nothing presents it any more: the activity shows at most one
+    /// conversation at a time, so a tap opens that conversation and
+    /// ``openLiveActivity(_:)`` always clears this. It stays as the one place
+    /// a queued destination could be recorded, and keeps a stale `.overview`
+    /// from an older widget from ever bringing the drawer back.
     var liveActivityDestination: LiveActivityDestination?
 
-    /// Land a Live Activity tap where the Lock Screen pointed.
+    /// Land a Live Activity tap where the card pointed.
     ///
-    /// A session or approval card names its conversation; selecting it hands
-    /// the tap to the normal shell, so the drawer, the transcript and the
-    /// composer behave exactly as they do after picking the row by hand. The
-    /// overview keeps its sheet: it lists several conversations and has no
-    /// single session to open.
+    /// There is no Live Activity page of its own any more. A session or
+    /// approval card names its conversation; selecting it hands the tap to the
+    /// normal shell, so the drawer, the transcript and the composer behave
+    /// exactly as they do after picking the row by hand.
+    ///
+    /// `.overview` is still sent by a widget from an older build, and by a
+    /// payload with no routable session. With the activity showing at most one
+    /// conversation there is nothing to choose: open the only row when the app
+    /// knows exactly one, otherwise leave the current screen alone.
     func openLiveActivity(_ destination: LiveActivityDestination) {
+        liveActivityDestination = nil
         switch destination {
         case .overview:
-            liveActivityDestination = destination
+            if let only = Self.soleSessionId(in: sessions) {
+                selectedSessionId = only
+            }
         case let .session(_, sessionId), let .approval(_, sessionId, _):
-            // Clear the sheet first: if the app is already showing the
-            // overview, setting the selection under it would leave the sheet
-            // covering the conversation it just opened.
-            liveActivityDestination = nil
             selectedSessionId = sessionId
         }
     }
+
+    /// The conversation a destination that names none should open.
+    ///
+    /// Only an unambiguous list answers: one row is the session the activity
+    /// must have been showing, while two rows are a choice the operator did not
+    /// make by tapping a card.
+    static func soleSessionId(in sessions: [SessionRow]) -> String? {
+        sessions.count == 1 ? sessions.first?.sessionId : nil
+    }
+
     var liveActivityRelayHeaders: [String: String] {
         guard !isSelfHosted else { return pairingHeaders }
         var headers = pairingHeaders

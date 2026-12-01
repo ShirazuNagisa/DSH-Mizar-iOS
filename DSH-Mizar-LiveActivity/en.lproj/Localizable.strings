@@ -21,13 +21,13 @@
 "Allow once" = "Allow once";
 "Reject" = "Reject";
 
-/* Production Live Activity overview and approval queue. */
+/* Production Live Activity focus and approval queue. */
 "Approval" = "Approval";
 "More sessions" = "more sessions";
 "Approval waiting" = "Approval waiting";
 "Sessions" = "sessions";
 "Devices" = "devices";
-"View overview" = "View overview";
+"Open session" = "Open session";
 "Running" = "Running";
 "Waiting for approval" = "Waiting for approval";
 "Waiting for a reply" = "Waiting for a reply";

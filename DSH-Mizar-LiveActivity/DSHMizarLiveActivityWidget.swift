@@ -80,7 +80,10 @@ struct DSHMizarLiveActivityWidget: Widget {
             } minimal: {
                 IslandMinimal(state: state)
             }
-            .widgetURL(LiveActivityLinks.overview())
+            // Tapping the island opens the conversation the card is focused
+            // on, exactly like the Lock Screen card: the activity shows one
+            // session at a time, so there is no page in between any more.
+            .widgetURL(LiveActivityLinks.card(state: state, selected: selected))
             // The expanded island keeps the system's own margins: zeroing them and
             // re-adding the inset per region is what let the content drift outside
             // the shell. Only the compact trailing slot is normalized, so its clock
@@ -252,9 +255,17 @@ private enum LiveActivityLinks {
         ).url
     }
 
+    /// The tap target for the one subject the card draws.
+    ///
+    /// The rule lives in MizarKit next to the destination it produces, so the
+    /// widget and its tests cannot disagree about what "the focus" means.
     static func card(state: LiveActivityState, selected: LiveActivityApproval? = nil) -> URL {
-        if let selected { return approval(selected) }
-        return overview()
+        LiveActivityDestination.focus(state: state, selectedApproval: selected).url
+    }
+
+    /// The tap target for a focus the view has already resolved.
+    static func card(focus: IslandFocus) -> URL {
+        card(state: focus.state, selected: focus.approval)
     }
 }
 
@@ -737,8 +748,8 @@ private struct IslandFocusBody: View {
                 .foregroundStyle(.white.opacity(0.80))
                 .lineLimit(1)
             IslandActionRow(
-                label: String.localized("View overview"),
-                destination: LiveActivityLinks.overview(),
+                label: String.localized("Open session"),
+                destination: LiveActivityLinks.card(focus: focus),
             )
             .padding(.top, 8)
         }
@@ -748,7 +759,7 @@ private struct IslandFocusBody: View {
 
     private var approvalBody: some View {
         let approval = focus.approval
-        let entryLabel = String.localized(exactApprovalURL != nil ? "View approval" : "View overview")
+        let entryLabel = String.localized(exactApprovalURL != nil ? "View approval" : "Open session")
         return VStack(alignment: .leading, spacing: 0) {
             // The approved single-line approval template is 159.3 pt tall at the
             // default type size; a second title line plus the context row would
@@ -772,7 +783,7 @@ private struct IslandFocusBody: View {
 
             IslandActionRow(
                 label: entryLabel,
-                destination: exactApprovalURL ?? LiveActivityLinks.overview(),
+                destination: LiveActivityLinks.card(focus: focus),
                 // The title Text is its own accessibility element; the entry
                 // must not repeat raw approval content in a combined label.
                 accessibilityLabel: entryLabel,
@@ -894,9 +905,9 @@ private struct LiveActivityCard: View {
     }
 
     private var overviewLink: some View {
-        Link(destination: LiveActivityLinks.overview()) {
+        Link(destination: LiveActivityLinks.card(focus: focus)) {
             HStack(spacing: 8) {
-                Text(verbatim: String.localized("View overview"))
+                Text(verbatim: String.localized("Open session"))
                     .font(.headline)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -918,7 +929,7 @@ private struct LiveActivityCard: View {
 
     private var approvalBody: some View {
         let approval = self.approval
-        let entryLabel = String.localized(exactApprovalURL != nil ? "View approval" : "View overview")
+        let entryLabel = String.localized(exactApprovalURL != nil ? "View approval" : "Open session")
         return VStack(alignment: .leading, spacing: isAccessibility ? 6 : 7) {
             // Keep the approval title to the single line the approved card
             // template measures; the context row is what gives way first at
@@ -938,7 +949,7 @@ private struct LiveActivityCard: View {
                     .privacySensitive()
             }
 
-            Link(destination: exactApprovalURL ?? LiveActivityLinks.overview()) {
+            Link(destination: LiveActivityLinks.card(focus: focus)) {
                 HStack(spacing: 8) {
                     Text(verbatim: entryLabel)
                         .font(.headline)
