@@ -37,6 +37,12 @@ import Testing
 @testable import DSH_Mizar
 
 @MainActor
+// Serialized: two of these tests build their own `UIWindow` and measure the
+// frames it draws, and only one window can be key at a time. Running them
+// concurrently let one test take the key window out from under the other, so
+// the loser measured a window nothing was drawing (`isKeyWindow` false,
+// `frames.count` short) -- a failure about the harness, not the composer.
+@Suite(.serialized)
 struct ComposerLanguageSnapshotTests {
     enum Language: String, CaseIterable, Sendable {
         /// 简体中文 -- the app's other language.
@@ -368,7 +374,16 @@ struct ComposerLanguageSnapshotTests {
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
-        try await Task.sleep(for: .seconds(2))
+        // The placement is what this test measures against, and it is not
+        // ready at a fixed instant: the page reads the cache first, then asks
+        // a host that is not there, and a read that has to time out lands
+        // later on a loaded machine than on an idle one. Waiting for the
+        // state instead of sleeping at it keeps the assertion ("revealed
+        // before motion is measured") without racing the clock.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        while state.placement != .ready, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
         let editor = try #require(motionEditor(in: controller.view))
         let binding = try #require(state.expanded)
         print("[session-scroll] placementBeforeTrigger=\(String(describing: state.placement))")
