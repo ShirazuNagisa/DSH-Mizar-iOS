@@ -7800,6 +7800,47 @@ final class AppModel {
         }
     }
 
+    /// Read one session's goal and plan.
+    ///
+    /// Deliberately shaped like ``stats(for:)``: one read, a decoded frame or
+    /// `nil`, and the reason kept beside it for the debug readout. It is
+    /// separate from the conversation read because the goal and the plan belong
+    /// to the session, not to the page, and a page that failed to sync can still
+    /// have a goal to draw.
+    ///
+    /// Not reported through `lastError`. A computer from before the method
+    /// existed answers `NOT_IMPLEMENTED`, which is the ordinary case for most
+    /// paired machines and not something the conversation should announce; the
+    /// cards simply stay empty.
+    ///
+    /// - Parameter sessionId: the session to read.
+    /// - Returns: the frame, or `nil` when it could not be read.
+    func fetchGoalPlan(for sessionId: String) async -> SessionGoalPlanFrame? {
+        guard connection != nil else {
+            goalPlanError = "Not connected to the computer."
+            return nil
+        }
+        do {
+            let frame = try await call(
+                "session.goalPlan",
+                payload: .object(["sessionId": .string(sessionId)]),
+                as: SessionGoalPlanFrame.self,
+            )
+            // An answer about another session is not this session's goal. The
+            // host echoes the id, and a mis-routed frame must not put somebody
+            // else's objective under this conversation.
+            guard frame.sessionId.isEmpty || frame.sessionId == sessionId else {
+                goalPlanError = nil
+                return nil
+            }
+            goalPlanError = nil
+            return frame
+        } catch {
+            goalPlanError = Self.describe(error, authority: host?.authority ?? host?.baseURL)
+            return nil
+        }
+    }
+
     /// Read one session's working-tree figures for the composer's Git capsule.
     ///
     /// Deliberately quieter than ``stats(for:)``: a Git read has no screen of
@@ -8838,6 +8879,14 @@ final class AppModel {
     /// ask" and "there is nothing there" are different answers, and the screen
     /// was giving the second for both.
     private(set) var conversationError: String?
+
+    /// Why the last goal/plan read failed, when it did.
+    ///
+    /// Debug-only, and for the same reason as ``statsError``: "this session has
+    /// no goal" and "the goal could not be read" look identical once the cards
+    /// are absent, and only the second one is worth asking about again. Nothing
+    /// in the UI draws this.
+    private(set) var goalPlanError: String?
 
     /// How a route reads in a log line.
     ///

@@ -3361,6 +3361,12 @@ struct SessionDetailView: View {
         // the failure card is the content -- a message area held transparent
         // for ever is the one answer that is never right.
         settleUnplacedWithoutContent()
+        // The turn is over, and a goal that was running a moment ago may now
+        // have completed a step. Read once more at the end of the refresh, and
+        // again only write what arrived.
+        if let frame = await model.fetchGoalPlan(for: sessionId) {
+            goalPlan.apply(frame)
+        }
     }
 
     /// One pass over everything this screen draws.
@@ -3439,6 +3445,13 @@ struct SessionDetailView: View {
         if let frame = conversationResult.stats {
             stats = frame
             statsSessionId = sessionId
+        }
+        // The session's goal and plan. Written only when an answer arrived: a
+        // computer that is too old to answer, a dropped socket and a session
+        // with no goal all come back as `nil`, and none of them is a reason to
+        // take cards off a screen that already drew them.
+        if let frame = await model.fetchGoalPlan(for: sessionId) {
+            goalPlan.apply(frame)
         }
         // Only replace what is on screen when there is something to replace it
         // with. A read that failed returns the cache rather than nothing, but a

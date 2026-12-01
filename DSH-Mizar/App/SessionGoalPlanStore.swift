@@ -61,6 +61,23 @@ final class SessionGoalPlanStore {
         plans[sessionId] = plan?.steps.isEmpty == true ? nil : plan
     }
 
+    /// Apply the host's answer to `session.goalPlan`.
+    ///
+    /// The frame names its session, so the caller cannot file an answer under
+    /// the wrong conversation; an answer with no id is dropped rather than
+    /// written to the empty key. Everything still goes through ``apply(sessionId:goal:plan:)``
+    /// above -- this is the same door with the frame's fields unwrapped, not a
+    /// second writer.
+    ///
+    /// - Parameter frame: the host's answer.
+    /// - Returns: whether anything was written.
+    @discardableResult
+    func apply(_ frame: SessionGoalPlanFrame) -> Bool {
+        guard !frame.sessionId.isEmpty else { return false }
+        apply(sessionId: frame.sessionId, goal: frame.goal, plan: frame.plan)
+        return true
+    }
+
     #if DEBUG
     /// `-mizarGoalFixture` on the launch arguments puts a demo goal and plan on every
     /// desktop DSH session, and swaps `actions` for ones that edit this store.
