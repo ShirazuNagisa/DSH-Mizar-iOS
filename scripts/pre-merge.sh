@@ -30,8 +30,17 @@ pick_simulator() {
     process.stdin.on("end", () => {
       const preferred = process.argv[1] || "";
       const all = Object.values(JSON.parse(raw).devices || {}).flat();
+      // The canonical device is matched by name across every available
+      // device, not only the ones called "iPhone ...": the references were
+      // recorded on a device named `Mizar Runs`, and filtering by the name
+      // prefix first meant that preference could never be honoured -- the gate
+      // silently fell back to whatever iPhone came first and reported the
+      // mismatch as a snapshot failure.
+      const exact = preferred
+        ? all.find((d) => d && d.isAvailable && d.name === preferred)
+        : undefined;
       const phones = all.filter((d) => d && d.isAvailable && /^iPhone/.test(d.name));
-      const chosen = phones.find((d) => d.name === preferred) || phones[0];
+      const chosen = exact || phones[0];
       if (!chosen) process.exit(1);
       process.stdout.write(chosen.name + "|" + chosen.udid);
       if (preferred && chosen.name !== preferred) {
