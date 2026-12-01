@@ -19,10 +19,11 @@ struct ConversationRow: View {
 
     var body: some View {
         switch item {
-        case .message(let id, .user, let text, _):
+        case .message(let id, .user, let text, let at):
             UserBubble(
                 messageId: id,
                 text: text,
+                at: at,
                 attachments: DeliveredAttachments.attachments(for: text),
             )
         case .message(_, .assistant, let text, _):
@@ -126,6 +127,8 @@ private struct UserBubble: View {
     /// Which message this bubble is, so the menu can name it back.
     let messageId: String
     let text: String
+    /// When it was said, so its menu can date itself.
+    let at: Date
     /// What this phone sent with the prompt, above the words.
     ///
     /// The computer's record carries the text alone, so an attachment that
@@ -175,9 +178,26 @@ private struct UserBubble: View {
             .opacity(activeId == messageId ? 0 : 1)
             .onLongPressGesture(minimumDuration: 0.35, maximumDistance: 10) {
                 presses += 1
-                presenter.open(MessageMenuRequest(id: messageId, text: text, frame: frameBox.frame))
+                presenter.open(MessageMenuRequest(id: messageId, text: text, at: at, frame: frameBox.frame))
             } onPressingChanged: { pressing = $0 }
             .mizarFeedback(.impact(weight: .medium), trigger: presses)
+            #if DEBUG
+            // `-mizarMessageMenuFixture` opens the menu over the first user
+            // bubble that reports a frame, so the overlay can be photographed
+            // and inspected without a finger -- the same idea as the goal
+            // fixture, and just as debug-only.
+            .task {
+                guard ProcessInfo.processInfo.arguments.contains("-mizarMessageMenuFixture"),
+                      DebugMessageMenuFixture.claim()
+                else { return }
+                try? await Task.sleep(for: .milliseconds(1200))
+                guard frameBox.frame != .zero else { return }
+                presses += 1
+                presenter.open(
+                    MessageMenuRequest(id: messageId, text: text, at: at, frame: frameBox.frame),
+                )
+            }
+            #endif
             .accessibilityAction(named: Text("Copy")) { UIPasteboard.general.string = text }
             .accessibilityAction(named: Text("Select Text")) { presenter.select(messageId) }
             // The row is full width and the bubble sits at its trailing edge,

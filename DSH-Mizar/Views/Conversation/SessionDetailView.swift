@@ -523,6 +523,15 @@ struct SessionDetailView: View {
                                 messageMenu = nil
                                 showAnswerReceipt(String(localized: "Copied"))
                             },
+                            onEdit: {
+                                messageMenu = nil
+                                // The same fill the goal card's edit uses: the
+                                // words land in the field, unfocused input is
+                                // opened, and nothing is sent until the operator
+                                // says so. The editor puts the caret at the end.
+                                draft = request.text
+                                composerFocused = true
+                            },
                             onSelect: {
                                 messageMenu = nil
                                 selectingMessageId = request.id

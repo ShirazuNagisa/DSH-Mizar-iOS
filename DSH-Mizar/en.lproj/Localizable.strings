@@ -1156,6 +1156,8 @@
 "Select Text" = "Select Text";
 "Copied" = "Copied";
 "Message actions" = "Message actions";
+"Edit" = "Edit";
+"Share Prompt" = "Share Prompt";
 "Choose a model" = "Choose a model";
 "This model has no thinking levels" = "This model has no thinking levels";
 "Could not switch" = "Could not switch";

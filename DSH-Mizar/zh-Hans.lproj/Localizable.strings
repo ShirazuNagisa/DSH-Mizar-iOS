@@ -1155,9 +1155,11 @@
 "demo.research.reply.time" = "如果优先考虑记录速度，访谈时用一行记下一个要点，会后再按主题归类。";
 "demo.research.reply.evidence" = "如果优先考虑证据可追溯性，在每条观察旁记录来源编号和时间戳，方便队友之后核对。";
 "Copy" = "复制";
-"Select Text" = "选取文本";
+"Select Text" = "选择文本";
 "Copied" = "已复制";
 "Message actions" = "消息操作";
+"Edit" = "编辑";
+"Share Prompt" = "分享提示";
 "Choose a model" = "选择模型";
 "This model has no thinking levels" = "此模型不支持思考强度";
 "Could not switch" = "未能切换";
