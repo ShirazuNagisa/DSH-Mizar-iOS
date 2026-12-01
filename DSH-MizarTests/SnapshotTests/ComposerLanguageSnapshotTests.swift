@@ -305,9 +305,15 @@ struct ComposerLanguageSnapshotTests {
             try await Task.sleep(for: .milliseconds(1200))
             let expansion = samples.frames
             let expansionBase = try #require(expansion.first)
-            let expansionDrift = expansion.map { abs($0.shell.maxY - expansionBase.shell.maxY) }.max() ?? 0
-            print("[composer-motion] \(samples.label) frames=\(expansion.count) bottomDrift=\(expansionDrift)")
-            #expect(expansion.count >= 15)
+            // The keyboard is part of the bottom edge. When an expansion shows
+            // or hides it, the shell moves by the keyboard's height on purpose
+            // -- that frame is the keyboard animating, not the composer
+            // drifting -- so the "bottom stays put" invariant is measured over
+            // the frames that share the first frame's keyboard.
+            let steady = expansion.filter { $0.keyboard == expansionBase.keyboard }
+            let expansionDrift = steady.map { abs($0.shell.maxY - expansionBase.shell.maxY) }.max() ?? 0
+            print("[composer-motion] \(samples.label) frames=\(expansion.count) steady=\(steady.count) bottomDrift=\(expansionDrift)")
+            #expect(steady.count >= 15, "the expansion must be sampled with a settled keyboard")
             #expect(expansionDrift <= 1, "expansion must keep bottom fixed")
             // Key is not ours to promise in a test host; what the measurement
             // needs is a window that is still on screen and still drawing.
