@@ -80,32 +80,47 @@ struct SettingsDirectoryTests {
         )
     }
 
-    /// The files shelf can empty both stores and read the sessions again.
+    /// The files shelf can empty both stores and rebuild the sessions from the
+    /// computer, in place.
     ///
-    /// The button is pinned where it lives and the model call behind it is
-    /// pinned in the model: a row that exists but calls nothing is exactly the
-    /// kind of setting this screen refuses to have.
-    @Test("the files shelf can reload everything it kept about the sessions")
-    func filesShelfCanReloadTheSessions() throws {
+    /// The button is pinned where it lives, the model call behind it is pinned
+    /// in the model, and the progress block is pinned where it is declared: a
+    /// row that exists but calls nothing, or a rebuild whose progress lives in
+    /// the page rather than the model (and so dies with it), is exactly the kind
+    /// of setting this screen refuses to have.
+    @Test("the files shelf can rebuild everything it kept about the sessions")
+    func filesShelfCanRebuildTheSessions() throws {
         try AppSourceContract.expectIdentifiers(
-            ["settings.sessions.reload"],
+            ["settings.sessions.rebuild"],
             in: "DSH-Mizar/Views/Settings/FilesSettingsView.swift",
         )
         try AppSourceContract.expectFragments(
             [
-                "model.clearSessionDataAndReload()",
-                #"String(localized: "%lld sessions loaded")"#,
+                "model.rebuildLocalSessionData()",
+                "SessionRebuildStatusView(",
             ],
             in: "DSH-Mizar/Views/Settings/FilesSettingsView.swift",
-            describing: "what the reload reports",
+            describing: "what the rebuild start and its progress are",
+        )
+        try AppSourceContract.expectIdentifiers(
+            [
+                "settings.sessions.progress",
+                "settings.sessions.phase",
+                "settings.sessions.count",
+                "settings.sessions.done",
+                "settings.sessions.retry",
+            ],
+            in: "DSH-Mizar/Views/Settings/SessionRebuildStatusView.swift",
         )
         try AppSourceContract.expectFragments(
             [
+                "func rebuildLocalSessionData()",
                 "func clearSessionDataAndReload() async -> MetadataReload",
                 "await indexStore.clear()",
+                "var sessionRebuild: SessionRebuildProgress? { sessionRebuildCoordinator.progress }",
             ],
             in: "DSH-Mizar/App/AppModel.swift",
-            describing: "the reload itself",
+            describing: "the rebuild itself",
         )
     }
 }

@@ -926,12 +926,25 @@
 "Export a diagnostic log for one problem." = "Export a diagnostic log for one problem.";
 "Version, source code, credits and the developer tools." = "Version, source code, credits and the developer tools.";
 
-/* Files & Cache: throwing away the stored sessions and reading them again. */
+/* Files & Cache: throwing away the stored sessions and rebuilding them from the computer. */
 "Session data" = "Session data";
-"Reload all local session data" = "Reload all local session data";
-"Deletes the conversations, the session list and the workspaces this phone kept, then reads them from your computer again. Nothing on the computer changes." = "Deletes the conversations, the session list and the workspaces this phone kept, then reads them from your computer again. Nothing on the computer changes.";
-"Everything this phone kept about your sessions is deleted first, then read again from your computer. Your account and your settings are kept." = "Everything this phone kept about your sessions is deleted first, then read again from your computer. Your account and your settings are kept.";
-"Reload" = "Reload";
+"Rebuild all local session data" = "Rebuild all local session data";
+"Deletes the conversations, the session list and the workspaces this phone kept, then reads them from your computer again and rebuilds every conversation page. Nothing on the computer changes." = "Deletes the conversations, the session list and the workspaces this phone kept, then reads them from your computer again and rebuilds every conversation page. Nothing on the computer changes.";
+"Everything this phone kept about your sessions is deleted first, then read and rebuilt from your computer. Your account and your settings are kept." = "Everything this phone kept about your sessions is deleted first, then read and rebuilt from your computer. Your account and your settings are kept.";
+"Rebuild" = "Rebuild";
+"Rebuilding local session data" = "Rebuilding local session data";
+"Clearing the local cache" = "Clearing the local cache";
+"Reading the session list" = "Reading the session list";
+"Rebuilding conversation pages %lld/%lld" = "Rebuilding conversation pages %lld/%lld";
+"Rebuilding conversation pages %lld/%lld · %@" = "Rebuilding conversation pages %lld/%lld · %@";
+"Writing the local index" = "Writing the local index";
+"%lld/%lld · %lld s elapsed" = "%lld/%lld · %lld s elapsed";
+"%lld/%lld · %lld min %lld s elapsed" = "%lld/%lld · %lld min %lld s elapsed";
+"%lld sessions rebuilt" = "%lld sessions rebuilt";
+"The session list and every conversation page now match your computer." = "The session list and every conversation page now match your computer.";
+"Leave this page" = "Leave this page";
+"Your computer did not answer. The %lld sessions already rebuilt were kept." = "Your computer did not answer. The %lld sessions already rebuilt were kept.";
+"Retry" = "Retry";
 
 /* Questionnaires, in the settings sheet and in the banner that announces one. */
 "Questionnaires" = "Questionnaires";
@@ -1176,3 +1189,4 @@
 "Editing goal" = "Editing goal";
 "Cancel editing" = "Cancel editing";
 "The computer does not support this yet." = "The computer does not support this yet.";
+"Your computer did not answer. Your saved sessions are kept." = "Your computer did not answer. Your saved sessions are kept.";

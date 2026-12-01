@@ -5520,13 +5520,73 @@ final class AppModel {
         var reached: Bool
     }
 
+    /// One rebuild of the local session data, as the files page draws it.
+    ///
+    /// A value rather than a handful of loose flags, because every screen that
+    /// shows a rebuild has to agree about what the phase means. The numbers are
+    /// filled in as they are learned: `total` is the session list's own count
+    /// once `.listing` has answered, and `completed` climbs with the history
+    /// pass. A failed run keeps `result` so the count it did finish survives the
+    /// failure.
+    struct SessionRebuildProgress: Equatable, Sendable {
+        /// Where the rebuild is. The order is the order the work happens in.
+        enum Phase: Equatable, Sendable {
+            /// The pages and the session index are being deleted.
+            case clearing
+            /// The session list is being read from the computer again.
+            case listing
+            /// Every conversation page is being read again.
+            case rebuilding
+            /// The index is being written back.
+            case finishing
+            /// Everything that was asked for was rebuilt.
+            case done
+            /// The computer stopped answering. What finished was kept.
+            case failed
+
+            /// Whether this phase still has work behind it.
+            var isRunning: Bool {
+                switch self {
+                case .clearing, .listing, .rebuilding, .finishing: true
+                case .done, .failed: false
+                }
+            }
+        }
+
+        var phase: Phase
+        var completed: Int = 0
+        var total: Int = 0
+        /// The session the history pass is reading right now, when it has one.
+        var currentTitle: String?
+        var startedAt: Date
+        /// Set once the pass has settled, so the elapsed time stops ticking.
+        var finishedAt: Date?
+        var result: MetadataReload?
+        var failure: String?
+
+        /// Whether the rebuild is still running.
+        var isRunning: Bool { phase.isRunning }
+
+        /// How full the bar is.
+        ///
+        /// A finished run is full whatever the count said: a run that rebuilt
+        /// nothing still finished.
+        var fraction: Double {
+            if phase == .done { return 1 }
+            guard total > 0 else { return 0 }
+            return min(1, Double(completed) / Double(total))
+        }
+    }
+
     /// Reload everything the phone shows about the sessions, from the desktop.
     ///
-    /// The cached pages go first. A phone that carried pages from an older
-    /// build would keep drawing them, and the point of the reload is that
-    /// what is on screen afterwards is what the desktop says now -- the same
-    /// rules the desktop answers with today, read from scratch rather than
-    /// patched onto whatever was here.
+    /// **Nothing is deleted first.** The stored pages are re-read in place --
+    /// ``syncConversation(for:)`` merges the host's answer over what is already
+    /// stored -- so a computer that is slow, flaky or unreachable costs the
+    /// screen a refresh, not the phone's only copy of its history. The list
+    /// read that proves the desktop can answer still runs first; a failure
+    /// leaves the stored pages, the index and the rows untouched and comes back
+    /// with `reached == false`.
     ///
     /// The conversation the operator is in is re-read as well: a session's
     /// page is where its turns, their summaries and their usage come from, and
@@ -5538,9 +5598,11 @@ final class AppModel {
     /// Throw away every stored answer about the sessions -- the list and the
     /// workspaces as well -- and read them again from the desktop.
     ///
-    /// This is the settings screen's 完全刷新本地会话数据 button. The softer
-    /// ``reloadSessionMetadata()`` is what the guide does at the end of a first
-    /// walk: it clears the cached conversation pages and asks the desktop again.
+    /// The destructive sibling of ``reloadSessionMetadata()``. It is only
+    /// destructive *after* the desktop has answered a list read: with no
+    /// computer behind the request it keeps the pages, the index and the rows,
+    /// because a refresh that cannot rebuild has no right to delete.
+    ///
     /// This one empties the session index too and drops the rows built from it,
     /// so a phone carrying a list from an older build shows what the desktop says
     /// today with nothing of the old one left underneath.
@@ -5554,31 +5616,137 @@ final class AppModel {
         await reloadSessionData(clearingIndex: true)
     }
 
+    /// The rebuild the files page starts, as it runs.
+    ///
+    /// The coordinator rather than a value on this class, and the difference is
+    /// the point: a rebuild over a relay is minutes long, so its numbers have to
+    /// outlive the page that started it. ``sessionRebuildCoordinator`` is the
+    /// only writer; this forwards its value the way ``syncProgress`` forwards
+    /// the history pass's.
+    private let sessionRebuildCoordinator = SessionRebuildCoordinator()
+
+    /// How far the rebuild that is running -- or the last one -- has got.
+    var sessionRebuild: SessionRebuildProgress? { sessionRebuildCoordinator.progress }
+
+    /// Throw away every stored session answer and rebuild all of it from the
+    /// computer.
+    ///
+    /// The same clearing as ``clearSessionDataAndReload()``, and then the whole
+    /// history pass rather than only the open conversation: "rebuild" is the
+    /// promise that every conversation page on this phone was read again, not
+    /// that the list and whatever page happened to be open were.
+    ///
+    /// The clearing still waits for the session list to answer (see
+    /// ``SessionRebuildCoordinator``): a computer that cannot be reached leaves
+    /// every stored page where it is and ends the run `.failed`.
+    ///
+    /// Runs as a task of its own, and a second call while one is running is
+    /// ignored. Both of those are the contract the page draws: the operator can
+    /// leave settings while it runs, come back, and still find the count; and
+    /// two rebuilds over one list would clear each other's work.
+    func rebuildLocalSessionData() {
+        let started = sessionRebuildCoordinator.start(
+            SessionRebuildCoordinator.Steps(
+                preflight: { [weak self] in
+                    guard let self else { return false }
+                    return await self.refreshSessions(reconnectingIfNeeded: true)
+                },
+                clear: { [weak self] in
+                    await self?.clearLocalSessionStorage(clearingIndex: true)
+                },
+                list: { [weak self] in
+                    self?.sessions.count ?? 0
+                },
+                rebuild: { [weak self] report in
+                    guard let self else { return 0 }
+                    return await self.rebuildConversationPages(reporting: report)
+                },
+                finish: { [weak self] in
+                    guard let self else {
+                        return MetadataReload(sessions: 0, conversations: 0, reached: false)
+                    }
+                    await self.persistIndex()
+                    await self.refreshLiveActivity()
+                    return MetadataReload(
+                        sessions: self.sessions.count,
+                        conversations: self.sessions.filter { !$0.isSubagent }.count,
+                        reached: self.connection != nil,
+                    )
+                },
+            ),
+        )
+        guard started == nil else { return }
+        log.add(.settings, "session rebuild: already running, second request ignored")
+    }
+
+    /// Re-read every conversation page, mirroring the history pass's numbers.
+    ///
+    /// ``syncAllConversations()`` already publishes what it is doing through
+    /// ``syncProgress``; the rebuild shows the same numbers in the files page's
+    /// own words, so this reads them rather than changing that path. The mirror
+    /// is a task because the pass is one: it runs alongside the sync and is
+    /// cancelled when the sync returns.
+    ///
+    /// - Parameter reporting: told the completed count, the total and the
+    ///   session being read, each time the pass moves.
+    /// - Returns: how many sessions the pass finished.
+    private func rebuildConversationPages(
+        reporting: @MainActor (Int, Int, String?) -> Void,
+    ) async -> Int {
+        let finished = SessionRebuildCompletion()
+        let sync = Task { [weak self] in
+            await self?.syncAllConversations()
+            finished.isDone = true
+        }
+        var completed = 0
+        while !finished.isDone, !Task.isCancelled {
+            if let progress = syncProgress {
+                completed = progress.completed
+                reporting(
+                    progress.completed,
+                    progress.total,
+                    progress.current.isEmpty ? nil : progress.current,
+                )
+            }
+            try? await Task.sleep(for: .milliseconds(120))
+        }
+        await sync.value
+        return completed
+    }
+
     /// The one reload, with or without the session index.
+    ///
+    /// **Ask before deleting.** The phone's cached pages and session index are
+    /// the only answer an operator has when the computer is unreachable, so the
+    /// list read that proves this reload can replace them runs first. A
+    /// computer that does not answer leaves every stored page, the index and
+    /// the rows on screen exactly as they were, and the caller gets
+    /// `reached == false` with the reason on ``lastError``.
+    ///
+    /// The soft reload (the guide's) does not delete stored pages at all:
+    /// ``syncConversation(for:)`` merges the host's answer over what is
+    /// stored, so re-reading in place is both safer and sufficient. Only the
+    /// hard reload (``clearSessionDataAndReload()``) replaces the local copy,
+    /// and only once the computer has proved it can list the sessions.
     ///
     /// - Parameter clearingIndex: whether the stored session list goes too.
     /// - Returns: what the desktop answered.
     private func reloadSessionData(clearingIndex: Bool) async -> MetadataReload {
-        await conversations.clear()
-        if clearingIndex {
-            await indexStore.clear()
-            // The rows built from the index are stale the moment it is gone:
-            // leaving them up until the read lands would draw a list that this
-            // phone has already deleted.
-            let overlayIds = Set(stashOverlayEntries.map(\.sessionId))
-            for id in overlayIds {
-                titles.removeValue(forKey: id)
-            }
-            if let hostId = host?.hostId {
-                await stashOverlay.remove(hostId: hostId)
-            }
-            hostSessions = []
-            sessions = []
-            stashOverlayEntries = []
-            workspaces = []
-            sessionsAreKnown = false
+        // The proof this reload can rebuild what it is about to delete.
+        guard await refreshSessions(reconnectingIfNeeded: true) else {
+            let message = String(localized: "Your computer did not answer. Your saved sessions are kept.")
+            lastError = message
+            connectionError = message
+            log.add(.cache, "reload: kept the local session data; the computer did not answer")
+            return MetadataReload(sessions: sessions.count, conversations: 0, reached: false)
         }
-        await refreshSessions(reconnectingIfNeeded: true)
+        if clearingIndex {
+            await clearLocalSessionStorage(clearingIndex: true)
+            // The list read above was the proof, not the answer the screen
+            // keeps: the clear just dropped the rows and the index it wrote,
+            // so read the list once more now that there is something to write.
+            _ = await refreshSessions(reconnectingIfNeeded: false)
+        }
         var reloaded = 0
         if let sessionId = selectedSessionId {
             await syncConversation(for: sessionId)
@@ -5589,6 +5757,39 @@ final class AppModel {
             conversations: reloaded,
             reached: connection != nil,
         )
+    }
+
+    /// Empty what this phone built from the desktop, after reading it again.
+    ///
+    /// Split out of ``reloadSessionData(clearingIndex:)`` so the rebuild can run
+    /// exactly the same clearing without going through the single-conversation
+    /// read that follows it. The cached pages always go, the session index only
+    /// when asked.
+    ///
+    /// **Only call this once a list read has answered.** Deleting first was how
+    /// a phone with no network lost the only copy of its history: the read that
+    /// was supposed to replace these pages never came back.
+    ///
+    /// - Parameter clearingIndex: whether the stored session list goes too.
+    private func clearLocalSessionStorage(clearingIndex: Bool) async {
+        await conversations.clear()
+        guard clearingIndex else { return }
+        await indexStore.clear()
+        // The rows built from the index are stale the moment it is gone:
+        // leaving them up until the read lands would draw a list that this
+        // phone has already deleted.
+        let overlayIds = Set(stashOverlayEntries.map(\.sessionId))
+        for id in overlayIds {
+            titles.removeValue(forKey: id)
+        }
+        if let hostId = host?.hostId {
+            await stashOverlay.remove(hostId: hostId)
+        }
+        hostSessions = []
+        sessions = []
+        stashOverlayEntries = []
+        workspaces = []
+        sessionsAreKnown = false
     }
 
     // MARK: - The operator's own network
@@ -6076,23 +6277,24 @@ final class AppModel {
     /// the recovery the list's old yellow Retry button performed by hand, and
     /// with that button gone it has to live in the refresh the operator already
     /// has: pull to refresh, and the toolbar's refresh, both land here.
+    @discardableResult
     func refreshSessions(
         reconnectingIfNeeded: Bool = true,
         historyValidity: (@MainActor () -> Bool)? = nil,
-    ) async {
-        guard historyValidity?() ?? true else { return }
+    ) async -> Bool {
+        guard historyValidity?() ?? true else { return false }
         if connection == nil {
             guard reconnectingIfNeeded,
                   await reconnect(historyValidity: historyValidity),
-                  historyValidity?() ?? true else { return }
+                  historyValidity?() ?? true else { return false }
         }
-        guard connection != nil, let tag = currentTag else { return }
+        guard connection != nil, let tag = currentTag else { return false }
         do {
             let result = try await call("session.list", as: SessionListResult.self, historyValidity: historyValidity)
-            guard historyValidity?() ?? true else { return }
+            guard historyValidity?() ?? true else { return false }
             guard tag == currentTag else {
                 log.add(.cache, "session list for \(tag.hostId) dropped, the machine changed under it")
-                return
+                return false
             }
             let listed = Self.scoped(result.items, to: engineScope)
             replaceHostSessions(listed)
@@ -6107,30 +6309,31 @@ final class AppModel {
             // learn a name the host sent in the list it already read.
             adoptTitles(from: listed)
             await refreshWorkspaces(historyValidity: historyValidity)
-            guard historyValidity?() ?? true else { return }
+            guard historyValidity?() ?? true else { return false }
             lastError = nil
             // Written after the workspaces, so the two halves of one answer land
             // together rather than as a list with the previous workspace set.
             await persistIndex()
-            guard historyValidity?() ?? true else { return }
+            guard historyValidity?() ?? true else { return false }
             // Which sessions are running is half of what the island shows, and
             // this is the read that knows.
             await refreshLiveActivity()
+            return true
         } catch {
-            guard historyValidity?() ?? true else { return }
+            guard historyValidity?() ?? true else { return false }
             if reconnectingIfNeeded,
                await reconnect(historyValidity: historyValidity),
                historyValidity?() ?? true {
-                await refreshSessions(reconnectingIfNeeded: false, historyValidity: historyValidity)
-                return
+                return await refreshSessions(reconnectingIfNeeded: false, historyValidity: historyValidity)
             }
             // Reported, not fatal. The pairing is still good and most of the
             // screen is still usable; throwing the operator out to a failure
             // screen over one dropped request is a worse answer than saying so.
             // Only if this is still the machine it was asked about: a failed read
             // for a computer the operator has left is not this screen's problem.
-            guard tag == currentTag else { return }
+            guard tag == currentTag else { return false }
             lastError = Self.describe(error).isEmpty ? nil : Self.describe(error)
+            return false
         }
     }
 
@@ -8991,5 +9194,127 @@ extension MizarConnection: LinkWatchdogCoordinator.Connection {
 
     func watchdogCloseReason() async -> String? {
         closeReason()
+    }
+}
+
+/// A one-way flag a task sets when it returns.
+///
+/// The rebuild has to know when the history pass has finished so its mirror can
+/// stop, and `Task` has no "is finished" to ask. Isolated to the main actor
+/// because both tasks here are: the flag is read in a loop that must see the
+/// write.
+@MainActor
+final class SessionRebuildCompletion {
+    var isDone = false
+}
+
+/// Runs one rebuild of the local session data, phase by phase.
+///
+/// The page does not own this. A rebuild over a relay is minutes long, and the
+/// operator has to be able to leave the settings screen without cancelling it --
+/// and come back to the same numbers. `AppModel` holds one of these, gives it
+/// the work as closures, and forwards ``progress`` for the page to read.
+///
+/// Each phase is published *before* the step that does the work, not after:
+/// the page should say "reading the session list" while the list is being read.
+@MainActor
+@Observable
+final class SessionRebuildCoordinator {
+    /// What the rebuild asks the model to do, in the order it asks.
+    struct Steps {
+        /// Ask the computer whether it can answer at all, before anything is
+        /// deleted. `false` aborts the run `.failed` with every stored page,
+        /// the session index and the rows still in place -- a rebuild that
+        /// cannot see the computer has nothing to put back.
+        var preflight: @MainActor () async -> Bool
+        /// Delete what this phone kept -- the pages and the session index.
+        ///
+        /// Only ever called after ``preflight`` answered `true`.
+        var clear: @MainActor () async -> Void
+        /// How many sessions the list the preflight read holds.
+        var list: @MainActor () async -> Int
+        /// Re-read every conversation page. The report carries the completed
+        /// count, the total and the session being read, as the pass knows them.
+        var rebuild: @MainActor (_ report: @MainActor (Int, Int, String?) -> Void) async -> Int
+        /// Write the index back and settle the Live Activity.
+        var finish: @MainActor () async -> AppModel.MetadataReload
+    }
+
+    /// The run in progress, or the last one.
+    private(set) var progress: AppModel.SessionRebuildProgress?
+
+    /// Start a rebuild unless one is already running.
+    ///
+    /// - Parameters:
+    ///   - steps: the work, in the order the phases name it.
+    ///   - now: the clock, injectable so a test can pin the elapsed time.
+    /// - Returns: the run, or `nil` when one was already running. The second
+    ///   request is ignored rather than queued: two rebuilds over one list would
+    ///   clear each other's work, and the first is what the operator waits on.
+    @discardableResult
+    func start(
+        _ steps: Steps,
+        now: @escaping @Sendable () -> Date = { Date() },
+    ) -> Task<Void, Never>? {
+        guard progress?.isRunning != true else { return nil }
+        // Asking first is the whole contract: the phase order is the order in
+        // which the work is safe, and deleting before the computer answered is
+        // what made a rebuild over an unreachable computer destructive.
+        progress = AppModel.SessionRebuildProgress(phase: .listing, startedAt: now())
+
+        return Task { [weak self] in
+            guard let self else { return }
+            guard await steps.preflight() else {
+                self.update {
+                    $0.phase = .failed
+                    $0.finishedAt = now()
+                    $0.failure = String(localized: "Your computer did not answer. Your saved sessions are kept.")
+                }
+                return
+            }
+
+            self.update { $0.phase = .clearing }
+            await steps.clear()
+            let listed = await steps.list()
+            self.update { $0.total = max($0.total, listed) }
+
+            self.update { $0.phase = .rebuilding }
+            let completed = await steps.rebuild { completed, total, title in
+                self.update {
+                    $0.completed = completed
+                    $0.total = max($0.total, total)
+                    $0.currentTitle = title
+                }
+            }
+            self.update {
+                $0.completed = completed
+                $0.currentTitle = nil
+            }
+
+            self.update { $0.phase = .finishing }
+            let result = await steps.finish()
+
+            self.update {
+                $0.result = result
+                $0.finishedAt = now()
+                if result.reached {
+                    $0.phase = .done
+                } else {
+                    $0.phase = .failed
+                    $0.failure = String(localized: "Your computer did not answer.")
+                }
+            }
+        }
+    }
+
+    /// Write one change and publish it.
+    ///
+    /// One write per change rather than mutating `progress?` in place, so every
+    /// screen reading it sees a whole value and not a phase that arrived after
+    /// its numbers.
+    private func update(_ change: (inout AppModel.SessionRebuildProgress) -> Void) {
+        guard var value = progress else { return }
+        change(&value)
+        progress = value
     }
 }

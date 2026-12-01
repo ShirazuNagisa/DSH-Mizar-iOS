@@ -927,12 +927,25 @@
 "Export a diagnostic log for one problem." = "导出一次问题的诊断日志。";
 "Version, source code, credits and the developer tools." = "版本、源代码、鸣谢与开发者工具。";
 
-/* 本地文件与缓存：清空保存的会话再重新读取。 */
+/* 本地文件与缓存：清空保存的会话，再按电脑上的内容重建。 */
 "Session data" = "会话数据";
-"Reload all local session data" = "完全刷新本地会话数据";
-"Deletes the conversations, the session list and the workspaces this phone kept, then reads them from your computer again. Nothing on the computer changes." = "会删除这台手机保存的对话、会话列表和工作区列表，然后重新从电脑读取。电脑上的内容不会改变。";
-"Everything this phone kept about your sessions is deleted first, then read again from your computer. Your account and your settings are kept." = "这台手机上关于会话的一切会先被删除，然后重新从电脑读取。你的账户和设置都会保留。";
-"Reload" = "重新加载";
+"Rebuild all local session data" = "完全刷新并重建本地会话数据";
+"Deletes the conversations, the session list and the workspaces this phone kept, then reads them from your computer again and rebuilds every conversation page. Nothing on the computer changes." = "会删除这台手机保存的对话、会话列表和工作区列表，然后重新从电脑读取并重建每个会话页。电脑上的内容不会改变。";
+"Everything this phone kept about your sessions is deleted first, then read and rebuilt from your computer. Your account and your settings are kept." = "这台手机上关于会话的一切会先被删除，然后从电脑重新读取并重建。你的账户和设置都会保留。";
+"Rebuild" = "重建";
+"Rebuilding local session data" = "正在重建本地会话数据";
+"Clearing the local cache" = "清理本地缓存";
+"Reading the session list" = "读取会话列表";
+"Rebuilding conversation pages %lld/%lld" = "重建会话页 %lld/%lld";
+"Rebuilding conversation pages %lld/%lld · %@" = "重建会话页 %lld/%lld · %@";
+"Writing the local index" = "写入本地索引";
+"%lld/%lld · %lld s elapsed" = "%lld/%lld · 已用 %lld 秒";
+"%lld/%lld · %lld min %lld s elapsed" = "%lld/%lld · 已用 %lld 分 %lld 秒";
+"%lld sessions rebuilt" = "已重建 %lld 个会话";
+"The session list and every conversation page now match your computer." = "会话列表和每个会话页现在都与电脑一致。";
+"Leave this page" = "退出此页面";
+"Your computer did not answer. The %lld sessions already rebuilt were kept." = "电脑未应答，已完成的 %lld 个会话已保留";
+"Retry" = "重试";
 
 /* 问卷，以及宣布它的横幅。 */
 "Questionnaires" = "问卷";
@@ -1178,3 +1191,4 @@
 "Editing goal" = "正在编辑目标";
 "Cancel editing" = "取消编辑";
 "The computer does not support this yet." = "电脑端暂不支持此操作。";
+"Your computer did not answer. Your saved sessions are kept." = "电脑未应答，本地会话数据已保留。";

@@ -198,7 +198,7 @@ final class ScreenshotTour: XCTestCase {
             let files = app.buttons["settings.topic.files"]
             if settled(files) {
                 files.tap()
-                if app.buttons["settings.sessions.reload"].waitForExistence(timeout: 6) {
+                if app.buttons["settings.sessions.rebuild"].waitForExistence(timeout: 6) {
                     shoot("08c-settings-files\(suffix)")
                 }
             }
