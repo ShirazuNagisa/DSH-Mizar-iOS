@@ -267,11 +267,6 @@ struct TurnIndexPanel: View {
     @State private var viewportHeight: CGFloat = 0
     @Namespace private var filter
 
-    /// How far the timeline's content begins below the page's top, so the
-    /// first row rests under the floating chrome with air to spare, and every
-    /// row after it is free to travel beneath the glass on the way past.
-    private static let chromeContentTop: CGFloat = 100
-
     /// Whether this page is actually in front of the operator.
     ///
     /// The plane keeps all three pages mounted so a page switch is a
@@ -283,17 +278,14 @@ struct TurnIndexPanel: View {
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            Group {
-                if index.turns.isEmpty {
-                    empty
-                } else {
-                    timeline
-                }
+        Group {
+            if index.turns.isEmpty {
+                empty
+            } else {
+                timeline
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            chrome
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Theme.sidebarBackground)
         .accessibilityIdentifier("turnIndex.panel")
     }
@@ -313,6 +305,8 @@ struct TurnIndexPanel: View {
             }
         }
         .padding(.horizontal, 12)
+        // The plane's segmented control floats over the *viewport*, above this
+        // page's own bar; this air is what keeps the two from overlapping.
         .padding(.top, SessionSidePlane.FloatingTab.pageChromeTop)
         .animation(.mizarSmooth, value: index.turns.contains(where: \.isRunning))
     }
@@ -430,11 +424,30 @@ struct TurnIndexPanel: View {
             }
         }
         .scrollIndicators(.hidden)
+        .accessibilityIdentifier("turnIndex.timeline")
+        // The page's own chrome is registered as a safe-area bar, exactly as the
+        // left sidebar registers its pinned header and footer. That is what gives
+        // the scroll viewport an edge at the top and the bottom: the content then
+        // travels *under* the bar and is softened by the system's edge effect,
+        // instead of stopping short of it because of a content margin.
+        //
+        // The bar replaces the old `.contentMargins(.top, 100, for: .scrollContent)`
+        // outright -- keeping both would double the air -- and it keeps the
+        // filter and the running chip interactive, because they are ordinary
+        // views inside the bar, not a mask over it.
+        .safeAreaBar(edge: .top, spacing: 0) {
+            chrome
+        }
+        // A thin, non-interactive bottom bar. Its only job is to register the
+        // bottom edge so the same soft effect happens there; the last row's own
+        // 24-point padding stays, so nothing is cut off at the edge.
+        .safeAreaBar(edge: .bottom, spacing: 0) {
+            Color.clear
+                .frame(height: 1)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .scrollEdgeEffectStyle(.soft, for: .vertical)
-        // The first row lands below the floating chrome with air to spare,
-        // and every row after it travels beneath the glass on the way
-        // past -- the margin is content, not a bar the scroll stops at.
-        .contentMargins(.top, Self.chromeContentTop, for: .scrollContent)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
             viewportHeight = height
         }
@@ -527,6 +540,9 @@ struct TurnIndexPanel: View {
         onPick()
     }
 
+    /// Nothing to scroll yet: the page's chrome is not needed, but the air
+    /// under the floating control still is, or the sentence sits in the corner
+    /// the segmented control occupies.
     private var empty: some View {
         VStack(alignment: .leading, spacing: 6) {
             Image(systemName: "list.bullet.indent")
@@ -539,7 +555,9 @@ struct TurnIndexPanel: View {
                 .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 20)
-        .padding(.top, Self.chromeContentTop)
+        // The same air the bar leaves the first row: the floating segmented
+        // control is above this page and the sentence must start below it.
+        .padding(.top, SessionSidePlane.FloatingTab.pageChromeTop)
     }
 }
 
