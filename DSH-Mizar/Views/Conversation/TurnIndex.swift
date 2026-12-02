@@ -561,39 +561,51 @@ struct TurnIndexPanel: View {
         onPick()
     }
 
-    /// One edge's fade, into the page's own ground.
+    /// One edge's soft transition: the content blurred and dissolved, not
+    /// covered.
     ///
-    /// The top one spans the floating controls plus a short tail below them, so
-    /// a row leaving the visible list dissolves exactly where the filter chips
-    /// end; the bottom one is shorter, because the list ends at a bar rather
-    /// than at a row of controls. Both are non-interactive and sit under the
-    /// bars, so nothing that can be tapped is covered.
+    /// The first attempt painted the page's own ground over the content, and a
+    /// device recording showed why that is not the same thing: rows above the
+    /// fade were *absent* rather than *blurred*, so the list still ended on a
+    /// line -- the thing the sidebar does not do. The sidebar's look is the
+    /// system's own effect, which blurs what passes under the bar; so the
+    /// fallback blurs too: a thin material, masked by a gradient so the blur
+    /// fades out instead of stopping.
+    ///
+    /// It is still a fallback (`§6.5` step 7): the system style is applied below
+    /// as well, and if a future iOS gives this page the real effect the two
+    /// will look the same rather than fight.
+    ///
     /// - Parameter edge: which end of the list.
-    /// - Returns: the gradient.
+    /// - Returns: the blurred band.
     private static func edgeFade(_ edge: VerticalEdge) -> some View {
-        let ground = Theme.sidebarBackground
-        return LinearGradient(
-            stops: edge == .top
-                ? [
-                    .init(color: ground, location: 0),
-                    .init(color: ground, location: 0.74),
-                    .init(color: ground.opacity(0), location: 1),
-                ]
-                : [
-                    .init(color: ground.opacity(0), location: 0),
-                    .init(color: ground, location: 1),
-                ],
-            startPoint: .top,
-            endPoint: .bottom,
-        )
-        .frame(
-            height: edge == .top
-                ? SessionSidePlane.FloatingTab.pageChromeTop + 52
-                : 22,
-        )
-        .frame(maxHeight: .infinity, alignment: edge == .top ? .top : .bottom)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        Rectangle()
+            .fill(.ultraThinMaterial)
+            .mask {
+                LinearGradient(
+                    stops: edge == .top
+                        ? [
+                            .init(color: .black, location: 0),
+                            .init(color: .black.opacity(0.92), location: 0.62),
+                            .init(color: .clear, location: 1),
+                        ]
+                        : [
+                            .init(color: .clear, location: 0),
+                            .init(color: .black.opacity(0.92), location: 0.38),
+                            .init(color: .black, location: 1),
+                        ],
+                    startPoint: .top,
+                    endPoint: .bottom,
+                )
+            }
+            .frame(
+                height: edge == .top
+                    ? SessionSidePlane.FloatingTab.pageChromeTop + 52
+                    : 22,
+            )
+            .frame(maxHeight: .infinity, alignment: edge == .top ? .top : .bottom)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     /// Nothing to scroll yet: the page's chrome is not needed, but the air
