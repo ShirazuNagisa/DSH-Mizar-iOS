@@ -224,7 +224,13 @@ final class ScreenshotTour: XCTestCase {
     /// bottom are captured because an edge effect only shows in the middle of a
     /// scroll.
     func testSessionInfoAndTurnIndexTour() {
-        var app = launch(
+        // The long conversation (24 turns) first, then a restart so the first
+        // read of the session picks it up. Four turns fill less than a window,
+        // and an edge that never scrolls has no edge to photograph.
+        var app = launch(session: "first", language: "en", pending: true)
+        _ = Self.mockJSON("/reader?long=1")
+        app.terminate()
+        app = launch(
             session: "first",
             language: "en",
             pending: true,
@@ -282,11 +288,13 @@ final class ScreenshotTour: XCTestCase {
         // the left sidebar's top and bottom edges. Without these two frames the
         // "same soft edge" claim is a comparison against memory instead of
         // against a picture.
-        let sidebarToggle = app.buttons["shell.dismissSidebar"].exists
-            ? app.buttons["shell.dismissSidebar"]
-            : app.buttons["shell.sidebarToggle"]
-        if sidebarToggle.exists, sidebarToggle.isHittable {
-            sidebarToggle.tap()
+        // The card behind the drawer is one big dismiss button; tapping it puts
+        // the drawer away, and only then is the sidebar's own toggle reachable.
+        if app.buttons["shell.dismissSidebar"].exists {
+            app.buttons["shell.dismissSidebar"].tap()
+        }
+        if app.buttons["shell.sidebarToggle"].waitForExistence(timeout: 10) {
+            app.buttons["shell.sidebarToggle"].tap()
         }
         let sessions = app.buttons["sessions.new"]
         if sessions.waitForExistence(timeout: 15) {
