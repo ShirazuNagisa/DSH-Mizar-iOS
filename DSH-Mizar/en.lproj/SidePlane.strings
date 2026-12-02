@@ -12,3 +12,43 @@
 "No subagents yet" = "No subagents yet";
 "Agents this session delegates work to are listed here." = "Agents this session delegates work to are listed here.";
 "Under development — stay tuned." = "Under development — stay tuned.";
+
+/* Session info: the drawer's third page. */
+
+"Session Info" = "Session Info";
+"Environment" = "Environment";
+"Context" = "Context";
+"Usage" = "Usage";
+"Directory" = "Directory";
+"Model" = "Model";
+"Session" = "Session";
+"Status" = "Status";
+"Replying" = "Replying";
+"Waiting for approval" = "Waiting for approval";
+"Completed" = "Completed";
+"Idle" = "Idle";
+"Status unknown" = "Status unknown";
+"Untitled session" = "Untitled session";
+"Occupancy unknown" = "Occupancy unknown";
+"%lld%% used" = "%lld%% used";
+"Remaining" = "Remaining";
+"System prompt" = "System prompt";
+"Tools" = "Tools";
+"Messages" = "Messages";
+"Used but unclassified" = "Used but unclassified";
+"Unknown" = "Unknown";
+"Estimated — the sample is larger than the occupancy" = "Estimated — the sample is larger than the occupancy";
+"No composition for this session." = "No composition for this session.";
+"Input" = "Input";
+"Output" = "Output";
+"Cache read" = "Cache read";
+"Cache write" = "Cache write";
+"Total" = "Total";
+"Total unavailable — the host's figures do not add up." = "Total unavailable — the host's figures do not add up.";
+"Select a session to see its information." = "Select a session to see its information.";
+"Offline — last: %@" = "Offline — last: %@";
+"Expanded" = "Expanded";
+"Collapsed" = "Collapsed";
+"Shows or hides this card" = "Shows or hides this card";
+"Context usage" = "Context usage";
+"Used %@ of %@, %@, remaining %@" = "Used %@ of %@, %@, remaining %@";

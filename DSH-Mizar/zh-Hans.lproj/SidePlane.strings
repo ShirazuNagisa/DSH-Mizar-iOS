@@ -13,3 +13,43 @@
 "No subagents yet" = "还没有子代理";
 "Agents this session delegates work to are listed here." = "这个会话委派出去的子代理会列在这里。";
 "Under development — stay tuned." = "正在开发中，敬请期待。";
+
+/* 会话信息：右侧抽屉第三页。 */
+
+"Session Info" = "会话信息";
+"Environment" = "环境";
+"Context" = "上下文";
+"Usage" = "用量";
+"Directory" = "目录";
+"Model" = "模型";
+"Session" = "会话";
+"Status" = "状态";
+"Replying" = "回复中";
+"Waiting for approval" = "等待审批";
+"Completed" = "已完成";
+"Idle" = "空闲";
+"Status unknown" = "状态未知";
+"Untitled session" = "未命名会话";
+"Occupancy unknown" = "占用未知";
+"%lld%% used" = "已用 %lld%%";
+"Remaining" = "剩余";
+"System prompt" = "系统提示";
+"Tools" = "工具";
+"Messages" = "消息";
+"Used but unclassified" = "已用但未分类";
+"Unknown" = "未知";
+"Estimated — the sample is larger than the occupancy" = "估算，组成样本大于占用";
+"No composition for this session." = "此会话没有可用的组成样本。";
+"Input" = "输入";
+"Output" = "输出";
+"Cache read" = "缓存读";
+"Cache write" = "缓存写";
+"Total" = "合计";
+"Total unavailable — the host's figures do not add up." = "合计不可用：主机返回的分项对不上。";
+"Select a session to see its information." = "选择一个会话后查看信息。";
+"Offline — last: %@" = "离线，上次：%@";
+"Expanded" = "已展开";
+"Collapsed" = "已折叠";
+"Shows or hides this card" = "显示或隐藏这张卡";
+"Context usage" = "上下文占用";
+"Used %@ of %@, %@, remaining %@" = "已用 %@，共 %@，%@，剩余 %@";

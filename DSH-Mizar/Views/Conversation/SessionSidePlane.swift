@@ -4,7 +4,7 @@
 //
 //  The drawer on the conversation's right, as one plane of three pages.
 //
-//  The pages -- turns, subagents, preview -- are laid out edge to edge on a
+//  The pages -- turns, subagents, session info -- are laid out edge to edge on a
 //  single surface, the way a hand of cards sits on a table. Tapping a segment
 //  of the control above them does not swap content in place; it translates
 //  the whole plane sideways until the asked-for page fills the viewport. The
@@ -158,7 +158,7 @@ struct SessionSidePlane: View {
         let arguments = ProcessInfo.processInfo.arguments
         let page: SidePlanePage? = arguments.contains("-mizarSidePageSubagents")
             ? .subagents
-            : (arguments.contains("-mizarSidePagePreview") ? .preview : nil)
+            : (arguments.contains("-mizarSidePageSessionInfo") ? .preview : nil)
         guard let page, pageWidth > 0, page != selection else { return }
         plane.show(page)
         planeOffset = -CGFloat(page.rawValue) * pageWidth
@@ -181,7 +181,7 @@ struct SessionSidePlane: View {
                 .frame(width: width, height: height, alignment: .top)
                 .allowsHitTesting(selection == .subagents)
                 .accessibilityHidden(selection != .subagents)
-            PreviewPane()
+            SessionInfoPanel()
                 .frame(width: width, height: height, alignment: .top)
                 .allowsHitTesting(selection == .preview)
                 .accessibilityHidden(selection != .preview)
@@ -258,7 +258,7 @@ private struct PageSwitcher: UIViewRepresentable {
         let control = UISegmentedControl(items: [
             turnsTitle,
             subagentsTitle,
-            String(localized: "Preview", table: SidePlaneTable.name),
+            String(localized: "Session Info", table: SidePlaneTable.name),
         ])
         // The chosen segment's ground is the accent, and its ink is whatever
         // the theme says sits on the accent -- white on the light appearance's

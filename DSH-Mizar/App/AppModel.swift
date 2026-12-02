@@ -105,6 +105,11 @@ final class AppModel {
             } else {
                 clearAgentSkills()
             }
+            // The drawer's read-only stats belong to one (host, session) pair.
+            // A different computer is a different pair even when the id is the
+            // same, so the projection is re-aimed here rather than left to show
+            // the previous machine's figures under this one's title.
+            focusSessionInfo()
         }
     }
     /// Every machine this phone is paired with, oldest pairing first.
@@ -888,6 +893,11 @@ final class AppModel {
             openConversationTurnIsRunning = false
             updateRunningPoll()
             Task { await refreshInteractions() }
+            // The drawer's projection belongs to the conversation being left.
+            // Aimed here as well as from `host`'s observer, because the two
+            // changes are independent: a switch of conversation on the same
+            // computer is the common one.
+            focusSessionInfo()
         }
     }
     /// Everything waiting on the operator right now.
@@ -7235,6 +7245,11 @@ final class AppModel {
         delta: Bool? = nil,
         historyValidity: (@MainActor () -> Bool)? = nil,
     ) async -> SyncedConversation {
+        // The page's own read is the other publish point: every refresh of the
+        // conversation folds the page's context figure into the frame (see
+        // `statsFrame(carrying:over:)`), and that fresher context must reach the
+        // drawer too, without a second `session.stats` call.
+        let infoTicket = sessionInfo.ticket()
         do {
             guard historyValidity?() ?? true else { throw CancellationError() }
             // A page already in hand -- the history sync fetched a batch of them
@@ -7307,6 +7322,7 @@ final class AppModel {
             lastError = nil
             conversationError = nil
             log.add(.cache, "session \(sessionId): stored \(stored.items.count) items")
+            publishSessionInfo(stored.stats, ticket: infoTicket, asOfSeq: stored.throughSeq.map(Double.init))
             // The host's page is a window over the newest records. If it says
             // older records exist, walk back now: a phone that was away while
             // several turns ran would otherwise see only the newest window, and
@@ -7762,12 +7778,70 @@ final class AppModel {
         )
     }
 
+    // MARK: - The drawer's session info
+
+    /// The read-only projection the right drawer's session-info page draws.
+    ///
+    /// Owned here rather than by the page because the page is a different
+    /// hosting root from the conversation card, and because there must be one
+    /// writer of "the stats for the conversation on screen" -- this model, which
+    /// already owns the merged frame and its cache. See ``SessionInfoCenter``.
+    let sessionInfo = SessionInfoCenter()
+
+    /// Re-aim the projection at the current selection, withdrawing the previous
+    /// conversation's frame.
+    ///
+    /// Called when the selection or the computer changes. Cached figures are
+    /// then read from disk so the page can draw something before the host
+    /// answers -- one local read, no request.
+    private func focusSessionInfo() {
+        guard let host, let sessionId = selectedSessionId, !sessionId.isEmpty else {
+            sessionInfo.focus(nil)
+            return
+        }
+        let identity = SessionInfoIdentity(hostId: host.hostId, sessionId: sessionId)
+        sessionInfo.focus(identity)
+        let ticket = sessionInfo.ticket()
+        Task { [weak self] in
+            guard let self else { return }
+            let frame = await cachedStats(for: sessionId)
+            // The frame came off disk after a focus: publish only if the screen
+            // is still the one it was read for.
+            sessionInfo.publish(frame, for: ticket)
+        }
+    }
+
+    /// Hand the drawer a merged frame, if the read still describes the screen.
+    ///
+    /// - Parameters:
+    ///   - frame: the frame the answer merged into.
+    ///   - ticket: the ticket taken when the read started.
+    ///   - asOfSeq: the log cursor the answer carried, when it did.
+    private func publishSessionInfo(
+        _ frame: SessionStatsFrame?,
+        ticket: SessionInfoCenter.Ticket,
+        asOfSeq: Double? = nil,
+    ) {
+        // The identity in the ticket already carries the host; the model's own
+        // selection check is what refuses a read whose conversation was left
+        // while its answer was in flight. `focus` bumps the epoch in that case,
+        // so this is belt and braces on purpose: a wrong publish is invisible
+        // until the operator notices the numbers are somebody else's.
+        guard ticket.identity?.sessionId == selectedSessionId,
+              ticket.identity?.hostId == host?.hostId else { return }
+        sessionInfo.publish(frame, for: ticket, asOfSeq: asOfSeq)
+    }
+
     /// Read one session's usage frame.
     /// - Parameter sessionId: the session to read.
     /// - Returns: the frame, or `nil` when it could not be read.
     func stats(for sessionId: String) async -> SessionStatsFrame? {
+        // Captured before the first `await`: the ticket names the screen this
+        // read was started for, and every publish below is measured against it.
+        let ticket = sessionInfo.ticket()
         guard connection != nil else {
             statsError = "Not connected to the computer."
+            sessionInfo.noteFailure(for: ticket)
             return nil
         }
         do {
@@ -7787,6 +7861,7 @@ final class AppModel {
             guard let frame = result.stats else {
                 // An answer with no frame at all. Same rule: it says nothing, so
                 // it changes nothing.
+                publishSessionInfo(known, ticket: ticket, asOfSeq: result.asOfSeq)
                 return known
             }
             let merged = frame.merging(known)
@@ -7803,12 +7878,14 @@ final class AppModel {
             // all when the network does not come back -- which on a phone is the
             // ordinary case.
             await storeStats(merged, for: sessionId)
+            publishSessionInfo(merged, ticket: ticket, asOfSeq: result.asOfSeq)
             return merged
         } catch {
             // Reported rather than swallowed. This returned `nil` for every
             // failure, so a decode problem and a session with no usage looked
             // the same on screen -- which is how "the usage screen never loads"
             // stayed unexplained through several rounds.
+            sessionInfo.noteFailure(for: ticket)
             let message = Self.describe(error, authority: host?.authority ?? host?.baseURL)
             if !message.isEmpty { lastError = message }
             statsError = message.isEmpty ? "The computer did not answer." : message

@@ -558,6 +558,21 @@ public struct TokenUsage: Codable, Sendable, Equatable {
     public let cacheWriteTokens: Int
     /// `uncachedInputTokens + cacheReadTokens + cacheWriteTokens`.
     public let billedInputTokens: Int
+
+    /// Built by hand for fixtures and previews; the app normally decodes it.
+    public init(
+        uncachedInputTokens: Int,
+        outputTokens: Int,
+        cacheReadTokens: Int,
+        cacheWriteTokens: Int,
+        billedInputTokens: Int,
+    ) {
+        self.uncachedInputTokens = uncachedInputTokens
+        self.outputTokens = outputTokens
+        self.cacheReadTokens = cacheReadTokens
+        self.cacheWriteTokens = cacheWriteTokens
+        self.billedInputTokens = billedInputTokens
+    }
 }
 
 /// Cache effectiveness, computed host-side.
@@ -581,6 +596,21 @@ public struct ContextPressure: Codable, Sendable, Equatable {
     public let percent: Int?
     /// Approximate composition; never sums to `projectedTokens`.
     public let breakdown: ContextBreakdown?
+
+    /// Built by hand for fixtures and previews; the app normally decodes it.
+    public init(
+        window: Int?,
+        pressureTokens: Int?,
+        projectedTokens: Int?,
+        percent: Int?,
+        breakdown: ContextBreakdown?,
+    ) {
+        self.window = window
+        self.pressureTokens = pressureTokens
+        self.projectedTokens = projectedTokens
+        self.percent = percent
+        self.breakdown = breakdown
+    }
 }
 
 /// Approximate composition of the context.
@@ -588,6 +618,13 @@ public struct ContextBreakdown: Codable, Sendable, Equatable {
     public let systemTokens: Int
     public let toolsTokens: Int
     public let messageTokens: Int
+
+    /// Built by hand for fixtures and previews; the app normally decodes it.
+    public init(systemTokens: Int, toolsTokens: Int, messageTokens: Int) {
+        self.systemTokens = systemTokens
+        self.toolsTokens = toolsTokens
+        self.messageTokens = messageTokens
+    }
 }
 
 /// Latency and throughput folded from the durable log.
