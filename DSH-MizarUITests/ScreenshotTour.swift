@@ -227,15 +227,32 @@ final class ScreenshotTour: XCTestCase {
         // The long conversation (24 turns) first, then a restart so the first
         // read of the session picks it up. Four turns fill less than a window,
         // and an edge that never scrolls has no edge to photograph.
-        var app = launch(session: "first", language: "en", pending: true)
+        //
+        // The restart must NOT go back through `launch`: that helper resets the
+        // mock, and `/reset` clears the long-reader flag -- which is exactly why
+        // the first attempt photographed the four-turn fixture after asking for
+        // the long one.
+        let app = launch(session: "first", language: "en", pending: true)
         _ = Self.mockJSON("/reader?long=1")
         app.terminate()
-        app = launch(
-            session: "first",
-            language: "en",
-            pending: true,
-            extra: ["-mizarOpenTurnIndex", "-mizarSidePageSessionInfo"],
-        )
+        app.launchArguments = [
+            "-mizarPairURI", Self.pairing, "-mizarFreshStart",
+            "-mizarSkipPermissionPrompts", "-mizarSkipLoginGate", "-mizarSkipOnboarding",
+            "-mizarCreditsFixture", "-AppleLanguages", "(en)",
+            "-mizarSelectSession", "first",
+            "-mizarOpenTurnIndex", "-mizarSidePageSessionInfo",
+        ]
+        app.launch()
+        // The relaunch is the *first* launch of a fresh pairing, so the one-time
+        // naming sheet comes up here; `launch()` normally waits it out, and this
+        // path has to do the same or the sheet (with its keyboard) covers every
+        // picture and swallows every gesture below.
+        let skip = app.buttons["rename.skip"]
+        if skip.waitForExistence(timeout: 20) {
+            settled(skip)
+            skip.tap()
+            if skip.waitForExistence(timeout: 2) { skip.tap() }
+        }
         // The mock host answers a fresh pairing on most runs and occasionally
         // does not, and a launch that lands on the welcome gate has no drawer to
         // photograph. One relaunch is what turns that from a failed tour into a
@@ -246,12 +263,7 @@ final class ScreenshotTour: XCTestCase {
         }
         if !landedOnSessionInfo(app) {
             app.terminate()
-            app = launch(
-                session: "first",
-                language: "en",
-                pending: true,
-                extra: ["-mizarOpenTurnIndex", "-mizarSidePageSessionInfo"],
-            )
+            app.launch()
         }
         XCTAssertTrue(
             landedOnSessionInfo(app),

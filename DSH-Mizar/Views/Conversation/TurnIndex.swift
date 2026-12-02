@@ -425,11 +425,32 @@ struct TurnIndexPanel: View {
         }
         .scrollIndicators(.hidden)
         .accessibilityIdentifier("turnIndex.timeline")
+        // The fallback soft edge.
+        //
+        // The intent was the system's own effect (`.scrollEdgeEffectStyle(.soft,
+        // for: .vertical)`, still applied below, and the same call the left
+        // sidebar makes). On a device it does not reach this page: the turn
+        // list lives inside the plane's offset HStack, which is clipped, and the
+        // delivered build showed rows scrolling under the filter chips *sharp*
+        // while the sidebar's list blurred under its header. So the page fades
+        // its own content, over the shortest distance that reads as an edge --
+        // the spec's §6.5 step 7 fallback, and the reason it is allowed to exist
+        // is recorded here rather than discovered again later.
+        //
+        // Attached *before* the bars, so the filter and the running chip stay
+        // crisp: they are drawn above this overlay, and only the scrolling
+        // content underneath is faded into the page's own ground.
+        .overlay(alignment: .top) {
+            Self.edgeFade(.top)
+        }
+        .overlay(alignment: .bottom) {
+            Self.edgeFade(.bottom)
+        }
         // The page's own chrome is registered as a safe-area bar, exactly as the
         // left sidebar registers its pinned header and footer. That is what gives
         // the scroll viewport an edge at the top and the bottom: the content then
-        // travels *under* the bar and is softened by the system's edge effect,
-        // instead of stopping short of it because of a content margin.
+        // travels *under* the bar, instead of stopping short of it because of a
+        // content margin.
         //
         // The bar replaces the old `.contentMargins(.top, 100, for: .scrollContent)`
         // outright -- keeping both would double the air -- and it keeps the
@@ -538,6 +559,41 @@ struct TurnIndexPanel: View {
     private func pick(_ turn: ConversationTurn) {
         index.jump(to: turn.id)
         onPick()
+    }
+
+    /// One edge's fade, into the page's own ground.
+    ///
+    /// The top one spans the floating controls plus a short tail below them, so
+    /// a row leaving the visible list dissolves exactly where the filter chips
+    /// end; the bottom one is shorter, because the list ends at a bar rather
+    /// than at a row of controls. Both are non-interactive and sit under the
+    /// bars, so nothing that can be tapped is covered.
+    /// - Parameter edge: which end of the list.
+    /// - Returns: the gradient.
+    private static func edgeFade(_ edge: VerticalEdge) -> some View {
+        let ground = Theme.sidebarBackground
+        return LinearGradient(
+            stops: edge == .top
+                ? [
+                    .init(color: ground, location: 0),
+                    .init(color: ground, location: 0.74),
+                    .init(color: ground.opacity(0), location: 1),
+                ]
+                : [
+                    .init(color: ground.opacity(0), location: 0),
+                    .init(color: ground, location: 1),
+                ],
+            startPoint: .top,
+            endPoint: .bottom,
+        )
+        .frame(
+            height: edge == .top
+                ? SessionSidePlane.FloatingTab.pageChromeTop + 52
+                : 22,
+        )
+        .frame(maxHeight: .infinity, alignment: edge == .top ? .top : .bottom)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     /// Nothing to scroll yet: the page's chrome is not needed, but the air
