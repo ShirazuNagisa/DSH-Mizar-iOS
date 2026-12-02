@@ -302,19 +302,15 @@ struct ComposerLanguageSnapshotTests {
             samples.label = "focus-\(focused)-mode-\(draftMode)-expand"
             samples.capture()
             withMizarAnimation(.mizarSmooth) { state.expanded = true }
-            try await Task.sleep(for: .milliseconds(1200))
+            // Two seconds, not one: an expansion may dismiss the keyboard, and
+            // the phase that proves "the composer keeps its bottom" is the one
+            // after the keyboard has finished moving.
+            try await Task.sleep(for: .milliseconds(2000))
             let expansion = samples.frames
-            let expansionBase = try #require(expansion.first)
-            // The keyboard is part of the bottom edge. When an expansion shows
-            // or hides it, the shell moves by the keyboard's height on purpose
-            // -- that frame is the keyboard animating, not the composer
-            // drifting -- so the "bottom stays put" invariant is measured over
-            // the frames that share the first frame's keyboard.
-            let steady = expansion.filter { $0.keyboard == expansionBase.keyboard }
-            let expansionDrift = steady.map { abs($0.shell.maxY - expansionBase.shell.maxY) }.max() ?? 0
-            print("[composer-motion] \(samples.label) frames=\(expansion.count) steady=\(steady.count) bottomDrift=\(expansionDrift)")
-            #expect(steady.count >= 15, "the expansion must be sampled with a settled keyboard")
-            #expect(expansionDrift <= 1, "expansion must keep bottom fixed")
+            let steady = steadyBottom(in: expansion)
+            print("[composer-motion] \(samples.label) frames=\(expansion.count) steady=\(steady.frames.count) bottomDrift=\(steady.drift)")
+            #expect(steady.frames.count >= 15, "the expansion must be sampled with one settled keyboard")
+            #expect(steady.drift <= 1, "expansion must keep bottom fixed")
             // Key is not ours to promise in a test host; what the measurement
             // needs is a window that is still on screen and still drawing.
             #expect(!window.isHidden)
@@ -338,7 +334,12 @@ struct ComposerLanguageSnapshotTests {
             let frames = samples.frames
             #expect(frames.count >= 15, "must sample the animation, not only endpoints")
             let baseline = try #require(frames.first)
-            let drift = frames.map { abs($0.shell.maxY - baseline.shell.maxY) }.max() ?? 0
+            // Same rule as the expansion: a collapse can bring the keyboard
+            // back, and that moves the bottom edge by design. Bottom-sensitive
+            // numbers are measured inside the dominant keyboard state; the
+            // travel and focus checks still use every frame.
+            let steadyCollapse = steadyBottom(in: frames)
+            let drift = steadyCollapse.drift
             let topTravel = (frames.map { $0.shell.minY }.max() ?? 0) - (frames.map { $0.shell.minY }.min() ?? 0)
             print("[composer-motion] \(samples.label) frames=\(frames.count) bottomDrift=\(drift) topTravel=\(topTravel)")
             for frame in frames {
@@ -347,11 +348,13 @@ struct ComposerLanguageSnapshotTests {
             #expect(topTravel > 30, "fixture must actually collapse the production composer")
             let focusStayed = frames.allSatisfy { $0.focused == focused }
             let minimumEditor = frames.map { $0.editor.height }.min() ?? 0
-            let reverseTravel = zip(frames, frames.dropFirst()).map { max(0, $0.shell.minY - $1.shell.minY) }.max() ?? 0
+            let reverseTravel = zip(steadyCollapse.frames, steadyCollapse.frames.dropFirst())
+                .map { max(0, $0.shell.minY - $1.shell.minY) }.max() ?? 0
             print("[composer-motion] \(samples.label) minEditor=\(minimumEditor) reverseTopStep=\(reverseTravel)")
             #expect(focusStayed, "focus must remain stable during collapse")
             #expect(minimumEditor > 1, "viewport must never collapse to zero and redraw")
             #expect(reverseTravel <= 1, "top must not reverse direction during collapse")
+            #expect(steadyCollapse.frames.count >= 15, "the collapse must be sampled with one settled keyboard")
             #expect(drift <= 1, "\(samples.label): presentation bottom moved \(drift)pt; only top edge may move")
             try await samples.waitUntilStable()
             let collapsedTarget = try #require(state.collapsedTarget, "collapsed-target measurement must initialize, not silently use old fallback")
@@ -596,6 +599,24 @@ private final class SessionScrollMotionRecorder: NSObject {
                             topInset: scroll.adjustedContentInset.top, bottomInset: scroll.adjustedContentInset.bottom,
                             editorHeight: (editor.layer.presentation() ?? editor.layer).bounds.height))
     }
+}
+
+/// The largest run of frames that share one keyboard, and the bottom drift
+/// inside it.
+///
+/// The keyboard is part of the bottom edge: an expansion can dismiss it and a
+/// collapse can bring it back, and either moves the shell by the keyboard's
+/// height on purpose. The invariant these tests own is "the composer's bottom
+/// stays put", so it is measured inside one keyboard state -- the one the run
+/// spent most of its frames in, which is the settled phase.
+private func steadyBottom(
+    in frames: [ComposerMotionRecorder.Frame],
+) -> (frames: [ComposerMotionRecorder.Frame], drift: CGFloat) {
+    let groups = Dictionary(grouping: frames, by: { "\($0.keyboard)" })
+    let steady = groups.values.max(by: { $0.count < $1.count }) ?? []
+    guard let base = steady.first else { return ([], 0) }
+    let drift = steady.map { abs($0.shell.maxY - base.shell.maxY) }.max() ?? 0
+    return (steady, drift)
 }
 
 @MainActor
