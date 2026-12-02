@@ -121,6 +121,17 @@ struct SessionSidePlane: View {
             // the new size rather than sliding into it.
             planeOffset = -CGFloat(selection.rawValue) * width
         }
+        // The debug page argument needs a measured width to travel to, and
+        // `onAppear` can run before the first geometry pass -- which left a
+        // screenshot run on the first page while the UI test happened to win the
+        // race. Retried when the width arrives, as a state change rather than
+        // from inside the geometry action.
+        .onChange(of: pageWidth) { _, width in
+            guard width > 0 else { return }
+            #if DEBUG
+            alignWithDebugLaunchArgument()
+            #endif
+        }
         // A page chosen from outside -- a tap on a delivered file in the
         // conversation -- travels the same spring as a tap on the control: one
         // transaction carries the selection and the offset, so a page the

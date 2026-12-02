@@ -2,23 +2,21 @@
 //  PreviewPaneUITests.swift
 //  DSH-MizarUITests
 //
-//  A delivered file, from the card under the answer to the drawer's preview page.
+//  A delivered file, from the card under the answer to the preview sheet.
 //
-//  Two things are asserted, and they are the two that a screenshot cannot prove:
+//  The sheet replaced the drawer's third page, so what these tests assert
+//  changed with it — and one of them is new in kind:
 //
-//    - **The tap actually gets there.** A card that draws but does not turn the
-//      plane is the failure mode this feature is most likely to have: the plane's
-//      page used to be the plane's own private state, so "open the drawer" and
-//      "show the preview" were two unrelated things. The test asserts the
-//      segmented control's selection, not merely that the preview page exists —
-//      all three pages are mounted all the time, so existence proves nothing.
-//    - **The file is really read.** The text on the page is the fixture's own
+//    - **A tap gets there, and nothing else does.** Opening the drawer on the
+//      session-info page and looking at it must not produce a preview; only a tap
+//      on a file may. That is the property the old page could not have, because
+//      it was mounted all the time.
+//    - **The file is really read.** The text in the sheet is the fixture's own
 //      document, which the app could only have got from `file.stat` and
 //      `file.read` against the mock host.
-//
-//  A second test pins the empty state, because "no content yet" is the sentence
-//  every conversation starts on and the one most likely to be replaced by a
-//  spinner that never resolves.
+//    - **A second look reads again only if it must.** One `file.stat` per open,
+//      no second `file.read`: the copy on disk is used when the host agrees it
+//      is current.
 //
 
 import XCTest
@@ -34,6 +32,8 @@ final class PreviewPaneUITests: XCTestCase {
     private static let patience: TimeInterval = 20
     /// A naming prompt appears only on the first pairing.
     private static let namingPatience: TimeInterval = 3
+    /// The sentence the fixture document carries.
+    private static let documentMarker = "This file was read from the computer."
 
     override func setUp() {
         continueAfterFailure = false
@@ -47,7 +47,7 @@ final class PreviewPaneUITests: XCTestCase {
         Self.setMockDeliverables(false)
     }
 
-    // MARK: - The file
+    // MARK: - The sheet
 
     /// Tap the card the model delivered, and read the file it names.
     func testTappingADeliveredFileOpensItsPreview() {
@@ -60,35 +60,30 @@ final class PreviewPaneUITests: XCTestCase {
             card.waitForExistence(timeout: Self.patience),
             "the delivered file has no card under the answer",
         )
-        // The card says what the file is, not only that one exists.
         XCTAssertTrue(
             card.label.contains("delivered.md"),
             "the card does not name the file: \(card.label)",
         )
         card.tap()
 
-        let dismiss = app.buttons["shell.dismissSidebar"]
-        _ = dismiss.waitForExistence(timeout: 3)
-        let control = app.descendants(matching: .any)["side.tab.bar"]
+        // The header names the file, and the body is the document's own text.
+        let title = app.staticTexts["preview.title"]
         XCTAssertTrue(
-            control.waitForExistence(timeout: Self.patience),
-            "the drawer has no page control. dismiss=\(dismiss.exists)\n\(app.debugDescription)",
+            title.waitForExistence(timeout: Self.patience),
+            "the preview sheet never appeared. \(app.debugDescription)",
         )
-        let tab = control.buttons["Preview"]
         XCTAssertTrue(
-            waitForSelected(tab),
-            "the drawer opened but did not turn to the preview page",
+            title.label.contains("delivered.md"),
+            "the sheet's title is not the file's name: \(title.label)",
         )
-
-        // The document's own text: the only place this app could have got it is
-        // the host's `file.read`.
-        let body = app.staticTexts.containing(
-            NSPredicate(format: "label CONTAINS %@", "This file was read from the computer."),
-        ).firstMatch
+        let close = app.buttons["preview.close"]
+        XCTAssertTrue(close.exists, "the sheet has no close button")
+        XCTAssertTrue(app.buttons["preview.share"].exists, "the sheet has no share button")
         XCTAssertTrue(
-            body.waitForExistence(timeout: Self.patience),
-            "the preview page never showed the file's contents",
+            body(in: app).waitForExistence(timeout: Self.patience),
+            "the sheet never showed the file's contents",
         )
+        shoot("14-preview-sheet")
     }
 
     /// A delivered source file opens as text, with every line read.
@@ -114,6 +109,7 @@ final class PreviewPaneUITests: XCTestCase {
             (code.value as? String)?.contains("MIZAR_SOURCE_MARKER") == true,
             "the source preview does not hold the file's text: \(String(describing: code.value))",
         )
+        XCTAssertTrue(app.buttons["preview.close"].exists, "the sheet cannot be closed")
     }
 
     /// A delivered PNG opens in the image viewer.
@@ -137,11 +133,12 @@ final class PreviewPaneUITests: XCTestCase {
         )
     }
 
-    /// A second look at the same file does not ask the computer again.
+    /// A second look at the same file does not read the bytes again.
     ///
     /// The evidence is the mock's own method counter: one `file.stat` per open
     /// (the cache is only trusted when the host agrees it is current) and no
-    /// second `file.read`, because the bytes are already on the phone.
+    /// second `file.read`, because the bytes are already on the phone. The close
+    /// in between is the sheet's own button, which is the path an operator takes.
     func testASecondLookDoesNotReadTheFileAgain() {
         Self.setMockDeliverables(true)
         let app = launch()
@@ -150,56 +147,91 @@ final class PreviewPaneUITests: XCTestCase {
         let card = app.buttons["turn.1.deliverable.0"]
         XCTAssertTrue(card.waitForExistence(timeout: Self.patience), "no delivered file card")
         card.tap()
+        XCTAssertTrue(body(in: app).waitForExistence(timeout: Self.patience), "the first open did not read the file")
+        let readsAfterFirst = Self.methodCount("file.read")
+        let statsAfterFirst = Self.methodCount("file.stat")
+        XCTAssertGreaterThan(readsAfterFirst, 0, "the first open never asked the computer for the file")
 
-        let body = app.staticTexts.containing(
-            NSPredicate(format: "label CONTAINS %@", "This file was read from the computer."),
-        ).firstMatch
-        XCTAssertTrue(body.waitForExistence(timeout: Self.patience), "the first open did not read the file")
-        let afterFirst = Self.methodCount("file.read")
-        XCTAssertGreaterThan(afterFirst, 0, "the first open never asked the computer for the file")
-
-        // Close the drawer, then open the same file again. The card behind it is
-        // one big dismiss button while the drawer is out.
-        let dismiss = app.buttons["shell.dismissSidebar"]
-        XCTAssertTrue(dismiss.waitForExistence(timeout: Self.patience), "the drawer cannot be closed")
-        dismiss.tap()
-        XCTAssertTrue(card.waitForExistence(timeout: Self.patience), "the card went away with the drawer")
+        let close = app.buttons["preview.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: Self.patience), "the sheet has no close button")
+        close.tap()
+        // The sheet is gone, and the conversation is where it was.
+        XCTAssertTrue(
+            waitForDisappearance(of: app.buttons["preview.close"]),
+            "the sheet did not close",
+        )
+        XCTAssertTrue(card.waitForExistence(timeout: Self.patience), "the card went away with the sheet")
         card.tap()
-        XCTAssertTrue(body.waitForExistence(timeout: Self.patience), "the second open showed nothing")
+        XCTAssertTrue(body(in: app).waitForExistence(timeout: Self.patience), "the second open showed nothing")
 
-        // One `stat` per open is the whole point: it is how the app knows the
-        // copy it holds is still current. A second `read` would mean the bytes
-        // crossed the link twice.
-        let afterSecond = Self.methodCount("file.read")
         XCTAssertEqual(
-            afterSecond,
-            afterFirst,
-            "the second look read the file again (\(afterFirst) -> \(afterSecond)) instead of using the cache",
+            Self.methodCount("file.read"),
+            readsAfterFirst,
+            "the second look read the file again instead of using the cache",
+        )
+        // And it did ask whether the copy is still current, exactly once.
+        XCTAssertEqual(
+            Self.methodCount("file.stat"),
+            statsAfterFirst + 1,
+            "the second look did not re-validate the file with one stat",
         )
     }
 
-    // MARK: - The empty state
+    /// Only a tap opens the sheet: looking at the drawer's session-info page
+    /// does not.
+    func testNoSheetOpensWithoutATap() {
+        let app = launch(openSessionInfo: true)
 
-    /// A conversation that has delivered nothing says so.
-    func testThePreviewPageStartsEmpty() {
-        let app = launch(openPreview: true)
-
-        let empty = app.staticTexts.containing(
-            NSPredicate(format: "label CONTAINS %@", "Nothing yet"),
-        ).firstMatch
+        // The third page is the conversation's information now.
+        let info = app.descendants(matching: .any)["sessionInfo.page"]
         XCTAssertTrue(
-            empty.waitForExistence(timeout: Self.patience),
-            "the preview page has no empty state",
+            info.waitForExistence(timeout: Self.patience),
+            "the drawer did not open on the session-info page. \(app.debugDescription)",
         )
+        XCTAssertFalse(
+            app.buttons["preview.close"].exists,
+            "a preview opened without a file being tapped",
+        )
+        XCTAssertFalse(app.staticTexts["preview.title"].exists, "a preview sheet was presented unasked")
+    }
+
+    // MARK: - Evidence
+
+    /// Write a picture of the screen, when the run was given a folder.
+    ///
+    /// The same contract as `ScreenshotTour`: `TEST_RUNNER_MIZAR_SHOTS` on the
+    /// xcodebuild side arrives here as `MIZAR_SHOTS`, and a run without it takes
+    /// no pictures (a normal regression run should not write into /tmp).
+    private func shoot(_ name: String) {
+        guard let path = ProcessInfo.processInfo.environment["MIZAR_SHOTS"], !path.isEmpty else { return }
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let png = XCUIScreen.main.screenshot().pngRepresentation
+        try? png.write(to: folder.appendingPathComponent("\(name).png"))
     }
 
     // MARK: - Plumbing
 
-    /// - Parameters:
-    ///   - openPreview: whether to launch with the right drawer already on the
-    ///     preview page.
+    /// The document's text, as one element.
+    private func body(in app: XCUIApplication) -> XCUIElement {
+        app.staticTexts.containing(
+            NSPredicate(format: "label CONTAINS %@", Self.documentMarker),
+        ).firstMatch
+    }
+
+    /// Wait for an element to leave the screen.
+    private func waitForDisappearance(of element: XCUIElement) -> Bool {
+        let gone = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"),
+            object: element,
+        )
+        return XCTWaiter().wait(for: [gone], timeout: Self.patience) == .completed
+    }
+
+    /// - Parameter openSessionInfo: whether to launch with the right drawer
+    ///   already on the session-info page.
     /// - Returns: the running application.
-    private func launch(openPreview: Bool = false) -> XCUIApplication {
+    private func launch(openSessionInfo: Bool = false) -> XCUIApplication {
         var arguments: [String] = [
             "-mizarPairURI", Self.mockPairingURI,
             "-mizarFreshStart",
@@ -210,9 +242,9 @@ final class PreviewPaneUITests: XCTestCase {
             "-mizarDirectConnection", "-mizarLocalNetworkRoute", "-mizarSkipSplash",
             "-mizarAccountFreshStart",
             // The fixture is on 127.0.0.1, which the real rule excludes from
-            // "local"; without this the preview page correctly says the plan
-            // is needed, and every test here measures the locked card. The
-            // flag is Debug-only and is the LAN-unlocked UI's way in.
+            // "local"; without this the preview sheet correctly says the plan is
+            // needed, and every test here measures the locked card. The flag is
+            // Debug-only and is the LAN-unlocked UI's way in.
             "-mizarLocalNetwork",
             "-mizarAccountURL", Self.mockBaseURL,
             "-mizarSelectSession", "first",
@@ -223,11 +255,11 @@ final class PreviewPaneUITests: XCTestCase {
             "-AppleLanguages", "(en)",
             "-AppleLocale", "en_US",
         ]
-        if openPreview {
+        if openSessionInfo {
             // The drawer belongs to a gesture, which `simctl` cannot make: these
             // two arguments are the Debug way in, and they are the same pair the
             // screenshot tour uses.
-            arguments += ["-mizarOpenTurnIndex", "-mizarSidePagePreview"]
+            arguments += ["-mizarOpenTurnIndex", "-mizarSidePageSessionInfo"]
         }
         let app = XCUIApplication()
         app.launchArguments = arguments
@@ -266,18 +298,6 @@ final class PreviewPaneUITests: XCTestCase {
         )
     }
 
-    /// Wait for a segment to be the chosen one.
-    ///
-    /// - Parameter segment: the segment.
-    /// - Returns: whether it became selected within the patience window.
-    private func waitForSelected(_ segment: XCUIElement) -> Bool {
-        let selected = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "selected == true"),
-            object: segment,
-        )
-        return XCTWaiter().wait(for: [selected], timeout: Self.patience) == .completed
-    }
-
     /// Wait out the one-time naming prompt, when the fixture shows it.
     ///
     /// - Parameter app: the running app.
@@ -298,7 +318,6 @@ final class PreviewPaneUITests: XCTestCase {
 
     /// Turn the fixture's delivered file on or off.
     ///
-    /// - Parameter on: whether the first turn should declare a file.
     /// - Parameters:
     ///   - on: whether the first turn declares a file.
     ///   - file: which fixture: `md`, `code`, or `image`.
@@ -317,29 +336,30 @@ final class PreviewPaneUITests: XCTestCase {
     /// - Returns: the count, or `-1` when the answer was unreadable.
     private static func methodCount(_ method: String) -> Int {
         guard let data = get("/loads"),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let counts = (json["primaryMethods"] as? [String: Any])
-                ?? (json["methods"] as? [String: Any]) else {
-            return -1
-        }
-        return counts[method] as? Int ?? 0
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return -1 }
+        // The fixture reports two tables: every method, and the ones this
+        // class's own machine answered. The primary one is the honest count here
+        // -- a second machine's reads are not this preview's.
+        let methods = (json["primaryMethods"] as? [String: Any]) ?? json
+        let value = methods[method] as? NSNumber
+        return value?.intValue ?? (methods[method] as? Int) ?? 0
     }
 
-    /// One request to the mock host, synchronously.
+    /// One HTTP GET to this class's mock host.
     ///
-    /// - Parameter path: the path, with its query.
-    /// - Returns: the body, when there was one.
+    /// - Parameter path: the path.
+    /// - Returns: the body, or `nil` when the host did not answer.
     private static func get(_ path: String) -> Data? {
-        guard let url = URL(string: "http://127.0.0.1:\(mockPort)\(path)") else { return nil }
+        guard let url = URL(string: "\(mockBaseURL)\(path)") else { return nil }
         var request = URLRequest(url: url)
         request.timeoutInterval = 5
-        let done = DispatchSemaphore(value: 0)
+        let semaphore = DispatchSemaphore(value: 0)
         var body: Data?
         URLSession.shared.dataTask(with: request) { data, _, _ in
             body = data
-            done.signal()
+            semaphore.signal()
         }.resume()
-        _ = done.wait(timeout: .now() + 6)
+        _ = semaphore.wait(timeout: .now() + 8)
         return body
     }
 }

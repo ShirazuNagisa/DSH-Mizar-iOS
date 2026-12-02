@@ -56,7 +56,10 @@ struct PreviewSheet: View {
             content
         }
         .background(Theme.paneBackground)
-        .accessibilityIdentifier("preview.sheet")
+        // No identifier on this container: SwiftUI propagates a container's
+        // accessibility identifier to every element below it, which would replace
+        // the share/close buttons' and the viewers' own identifiers with one
+        // name for the whole sheet.
     }
 
     // MARK: - Header
