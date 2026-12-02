@@ -48,6 +48,32 @@ fi
 # no keychain entitlement, and the app stores its device token in the keychain,
 # so it would launch and then fail to read its own credential (errSecMissingEntitlement,
 # -34018). Ad-hoc signing costs nothing and needs no developer account.
+# A simulator this script started is a simulator it must put away.
+#
+# A booted device is GBs of memory resident, and it is also the reason the
+# user's DiagnosticReports fills up: the simulated system's own daemons
+# (`MobileCal`, `intelligencetasksd`, `AppIntentsLiveEntityService`) get
+# watchdog-killed when the machine is busy, and each kill looks like a Mac
+# crash in the report dialog. One that the operator already had open is theirs
+# to keep; one this script booted goes down when the script ends.
+SIM_STARTED_HERE=0
+sim_was_booted() {
+  xcrun simctl list devices booted 2>/dev/null | grep -q "    $SIMULATOR ("
+}
+sim_begin() {
+  if sim_was_booted; then
+    SIM_STARTED_HERE=0
+  else
+    xcrun simctl boot "$SIMULATOR" 2>/dev/null || true
+    SIM_STARTED_HERE=1
+  fi
+  xcrun simctl bootstatus "$SIMULATOR" -b >/dev/null 2>&1 || true
+}
+sim_end() {
+  [ "$SIM_STARTED_HERE" = "1" ] || return 0
+  xcrun simctl shutdown "$SIMULATOR" >/dev/null 2>&1 || true
+  echo "ios.sh: shut down $SIMULATOR (this run started it)"
+}
 xcb() {
   xcodebuild -project "$ROOT/DSH-Mizar.xcodeproj" \
     -scheme DSH-Mizar \
@@ -72,7 +98,9 @@ cleanup_mocks() {
   fi
 }
 
-trap cleanup_mocks EXIT INT TERM
+# One exit path, so neither cleanup can replace the other: the mock hosts this
+# script started, then the simulator it booted.
+trap 'cleanup_mocks; sim_end' EXIT INT TERM
 
 # Start one mock host if the port is not already serving.
 #
@@ -133,8 +161,11 @@ case "${1:-build}" in
     echo "ios.sh: built"
     ;;
   run)
-    xcrun simctl boot "$SIMULATOR" 2>/dev/null || true
-    xcrun simctl bootstatus "$SIMULATOR" -b >/dev/null 2>&1 || true
+    sim_begin
+    # Kept open on purpose: `run` is the mode somebody uses to poke at the
+    # app. It still says so, because the device is theirs to close.
+    SIM_STARTED_HERE=0
+    echo "ios.sh: simulator $SIMULATOR stays open for you · xcrun simctl shutdown all when done"
     xcb build >/dev/null 2>&1 || { echo "ios.sh: build failed"; exit 1; }
     APP="$DERIVED/Build/Products/Debug-iphonesimulator/DSH-Mizar.app"
     # Uninstall first. Installing over a running app silently kept the old
@@ -147,6 +178,7 @@ case "${1:-build}" in
     xcrun simctl launch "$SIMULATOR" "$BUNDLE_ID"
     ;;
   test)
+    sim_begin
     prepare_ui_tests
     # "${@:3}", not "${@:2}": the second argument is the simulator and is already
     # spent on -destination, so passing it through as well handed xcodebuild
@@ -155,6 +187,7 @@ case "${1:-build}" in
     xcb test -collect-test-diagnostics "$TEST_DIAGNOSTICS" ${parallel_args[@]+"${parallel_args[@]}"} "${@:3}" 2>&1 | grep -E "Test Case .*(passed|failed)|Executed .* tests|error:|TEST (SUCCEEDED|FAILED)" || true
     ;;
   test-fast)
+    sim_begin
     prepare_ui_tests
     # Build once, then run without rebuilding the app or the test bundle. This is
     # the loop for a change you are about to iterate on; use `test` for the full
@@ -169,6 +202,7 @@ case "${1:-build}" in
     xcb test-without-building -collect-test-diagnostics "$TEST_DIAGNOSTICS" ${parallel_args[@]+"${parallel_args[@]}"} "${extra[@]}" 2>&1 | grep -E "Test Case .*(passed|failed)|Executed .* tests|error:|TEST (SUCCEEDED|FAILED)" || true
     ;;
   screenshot)
+    sim_begin
     OUT="${3:-/tmp/dsh-mizar.png}"
     xcrun simctl io "$SIMULATOR" screenshot "$OUT"
     echo "ios.sh: $OUT"

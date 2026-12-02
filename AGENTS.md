@@ -42,6 +42,16 @@ scripts/test-select.sh --files a,b  # selection hook for a synthetic diff (verif
   hit a real host or a live model.
 - If the model picks a subset by hand, it must still list the tests it did not
   run in the reply. Never imply a subset was a full run.
+- **One simulator run at a time, and put the device away.** Two `xcodebuild`
+  runs at once wedge testmanagerd, and a device left booted floods
+  `~/Library/Logs/DiagnosticReports` with simulator-side watchdog kills
+  (`MobileCal`, `intelligencetasksd`, `AppIntentsLiveEntityService`, the
+  XCUITest runner) that read like Mac crashes. `scripts/ios.sh test|test-fast|
+  screenshot` and `scripts/pre-merge.sh` now shut down the device they booted
+  (`trap`); `ios.sh run` leaves it on purpose. Before handing off, the two
+  lines below must both be ✓:
+  `node tools/workspace/ws.mjs doctor` → `simulators` (0 booted) and
+  `sim crash logs` (0 in 24 h).
 
 ## Forced-full triggers (already enforced by test-select.sh)
 
