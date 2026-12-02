@@ -189,10 +189,6 @@ struct SessionDetailView: View {
     @State private var hintAppearedAt: Date?
     /// The 1.7-second receipt that follows an answered question.
     @State private var answerReceipt: ComposerReceipt?
-    /// The held message whose menu is open, if one is.
-    @State private var messageMenu: MessageMenuRequest?
-    /// The message being selected in place, if one is.
-    @State private var selectingMessageId: String?
     /// Whether the palette was opened from a lone `/`, which the pick replaces.
     @State private var paletteReplacesSlash = false
     /// How tall the floating composer is, measured rather than guessed, so the
@@ -473,7 +469,7 @@ struct SessionDetailView: View {
                 }
                 // The session's goal and plan, and the card one of them opens.
                 // It is the page's own chrome rather than a modal: it rides
-                // under the model drawer and the message menu like the rest.
+                // under the model drawer like the rest.
                 .overlay(alignment: .top) {
                     if topRowVisible {
                         VStack(spacing: 8) {
@@ -512,45 +508,14 @@ struct SessionDetailView: View {
                         }
                     }
                 }
-                // The held message's menu sits above everything: the dim has
-                // to cover the composer too, and the lifted bubble is the only
-                // thing the operator is looking at.
-                .overlay(alignment: .topLeading) {
-                    if let request = messageMenu {
-                        MessageMenuOverlay(
-                            request: request,
-                            onCopy: {
-                                messageMenu = nil
-                                showAnswerReceipt(String(localized: "Copied"))
-                            },
-                            onEdit: {
-                                messageMenu = nil
-                                // The same fill the goal card's edit uses: the
-                                // words land in the field, unfocused input is
-                                // opened, and nothing is sent until the operator
-                                // says so. The editor puts the caret at the end.
-                                draft = request.text
-                                composerFocused = true
-                            },
-                            onSelect: {
-                                messageMenu = nil
-                                selectingMessageId = request.id
-                            },
-                            onDismiss: { messageMenu = nil }
-                        )
-                    }
-                }
-                .environment(\.messageMenuPresenter, MessageMenuPresenter(
-                    open: { request in
-                        composerFocused = false
-                        selectingMessageId = nil
-                        messageMenu = request
+                // A held user bubble opens the system's own context menu, which
+                // draws in its own window above everything here. The only part
+                // this screen still owns is the receipt after a copy.
+                .environment(\.messageActions, MessageActions(
+                    didCopy: {
+                        showAnswerReceipt(String(localized: "Copied"))
                     },
-                    select: { id in selectingMessageId = id },
                 ))
-                .environment(\.messageMenuActiveId, messageMenu?.id)
-                .environment(\.selectingMessageId, selectingMessageId)
-                .environment(\.endMessageSelection, { selectingMessageId = nil })
         }
         .coordinateSpace(.named(Self.space))
         .onAppear { onComposerBindingAvailable?($composerExpanded) }
@@ -699,29 +664,19 @@ struct SessionDetailView: View {
         .onChange(of: draft) { _, _ in
             scheduleDraftSave()
         }
-        // Selecting a bubble's words is a mode the operator leaves the moment
-        // the page moves, the field takes the keyboard, or the conversation
-        // changes: a selection belongs to the message it was made in.
+        // A page being moved is no longer a conversation at rest: a card is
+        // about the conversation above it, and the notice goes with the move.
         .onChange(of: userScrolling) { _, scrolling in
             guard scrolling else { return }
-            selectingMessageId = nil
-            // A card is about the conversation above it; a page being moved is
-            // no longer that conversation at rest. The notice goes with it.
             goalNotice = nil
             openTopCard = nil
         }
-        .onChange(of: composerFocused) { _, focused in
-            guard focused else { return }
-            selectingMessageId = nil
-        }
         .onChange(of: sessionId) { _, _ in
-            selectingMessageId = nil
-            // A panel outlived the conversation it was opened on: the strip,
-            // the drawer and the held message's menu are all about the session
-            // that was on screen, and none of them belongs to the next one.
+            // A panel outlived the conversation it was opened on: the strip
+            // and the drawer are about the session that was on screen, and
+            // neither belongs to the next one.
             showingModelPicker = false
             showingModelDrawer = false
-            messageMenu = nil
             openTopCard = nil
             goalEdit = nil
         }

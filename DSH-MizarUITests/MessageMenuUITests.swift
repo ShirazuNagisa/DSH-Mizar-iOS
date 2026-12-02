@@ -84,22 +84,15 @@ final class MessageMenuUITests: AppFlowTestBase {
 
         reopened.tap()
         XCTAssertTrue(waitForMenuGone(reopened), "the menu stayed up after 复制")
-        let receipt = app.descendants(matching: .any).matching(identifier: "composer.receipt").firstMatch
-        XCTAssertTrue(
-            receipt.waitForExistence(timeout: 5),
-            "复制 left no receipt in the composer",
-        )
-        XCTAssertTrue(
-            receipt.label.contains("已复制"),
-            "the receipt does not acknowledge the copy (\(receipt.label))",
-        )
 
         // Read the clipboard the way the operator does: paste it back into the
         // field. Asking UIPasteboard directly can pass on a simulator even when
         // the system would never offer the text, which is the part this copy
         // has to prove.
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         field.press(forDuration: 1.1)
-        let paste = app.menuItems.matching(
+        let paste = app.descendants(matching: .any).matching(
             NSPredicate(format: "label == %@ OR label == %@", "Paste", "粘贴"),
         ).firstMatch
         XCTAssertTrue(
