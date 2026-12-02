@@ -8013,6 +8013,27 @@ final class AppModel {
         await refreshMultiHostLiveActivity()
     }
 
+    /// The appearance the shell's scene last reported.
+    ///
+    /// Stored so a `push.register` can hand the widget its one clue about a
+    /// phone it cannot otherwise see: a Lock Screen Live Activity is drawn in
+    /// WidgetKit's vibrant presentation, so the widget's own `colorScheme` says
+    /// dark on a light phone. See ``LiveActivityDeviceAppearanceStore``.
+    private(set) var sceneAppearance: LiveActivityAppearance = .dark
+
+    /// Report the scene's real appearance.
+    ///
+    /// Called from the shell, which is the only place that knows it
+    /// (`@Environment(\.colorScheme)`). Idempotent: the controller writes the App
+    /// Group record and asks a card that is already up to redraw once, and only
+    /// when the value actually changed.
+    ///
+    /// - Parameter appearance: the appearance the scene is in now.
+    func noteSceneAppearance(_ appearance: LiveActivityAppearance) {
+        sceneAppearance = appearance
+        Task { await liveActivity.noteSceneAppearance(appearance, appState: "foreground") }
+    }
+
     /// Tell the host where to reach this phone, and whether it is on screen.
     ///
     /// Called on every connection, every time iOS issues a device token, and every
@@ -8082,6 +8103,11 @@ final class AppModel {
             fields["mutedKinds"] = .array(mutedKinds.map { JSONValue.string($0) })
         }
         let payload = JSONValue.object(fields)
+        // Before registering: the widget's only way to know a light phone is
+        // light is this record, and the register is what tells the relay to send
+        // a push-to-start card. Writing it here means the very first card the
+        // relay creates already has the right appearance.
+        LiveActivityDeviceAppearanceStore.write(sceneAppearance)
         do {
             _ = try await loggedCall("push.register", payload: payload, on: connection, as: PushRegistrationResult.self)
             // How long the tokens are, never the tokens: see ``ActivityLog``. A

@@ -128,7 +128,36 @@ final class LiveActivityController {
     /// ended, and the activity has not been taken down for it yet.
     private var appOpenedSinceLastFinish = false
 
-    /// The appearance a card started now should use.
+    /// The appearance the app's own scene last reported.
+    ///
+    /// `UITraitCollection.current` is right inside a view's drawing pass and
+    /// unreliable anywhere else, so the shell hands this over from the view that
+    /// actually knows: `@Environment(\.colorScheme)`. Recorded in the App Group
+    /// so a push-to-start card -- which has no attributes of its own -- can draw
+    /// the phone's real appearance.
+    private var reportedAppearance: LiveActivityAppearance?
+
+    /// Record the scene's appearance, and let a card that is already up redraw.
+    ///
+    /// One write, one possible re-render, no polling. Called when the scene
+    /// becomes active, when the colour scheme changes, and before a
+    /// `push.register` (see `AppModel`).
+    ///
+    /// - Parameter appearance: what the scene reports.
+    /// - Parameter appState: where the app was, for the log line.
+    func noteSceneAppearance(_ appearance: LiveActivityAppearance, appState: String) async {
+        reportedAppearance = appearance
+        // The write answers whether the value changed: an unchanged appearance
+        // is not a reason to ask WidgetKit for a frame.
+        guard LiveActivityDeviceAppearanceStore.write(appearance) else { return }
+        guard ActivityCalls.hasPresentable else { return }
+        if let line = await ActivityCalls.reRender(appState: appState) { log.add(.live, line) }
+    }
+
+    /// The appearance a card *started now* should use.
+    ///
+    /// Prefers what the scene reported, falls back to the trait collection when
+    /// nothing has been reported yet (a start from a background wake).
     ///
     /// The widget cannot read this from its environment: the Lock Screen asks
     /// WidgetKit to draw a Live Activity in its dark vibrant presentation even
@@ -137,7 +166,8 @@ final class LiveActivityController {
     /// lifetime. The controller is `@MainActor`, which is what makes reading the
     /// current trait collection safe.
     private var cardAppearance: LiveActivityAppearance {
-        UITraitCollection.current.userInterfaceStyle == .dark ? .dark : .light
+        if let reportedAppearance { return reportedAppearance }
+        return UITraitCollection.current.userInterfaceStyle == .dark ? .dark : .light
     }
 
     /// The token checks that follow a start, when there are any.
@@ -770,6 +800,30 @@ private enum ActivityCalls {
         }
         guard changed > 0 else { return nil }
         return "updated \(changed) activity while the app was \(appState): \(describe(phase))"
+    }
+
+    /// Ask every presentable card to draw itself once more, saying nothing new.
+    ///
+    /// The only reason this exists is a change of the phone's appearance while a
+    /// card is already up. The card's colours come from the App Group record the
+    /// widget reads, and WidgetKit only re-runs the widget's body on an update --
+    /// the ticking `.timer` is drawn by the system without it. So one update with
+    /// the card's own current content is what makes the new palette visible.
+    ///
+    /// Idempotent by construction: the content is the content, and a second call
+    /// produces the same rendering. Bounded by the caller's revision guard, so
+    /// this cannot become a per-frame update.
+    ///
+    /// - Parameter appState: where the app was, for the log line.
+    /// - Returns: what to write in the log, or `nil` when nothing was up.
+    static func reRender(appState: String) async -> String? {
+        var changed = 0
+        for activity in presentable {
+            await activity.update(ActivityContent(state: activity.content.state, staleDate: nil))
+            changed += 1
+        }
+        guard changed > 0 else { return nil }
+        return "re-rendered \(changed) activity for a new appearance while the app was \(appState)"
     }
 
     /// Take every activity of this type down.

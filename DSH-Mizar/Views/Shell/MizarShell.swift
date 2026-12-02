@@ -31,6 +31,8 @@ struct MizarShell: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
+    /// The scene's real light/dark, which the Live Activity widget cannot read.
+    @Environment(\.colorScheme) private var colorScheme
     @State private var shell = ShellState()
     @State private var turnIndex = TurnIndex()
     /// Which of the drawer's three pages is in front, shared with the
@@ -245,7 +247,19 @@ struct MizarShell: View {
         // `SOCKET_CLOSED` for every preview until the app restarted.
         .onAppear { attachPreviewReader() }
         .onChange(of: model.host?.hostId) { _, _ in attachPreviewReader() }
-        .onChange(of: scenePhase, initial: true) { _, phase in layers.scenePhase = phase }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            layers.scenePhase = phase
+            // Coming back to the foreground is one of the moments the appearance
+            // is recorded: the phone can have been switched to dark in Settings
+            // while the app was in the background, and a card that is up has to
+            // redraw in the new palette.
+            if phase == .active { model.noteSceneAppearance(lightOrDark) }
+        }
+        // A live switch while the app is open. One write, one redraw -- the
+        // controller's revision guard keeps it from repeating.
+        .onChange(of: colorScheme, initial: true) { _, _ in
+            model.noteSceneAppearance(lightOrDark)
+        }
         .onAppear { if roots == nil { roots = makeRoots() } }
         // Whether the drawers are moving, published to the motion that
         // yields to it: the shimmer, the turning mark, the typewriter --
@@ -371,6 +385,11 @@ struct MizarShell: View {
             try await model.previewCall(method, payload)
         }
         Task { await preview.refreshCacheUsage() }
+    }
+
+    /// The appearance this scene is drawn in, in the Live Activity's own words.
+    private var lightOrDark: LiveActivityAppearance {
+        colorScheme == .dark ? .dark : .light
     }
 
     /// Whether this window is the unfolded spread, decided from the traits the
