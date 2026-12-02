@@ -28,11 +28,12 @@ enum SidePlanePage: Int, CaseIterable, Sendable {
     case subagents
     /// The conversation's information: environment, context and usage.
     ///
-    /// The name is left over from the file viewer this page used to show; the
-    /// page and its user-visible title are the session's information now. The
-    /// *position* is index 2 -- still the third segment -- because the plane's
-    /// travel is computed from the raw value.
-    case preview
+    /// It used to be `preview`, and the file viewer it drew has moved out of
+    /// the plane entirely: a file now opens in the system's own bottom sheet
+    /// from a tap on the file (see `PreviewSheet`). The *position* is unchanged
+    /// -- still index 2, still the third segment -- because the plane's travel
+    /// is computed from the raw value.
+    case sessionInfo
 }
 
 /// Where the drawer's plane is looking.

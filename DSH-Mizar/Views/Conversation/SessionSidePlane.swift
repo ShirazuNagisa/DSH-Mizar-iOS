@@ -158,7 +158,7 @@ struct SessionSidePlane: View {
         let arguments = ProcessInfo.processInfo.arguments
         let page: SidePlanePage? = arguments.contains("-mizarSidePageSubagents")
             ? .subagents
-            : (arguments.contains("-mizarSidePageSessionInfo") ? .preview : nil)
+            : (arguments.contains("-mizarSidePageSessionInfo") ? .sessionInfo : nil)
         guard let page, pageWidth > 0, page != selection else { return }
         plane.show(page)
         planeOffset = -CGFloat(page.rawValue) * pageWidth
@@ -183,8 +183,8 @@ struct SessionSidePlane: View {
                 .accessibilityHidden(selection != .subagents)
             SessionInfoPanel()
                 .frame(width: width, height: height, alignment: .top)
-                .allowsHitTesting(selection == .preview)
-                .accessibilityHidden(selection != .preview)
+                .allowsHitTesting(selection == .sessionInfo)
+                .accessibilityHidden(selection != .sessionInfo)
         }
         .offset(x: planeOffset)
         .allowsHitTesting(pageWidth > 0)

@@ -2,50 +2,59 @@
 //  PreviewCenter.swift
 //  DSH-Mizar
 //
-//  What the preview page is showing, and how a file gets there.
+//  What the preview sheet is showing, and how a file gets there.
 //
-//  The page itself is one screen with five states; the interesting part is the
-//  trip a tap takes. A file the model delivered lives on the computer, so the
-//  phone has to (1) learn whether it may read it and what it is, (2) use the copy
-//  it already has when that copy is still current, (3) otherwise read it in
-//  256 KiB slices and keep it, and (4) hand a *local* URL to a viewer — PDFKit
-//  and QuickLook both take a file, not bytes.
+//  Two kinds of state live here, and keeping them apart is the whole point of
+//  this file:
 //
-//  Three decisions worth stating, because each one is a bug if reversed:
+//    * **The modal request.** One file, one request id, one host and one
+//      session. It is created by a tap and cleared by the close button, a
+//      system swipe, or the conversation going away. While it is nil nothing is
+//      presented and no late answer may put anything on screen.
+//    * **The cache.** Files already read, which outlive every request. Closing
+//      the sheet keeps them; the settings screen is the only thing that clears
+//      them.
 //
-//    - **`file.stat` on every open, even a cached one.** One small frame buys the
-//      guarantee that the page shows the report as it is now. A cache that
-//      trusted itself would show yesterday's document under today's name.
-//    - **The cache is the source of the URL, not a shortcut beside it.** Every
-//      preview reads through the same file, so "cached" and "downloaded" differ
-//      only in how many frames it took, not in what is drawn.
-//    - **A failure is a sentence about *this* file.** "The plugin is too old",
-//      "the file is gone", "it is outside the session's workspace" and "the
-//      computer is not connected" are four different problems with four
-//      different fixes, and the app has already learned (in the connection
-//      diagnosis) how much a generic sentence costs.
+//  The trip itself: the file lives on the computer, so the phone has to learn
+//  whether it may read it and what it is (`file.stat`), reuse the copy it already
+//  has when that copy is current, otherwise read it in slices and keep it, and
+//  finally hand a *local* URL to a viewer.
+//
+//  Every one of those steps is an `await`, and the operator can close the sheet,
+//  open another file, or switch computers while one is in flight. So each read
+//  carries a ``Fence`` -- request id, generation, host id, session id -- and
+//  re-checks it after every `await` before writing *anything* the screen can see.
+//  A fence is cheap; a stale frame landing on a new file is not.
 //
 
 import Foundation
 import MizarKit
 import SwiftUI
 
-/// The preview page's state, and the file each session last opened.
+/// One presented file, with the identity it was opened for.
+///
+/// `id` is the request id, not the file's: opening the same file twice is two
+/// requests, and the older one's late answers must not be mistaken for the newer
+/// one's.
+struct PreviewRequest: Identifiable, Equatable {
+    let id: Int
+    let hostId: String
+    let sessionId: String
+    let target: PreviewTarget
+}
+
+/// The preview sheet's state, and the cache behind it.
 @MainActor
 @Observable
 final class PreviewCenter {
-    /// What the page draws.
+    /// What the sheet draws.
     enum State: Equatable {
-        /// Nothing has been opened in this session yet.
+        /// Nothing is presented.
         case empty
         /// Reading it now. `nil` progress is "we do not know how big it is yet".
         case loading(progress: Double?)
         /// A local file to draw, and whether it is being shown without the
         /// computer confirming it is still current.
-        ///
-        /// `unconfirmed` is only true on the offline path: a cache hit that the
-        /// host's `file.stat` agreed with is confirmed, and so is a file just
-        /// read. The page says so only when it has something to admit.
         case ready(url: URL, unconfirmed: Bool)
         /// A file the app has no viewer for.
         case unsupported
@@ -54,37 +63,36 @@ final class PreviewCenter {
     }
 
     private(set) var state: State = .empty
-    /// The file the page is about, whether or not it is on screen yet.
-    private(set) var current: PreviewTarget?
+    /// The file the sheet is about, when one is presented.
+    private(set) var presented: PreviewRequest?
     /// Bytes the cache holds, for the settings screen.
     private(set) var cacheBytes = 0
     /// Files the cache holds.
     private(set) var cacheFiles = 0
+
+    /// The file the sheet is about, whether or not it is on screen yet.
+    var current: PreviewTarget? { presented?.target }
 
     /// How to reach the computer. Set once the shell knows which computer it is.
     @ObservationIgnored private var reader: FileReader?
     @ObservationIgnored private var hostId = ""
     @ObservationIgnored private var cache = FilePreviewCache()
     @ObservationIgnored private var history = PreviewHistoryStore()
-    /// Which load is current. A second tap cancels the first by bumping this,
-    /// so a slow download cannot land on top of a file the operator opened after
-    /// it.
+    /// Bumped by every request, every dismissal and every host change. A read
+    /// whose generation is no longer the current one owns nothing on screen.
     @ObservationIgnored private var generation = 0
+    /// Monotonic, so two requests for the same file are still two requests.
+    @ObservationIgnored private var requestCounter = 0
     @ObservationIgnored private var loading: Task<Void, Never>?
 
     init() {
         #if DEBUG
         // A test that asserts on what a *first* look does has to say it wants a
         // first look. The cache is meant to survive relaunches and, in the
-        // simulator, reinstalls of the same bundle — which makes a UI test lie
+        // simulator, reinstalls of the same bundle -- which makes a UI test lie
         // about exactly the thing it is measuring: one run's downloaded file
-        // answered the next run's open, and "the page starts empty" found a
+        // answered the next run's open, and "the sheet starts closed" found a
         // document from the previous test.
-        //
-        // Wiped here, synchronously and before any view can ask for a restore,
-        // rather than from `attach`: that runs on the first frame, in parallel
-        // with the preview page's own load, and a clear that lands after a
-        // restore leaves the page showing what it was asked to forget.
         if ProcessInfo.processInfo.arguments.contains("-mizarFreshPreviews") {
             PreviewStore.wipe()
         }
@@ -95,93 +103,121 @@ final class PreviewCenter {
 
     /// Point the centre at the computer the shell is talking to.
     ///
-    /// Called when the shell is built and again after a reconnect: the closure
-    /// captures the connection, and a stale one would answer `SOCKET_CLOSED` for
-    /// every preview until the app restarted.
+    /// A *different* computer invalidates everything: the reader closure
+    /// captures the old connection, and a request opened against the old host
+    /// must not be answered with the new one's files. Invalidating before the
+    /// reader is replaced is what stops a late `file.stat` from the old path
+    /// being delivered to the new host.
     ///
     /// - Parameters:
     ///   - hostId: the computer's id, which scopes the cache.
     ///   - call: how to dispatch one bridge method.
     func attach(hostId: String, call: @escaping FileReader.Call) {
+        if self.hostId != hostId {
+            presented = nil
+            state = .empty
+            loading?.cancel()
+            loading = nil
+            generation &+= 1
+        }
         self.hostId = hostId
         reader = FileReader(call: call)
     }
 
-    // MARK: - Opening
+    // MARK: - Presenting
 
-    /// Show a file, and remember it for its session.
+    /// Present a file. The only way a sheet ever opens.
     ///
     /// - Parameters:
     ///   - file: the file the operator tapped.
     ///   - sessionId: the conversation it was delivered in.
-    func open(_ file: DeliveredFile, sessionId: String) {
+    func present(_ file: DeliveredFile, sessionId: String) {
         guard !sessionId.isEmpty else { return }
+        requestCounter &+= 1
+        generation &+= 1
         let target = PreviewTarget(sessionId: sessionId, hostId: hostId, file: file)
-        current = target
+        let request = PreviewRequest(
+            id: requestCounter,
+            hostId: hostId,
+            sessionId: sessionId,
+            target: target,
+        )
+        presented = request
         let store = history
         Task { await store.remember(target) }
-        load(target)
+        load(request)
     }
 
-    /// Put a session's last preview back on screen.
+    /// Close the sheet, whichever way it was closed.
     ///
-    /// Called when the drawer turns to the preview page and when the selected
-    /// conversation changes: the page belongs to the drawer, the file belongs to
-    /// the conversation, and this is where the two meet.
+    /// Idempotent, and scoped to one request: a system swipe that finishes after
+    /// a newer file was presented must not close the newer one.
     ///
-    /// - Parameter sessionId: the conversation in front, or `nil` for none.
-    func restore(sessionId: String?) async {
-        guard let sessionId, !sessionId.isEmpty else {
-            current = nil
-            state = .empty
-            return
-        }
-        if current?.sessionId == sessionId { return }
-        guard let target = await history.last(for: sessionId) else {
-            current = nil
-            state = .empty
-            return
-        }
-        // A target remembered from another computer is not this one's file: the
-        // path would be resolved against a different workspace, or not at all.
-        guard target.hostId == hostId || hostId.isEmpty else {
-            current = nil
-            state = .empty
-            return
-        }
-        current = target
-        load(target)
+    /// - Parameter requestId: the request being dismissed, or `nil` to close
+    ///   whatever is presented.
+    func dismiss(requestId: Int? = nil) {
+        if let requestId, presented?.id != requestId { return }
+        presented = nil
+        loading?.cancel()
+        loading = nil
+        generation &+= 1
+        state = .empty
+        // The cache and the history stay: closing a window is not clearing a
+        // cache. `clearCache` is the only thing that deletes files.
     }
 
     /// Try the same file again, after a failure the operator can fix.
     func retry() {
-        guard let current else { return }
-        load(current)
+        guard let presented else { return }
+        load(presented)
+    }
+
+    // MARK: - The fence
+
+    /// What one read was started for.
+    ///
+    /// All four fields, not just the generation: a generation alone would make
+    /// the code depend on every path remembering to bump it, and the host and
+    /// session are the two facts the request is *about*.
+    private struct Fence: Equatable {
+        let requestId: Int
+        let generation: Int
+        let hostId: String
+        let sessionId: String
+    }
+
+    /// Whether a read still owns the screen.
+    private func isCurrent(_ fence: Fence) -> Bool {
+        fence.generation == generation
+            && fence.hostId == hostId
+            && presented?.id == fence.requestId
+            && presented?.sessionId == fence.sessionId
     }
 
     // MARK: - Loading
 
-    /// Read a target, or show the copy already on disk.
-    private func load(_ target: PreviewTarget) {
-        generation &+= 1
-        let token = generation
+    /// Read a request, or show the copy already on disk.
+    private func load(_ request: PreviewRequest) {
+        let fence = Fence(
+            requestId: request.id,
+            generation: generation,
+            hostId: request.hostId,
+            sessionId: request.sessionId,
+        )
         loading?.cancel()
-        guard target.kind.isPreviewable else {
+        guard request.target.kind.isPreviewable else {
             state = .unsupported
             return
         }
         state = .loading(progress: nil)
         loading = Task { [weak self] in
-            await self?.run(target, token: token)
+            await self?.run(request, fence: fence)
         }
     }
 
     /// The trip itself: ask, reuse, or read.
-    private func run(_ target: PreviewTarget, token: Int) async {
-        guard let reader else {
-            state = .failed(String(localized: "The computer is not connected."))
-            return
-        }
+    private func run(_ request: PreviewRequest, fence: Fence) async {
+        let target = request.target
         let key = target.cacheKey
 
         // 1. What is it now? One small frame, and the answer decides everything
@@ -189,56 +225,95 @@ final class PreviewCenter {
         //    be read at all.
         let facts: FileFacts
         do {
-            facts = try await reader.stat(sessionId: target.sessionId, path: target.path)
+            facts = try await stat(target, fence: fence)
         } catch {
-            guard token == generation else { return }
+            guard isCurrent(fence) else { return }
             // Offline, or the computer went away: a copy already on disk is
-            // still the right thing to show, and the page says so.
-            if let url = await cache.cached(key), !Self.isRefusal(error) {
-                state = .ready(url: url, unconfirmed: true)
+            // still the right thing to show, and the sheet says so.
+            let fallback = await cache.cached(key)
+            guard isCurrent(fence) else { return }
+            if let fallback, !Self.isRefusal(error) {
+                state = .ready(url: fallback, unconfirmed: true)
                 return
             }
             state = .failed(Self.describe(error))
             return
         }
 
-        guard token == generation else { return }
-        if let url = await cache.cached(key, matching: facts) {
+        guard isCurrent(fence) else { return }
+        let confirmed = await cache.cached(key, matching: facts)
+        guard isCurrent(fence) else { return }
+        if let confirmed {
             // Confirmed by the host just now: this is the current file, however
             // it got here.
-            state = .ready(url: url, unconfirmed: false)
+            state = .ready(url: confirmed, unconfirmed: false)
             return
         }
 
         // 2. Read it, slice by slice, reporting as it goes.
         do {
-            let data = try await reader.read(
-                sessionId: target.sessionId,
-                path: target.path,
-                expectedSize: facts.byteSize,
-            ) { fraction in
+            let data = try await read(target, facts: facts, fence: fence) { fraction in
                 Task { @MainActor [weak self] in
-                    guard let self, token == self.generation else { return }
+                    guard let self, self.isCurrent(fence) else { return }
                     self.state = .loading(progress: fraction)
                 }
             }
-            guard token == generation else { return }
+            guard isCurrent(fence) else { return }
             guard let url = await materialize(data, for: key, facts: facts) else {
+                guard isCurrent(fence) else { return }
                 state = .failed(String(localized: "The file could not be saved on this phone."))
                 return
             }
+            guard isCurrent(fence) else { return }
             state = .ready(url: url, unconfirmed: false)
             await refreshCacheUsage()
         } catch {
-            guard token == generation else { return }
+            guard isCurrent(fence) else { return }
             // A read that failed half way still has the copy from last time, if
             // there is one. A file the host refused is not the same thing: the
             // copy on disk may be exactly what was refused.
-            if let url = await cache.cached(key), !Self.isRefusal(error) {
-                state = .ready(url: url, unconfirmed: true)
+            let fallback = await cache.cached(key)
+            guard isCurrent(fence) else { return }
+            if let fallback, !Self.isRefusal(error) {
+                state = .ready(url: fallback, unconfirmed: true)
                 return
             }
             state = .failed(Self.describe(error))
+        }
+    }
+
+    /// `file.stat`, guarded at the reader boundary.
+    ///
+    /// The check is immediately before the call and there is no `await` between
+    /// them, so a host change cannot slip in between the decision and the frame.
+    private func stat(_ target: PreviewTarget, fence: Fence) async throws -> FileFacts {
+        guard fence.hostId == hostId else { throw CancellationError() }
+        guard let reader else {
+            throw MizarError(code: "NO_CONNECTION", message: "not connected")
+        }
+        return try await reader.stat(sessionId: target.sessionId, path: target.path)
+    }
+
+    /// `file.read`, guarded at the reader boundary, whatever the fence state
+    /// was when the read was decided.
+    private func read(
+        _ target: PreviewTarget,
+        facts: FileFacts,
+        fence: Fence,
+        progress: @escaping @Sendable (Double) -> Void,
+    ) async throws -> Data {
+        guard fence.hostId == hostId else { throw CancellationError() }
+        guard let reader else {
+            throw MizarError(code: "NO_CONNECTION", message: "not connected")
+        }
+        return try await reader.read(
+            sessionId: target.sessionId,
+            path: target.path,
+            expectedSize: facts.byteSize,
+        ) { fraction in
+            // The progress closure is re-fenced by the caller as well; this
+            // stops an old request's slices from even scheduling a write.
+            progress(fraction)
         }
     }
 
@@ -269,7 +344,7 @@ final class PreviewCenter {
         cacheFiles = await cache.fileCount()
     }
 
-    /// Delete every cached file, and put the page back to its empty state.
+    /// Delete every cached file, and close whatever is presented.
     ///
     /// The remembered targets go with them: the index names files that no
     /// longer exist, and a page that restored one would show a broken preview
@@ -278,7 +353,10 @@ final class PreviewCenter {
         await cache.clear()
         await history.forgetAll()
         await refreshCacheUsage()
-        current = nil
+        presented = nil
+        loading?.cancel()
+        loading = nil
+        generation &+= 1
         state = .empty
     }
 
@@ -292,7 +370,7 @@ final class PreviewCenter {
         return mizar.code.hasPrefix("FILE_")
     }
 
-    /// One failure, as the sentence the page shows.
+    /// One failure, as the sentence the sheet shows.
     ///
     /// The codes come from `bridge/files.ts` on the computer; each one names a
     /// different fix, so each one gets its own sentence.

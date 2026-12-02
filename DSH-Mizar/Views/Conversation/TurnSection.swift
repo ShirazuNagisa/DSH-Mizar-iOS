@@ -75,8 +75,6 @@ struct TurnSection: View {
     @Environment(TurnIndex.self) private var index
     @Environment(PreviewCenter.self) private var preview
     @Environment(ShellState.self) private var shell
-    @Environment(SidePlaneState.self) private var plane
-    @Environment(\.horizontalSizeClass) private var sizeClass
 
     /// A status-less group of notices: a settlement that woke an idle parent,
     /// or an orphan notice at the end of a page. It gets its lines, not a
@@ -203,14 +201,7 @@ struct TurnSection: View {
         // links are drawn deep inside the typewriter and the handler needs this
         // turn's session.
         .environment(\.openDeliveredFile) { path in
-            reveal(
-                DeliveredFile(path: path),
-                in: sessionId,
-                preview: preview,
-                shell: shell,
-                plane: plane,
-                compact: sizeClass != .regular,
-            )
+            reveal(DeliveredFile(path: path), in: sessionId, preview: preview)
         }
         // A picture in prose names a path relative to *this* turn's workspace;
         // the row that loads it needs to know which session that is.

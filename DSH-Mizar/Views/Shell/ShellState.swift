@@ -71,6 +71,14 @@ final class ShellState {
     private var settleGeneration = 0
     /// Which drawer the last settle left out, for the haptic and VoiceOver.
     private(set) var settled: Side?
+    /// Whether the sidebar's settings sheet is on screen right now.
+    ///
+    /// The settings sheet is presented by the sidebar's hosting root, and the
+    /// preview sheet by the shell's -- two windows out of two different
+    /// controllers cannot both be on screen at once. So the sidebar reports what
+    /// it presented here, and the preview host waits for a quiet moment (see
+    /// `MizarShell`). Only a flag: nothing animates from it.
+    var settingsPresented = false
     /// On a regular width the sidebar sits beside the conversation rather than
     /// under it; this is whether it is showing there.
     var pinnedVisible = true

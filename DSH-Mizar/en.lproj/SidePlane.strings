@@ -52,3 +52,63 @@
 "Shows or hides this card" = "Shows or hides this card";
 "Context usage" = "Context usage";
 "Used %@ of %@, %@, remaining %@" = "Used %@ of %@, %@, remaining %@";
+
+/* Session info: the drawer's third page. */
+
+"Session Info" = "Session Info";
+"Environment" = "Environment";
+"Context" = "Context";
+"Usage" = "Usage";
+"Directory" = "Directory";
+"Model" = "Model";
+"Session" = "Session";
+"Status" = "Status";
+"Replying" = "Replying";
+"Waiting for approval" = "Waiting for approval";
+"Completed" = "Completed";
+"Idle" = "Idle";
+"Status unknown" = "Status unknown";
+"Untitled session" = "Untitled session";
+"Occupancy unknown" = "Occupancy unknown";
+"%lld%% used" = "%lld%% used";
+"Remaining" = "Remaining";
+"System prompt" = "System prompt";
+"Tools" = "Tools";
+"Messages" = "Messages";
+"Used but unclassified" = "Used but unclassified";
+"Unknown" = "Unknown";
+"Estimated — the sample is larger than the occupancy" = "Estimated — the sample is larger than the occupancy";
+"No composition for this session." = "No composition for this session.";
+"Input" = "Input";
+"Output" = "Output";
+"Cache read" = "Cache read";
+"Cache write" = "Cache write";
+"Total" = "Total";
+"Total unavailable — the host's figures do not add up." = "Total unavailable — the host's figures do not add up.";
+"Select a session to see its information." = "Select a session to see its information.";
+"Offline — last: %@" = "Offline — last: %@";
+"Expanded" = "Expanded";
+"Collapsed" = "Collapsed";
+"Shows or hides this card" = "Shows or hides this card";
+"Context usage" = "Context usage";
+"Used %@ of %@, %@, remaining %@" = "Used %@ of %@, %@, remaining %@";
+
+/* Preview sheet: the system bottom sheet a delivered file opens in. */
+
+"Share file" = "Share file";
+"Close preview" = "Close preview";
+"Nothing should be here. Close and open a file." = "Nothing should be here. Close and open a file.";
+"The share file could not be prepared." = "The share file could not be prepared.";
+"No preview yet" = "No preview yet";
+"This file" = "This file";
+"This kind of file cannot be previewed yet. It can still be opened on the computer." = "This kind of file cannot be previewed yet. It can still be opened on the computer.";
+"This kind of file cannot be previewed yet." = "This kind of file cannot be previewed yet.";
+"Reading from the computer…" = "Reading from the computer…";
+"Try again" = "Try again";
+"This preview needs a paid account" = "This preview needs a paid account";
+"Files are read off the computer and through the relay, which is part of the paid plan. On a local network link, preview is free for every account." = "Files are read off the computer and through the relay, which is part of the paid plan. On a local network link, preview is free for every account.";
+"See the account" = "See the account";
+"Preview is not available over P2P direct" = "Preview is not available over P2P direct";
+"P2P direct connections do not carry file previews yet. Turn P2P direct off in Settings → Transfer, or connect over the local network or the relay." = "P2P direct connections do not carry file previews yet. Turn P2P direct off in Settings → Transfer, or connect over the local network or the relay.";
+"Done" = "Done";
+"Saved copy — shown without asking the computer" = "Saved copy — shown without asking the computer";

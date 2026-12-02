@@ -59,6 +59,16 @@ struct MizarShell: View {
     /// selection change.
     @State private var debugOpenTrailingWanted = false
     #endif
+    /// The preview request the sheet is showing, and the request a system swipe
+    /// is closing.
+    ///
+    /// Kept beside the centre rather than derived from it, because `.sheet`'s
+    /// item is the window's identity: the centre can clear its request while the
+    /// window is still animating away, and a sheet whose item vanished mid-dismiss
+    /// never finishes its transition. `sheetDismissId` is what the dismissal
+    /// closes -- the request that was on screen, not whatever arrived since.
+    @State private var sheetRequest: PreviewRequest?
+    @State private var sheetDismissId: Int?
 
     var body: some View {
         GeometryReader { geometry in
@@ -192,6 +202,37 @@ struct MizarShell: View {
                 // shell is the page, directly. The old turning mark here was a
                 // second, unrelated animation after "connecting", which read
                 // as the app loading twice.
+        }
+        // The preview sheet lives here, on the shell's own root: the file
+        // belongs to the conversation, and the window it opens in belongs to the
+        // app. It is presented by the stable scene layer, not by a page of the
+        // drawer -- the drawer's hosting controller is a sibling root, and a
+        // sheet from there could not outlive the page that opened it.
+        .sheet(item: $sheetRequest, onDismiss: {
+            preview.dismiss(requestId: sheetDismissId)
+        }) { request in
+            PreviewSheet(request: request)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
+        // A tap on a file is the only way in. The centre records the request;
+        // this is where it becomes a window, once nothing else is out.
+        .onChange(of: preview.presented) { _, request in
+            guard let request else {
+                sheetRequest = nil
+                return
+            }
+            guard !shell.settingsPresented else { return }
+            sheetDismissId = request.id
+            sheetRequest = request
+        }
+        // The settings sheet is presented by the sidebar's own root, so a
+        // preview that arrived while it was out waits here until it closes, then
+        // re-reads the request it was waiting for -- which may be gone.
+        .onChange(of: shell.settingsPresented) { _, presented in
+            guard !presented, sheetRequest == nil, let request = preview.presented else { return }
+            sheetDismissId = request.id
+            sheetRequest = request
         }
         .environment(shell)
         .environment(turnIndex)

@@ -53,3 +53,63 @@
 "Shows or hides this card" = "显示或隐藏这张卡";
 "Context usage" = "上下文占用";
 "Used %@ of %@, %@, remaining %@" = "已用 %@，共 %@，%@，剩余 %@";
+
+/* 会话信息：右侧抽屉第三页。 */
+
+"Session Info" = "会话信息";
+"Environment" = "环境";
+"Context" = "上下文";
+"Usage" = "用量";
+"Directory" = "目录";
+"Model" = "模型";
+"Session" = "会话";
+"Status" = "状态";
+"Replying" = "回复中";
+"Waiting for approval" = "等待审批";
+"Completed" = "已完成";
+"Idle" = "空闲";
+"Status unknown" = "状态未知";
+"Untitled session" = "未命名会话";
+"Occupancy unknown" = "占用未知";
+"%lld%% used" = "已用 %lld%%";
+"Remaining" = "剩余";
+"System prompt" = "系统提示";
+"Tools" = "工具";
+"Messages" = "消息";
+"Used but unclassified" = "已用但未分类";
+"Unknown" = "未知";
+"Estimated — the sample is larger than the occupancy" = "估算，组成样本大于占用";
+"No composition for this session." = "此会话没有可用的组成样本。";
+"Input" = "输入";
+"Output" = "输出";
+"Cache read" = "缓存读";
+"Cache write" = "缓存写";
+"Total" = "合计";
+"Total unavailable — the host's figures do not add up." = "合计不可用：主机返回的分项对不上。";
+"Select a session to see its information." = "选择一个会话后查看信息。";
+"Offline — last: %@" = "离线，上次：%@";
+"Expanded" = "已展开";
+"Collapsed" = "已折叠";
+"Shows or hides this card" = "显示或隐藏这张卡";
+"Context usage" = "上下文占用";
+"Used %@ of %@, %@, remaining %@" = "已用 %@，共 %@，%@，剩余 %@";
+
+/* 预览 sheet：交付文件在系统底部 sheet 中打开。 */
+
+"Share file" = "分享文件";
+"Close preview" = "关闭预览";
+"Nothing should be here. Close and open a file." = "这里本该是空的，请关闭后重新点击文件。";
+"The share file could not be prepared." = "无法准备分享文件。";
+"No preview yet" = "还没有预览";
+"This file" = "这个文件";
+"This kind of file cannot be previewed yet. It can still be opened on the computer." = "这个类型的文件暂时还不支持预览，你仍然可以在电脑上打开它。";
+"This kind of file cannot be previewed yet." = "这个类型的文件暂时还不支持预览。";
+"Reading from the computer…" = "正在从电脑读取…";
+"Try again" = "重试";
+"This preview needs a paid account" = "文件预览需要付费账户";
+"Files are read off the computer and through the relay, which is part of the paid plan. On a local network link, preview is free for every account." = "文件预览需要把电脑上的文件读回手机，走中继的部分属于付费计划；在局域网直连时对所有账户免费开放。";
+"See the account" = "查看账户";
+"Preview is not available over P2P direct" = "P2P 直连下暂不支持预览";
+"P2P direct connections do not carry file previews yet. Turn P2P direct off in Settings → Transfer, or connect over the local network or the relay." = "P2P 直连暂时不承载文件预览。可在设置 → 传输中关闭 P2P 直连，或改用局域网/中继连接。";
+"Done" = "完成";
+"Saved copy — shown without asking the computer" = "本地副本 —— 未向电脑确认";
