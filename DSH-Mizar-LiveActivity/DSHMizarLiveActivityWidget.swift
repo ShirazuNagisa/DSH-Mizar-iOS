@@ -19,7 +19,15 @@ struct DSHMizarLiveActivityWidget: Widget {
             let presentation = LiveActivityPresentationStore.read()
             let approvals = orderedApprovals(context.state.approvals)
             let selected = selectedApproval(from: approvals, id: presentation.selectedApprovalId)
-            LiveActivityCard(state: context.state, appearance: context.attributes.appearance)
+            // The store first: a push-to-start card carries `attributes: {}` and
+            // decodes as dark, and a light phone would otherwise show a dark card
+            // until the app next starts one itself.
+            LiveActivityCard(
+                state: context.state,
+                appearance: LiveActivityDeviceAppearanceStore.resolved(
+                    attributes: context.attributes.appearance,
+                ),
+            )
                 .widgetURL(LiveActivityLinks.card(state: context.state, selected: selected))
         } dynamicIsland: { context in
             let state = context.state
@@ -80,7 +88,10 @@ struct DSHMizarLiveActivityWidget: Widget {
             } minimal: {
                 IslandMinimal(state: state)
             }
-            .widgetURL(LiveActivityLinks.overview())
+            // Tapping the island opens the conversation the card is focused
+            // on, exactly like the Lock Screen card: the activity shows one
+            // session at a time, so there is no page in between any more.
+            .widgetURL(LiveActivityLinks.card(state: state, selected: selected))
             // The expanded island keeps the system's own margins: zeroing them and
             // re-adding the inset per region is what let the content drift outside
             // the shell. Only the compact trailing slot is normalized, so its clock
@@ -252,9 +263,17 @@ private enum LiveActivityLinks {
         ).url
     }
 
+    /// The tap target for the one subject the card draws.
+    ///
+    /// The rule lives in MizarKit next to the destination it produces, so the
+    /// widget and its tests cannot disagree about what "the focus" means.
     static func card(state: LiveActivityState, selected: LiveActivityApproval? = nil) -> URL {
-        if let selected { return approval(selected) }
-        return overview()
+        LiveActivityDestination.focus(state: state, selectedApproval: selected).url
+    }
+
+    /// The tap target for a focus the view has already resolved.
+    static func card(focus: IslandFocus) -> URL {
+        card(state: focus.state, selected: focus.approval)
     }
 }
 
@@ -266,26 +285,48 @@ private extension String {
 
 // MARK: - Palette and marks
 
+/// The colours this widget draws with, built from the frozen token values.
+///
+/// Two palettes, not one: the Lock Screen card is the operator's own
+/// composition and follows the appearance, while the Dynamic Island sits on the
+/// system's black and must not inherit a white ground from it. See
+/// `LiveActivityCardPalette` for where those values come from.
 private struct LiveActivityPalette {
-    let appearance: LiveActivityAppearance
-    var isDark: Bool { appearance == .dark }
-    /// The approved low-saturation deep teal brand ground. On a light phone the
-    /// Lock Screen still asks WidgetKit for its vibrant presentation, so the
-    /// light variant is only a tinted adaptation for the same composition.
-    var background: Color {
-        isDark ? Color(red: 0.105, green: 0.196, blue: 0.203)
-            : Color(red: 0.929, green: 0.961, blue: 0.961)
+    let tokens: LiveActivityPaletteTokens
+
+    init(tokens: LiveActivityPaletteTokens) {
+        self.tokens = tokens
     }
-    var ink: Color { isDark ? .white : Color(red: 8 / 255, green: 31 / 255, blue: 34 / 255) }
-    var secondary: Color { isDark ? .white.opacity(0.64) : ink.opacity(0.62) }
-    var tertiary: Color { isDark ? .white.opacity(0.42) : ink.opacity(0.44) }
-    /// Amber is reserved for the pending-approval signal.
-    var pending: Color {
-        isDark ? Color(red: 0.94, green: 0.66, blue: 0.31)
-            : Color(red: 0.58, green: 0.33, blue: 0.02)
+
+    /// The Lock Screen card for an appearance.
+    init(appearance: LiveActivityAppearance) {
+        self.init(tokens: LiveActivityCardPalette.lockScreen(appearance))
     }
-    var buttonInk: Color { isDark ? Color(red: 0.04, green: 0.12, blue: 0.13) : ink }
-    static let island = LiveActivityPalette(appearance: .dark)
+
+    var isDark: Bool { tokens.ink.hex == "#FFFFFF" }
+    var background: Color { tokens.background.color }
+    var ink: Color { tokens.ink.color }
+    /// Hierarchy is size, weight and space, not opacity: the card's ordinary
+    /// text is the same ink as its title. Kept as names so a future change is
+    /// one line rather than a hunt through the card.
+    var secondary: Color { ink }
+    var tertiary: Color { ink }
+    /// The one accent: brand mark, a true session count, a real clock.
+    var accent: Color { tokens.accent.color }
+    var buttonInk: Color { tokens.buttonInk.color }
+    var buttonBackground: Color { tokens.buttonBackground.color }
+    /// Amber stays the island's pending signal only; the Lock Screen's approval
+    /// is told apart by its words, its glyph and its layout.
+    var pending: Color { Color(red: 1.0, green: 0.584, blue: 0.0) }
+
+    /// The Dynamic Island's palette: white ink, no ground of the app's own.
+    static let island = LiveActivityPalette(tokens: LiveActivityCardPalette.island)
+}
+
+private extension LiveActivityColorToken {
+    var color: Color {
+        Color(.sRGB, red: red, green: green, blue: blue, opacity: alpha)
+    }
 }
 
 private struct IslandMark: View {
@@ -360,100 +401,105 @@ private struct SessionElapsed: View {
 /// by stretching the whole capsule; on the phone the trailing clock was not
 /// drawn at all.
 ///
-/// The clock is now given a bounded, trailing-aligned frame measured from the
-/// widest value its duration tier can reach. The tier keeps a brand-new turn
-/// narrow instead of reserving an hour's digits, and the last two minutes before
-/// a rollover use the next tier so a crossing while archived already has room.
-/// `minimumScaleFactor` is only the fallback for the one case no local code can
-/// pre-measure: a turn that crosses a tier without any activity update.
+/// So the width is decided here, once, and in two bounds:
+///
+///   * **The tier's measured sample.** The digits a clock of this duration can
+///     reach, measured in the same font and Dynamic Type category the timer
+///     draws in. `LiveActivityClockTier` (MizarKit) owns which sample that is
+///     and hands over to the next tier two minutes early, so a crossing while
+///     archived already has room.
+///   * **The host's proposal, when there is one.** A finite proposal is an upper
+///     bound the leaf must not overflow; the host's own capsule is what decides
+///     how much room the trailing slot actually gets.
+///
+/// The live text is never `fixedSize`: that is the change that blanked the
+/// clock. `TimerLeafLayout` proposes the reserved width and lets the text draw
+/// inside it, right-aligned, followed by the 6 pt inset the design asks for.
+/// `minimumScaleFactor` remains only as the last-resort anti-clipping measure for
+/// a crossing with no activity update at all, which the handoff records as an
+/// unresolved device question.
 private struct CompactTimer: View {
     let since: Date
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let elapsed = max(0, Date().timeIntervalSince(since))
-        let tier = CompactClockTier.at(elapsed)
-        Text(since, style: .timer)
-            .font(.caption.monospacedDigit().weight(.semibold))
-            .lineLimit(1)
-            .multilineTextAlignment(.trailing)
-            .minimumScaleFactor(0.72)
-            .frame(
-                width: CompactClock.width(of: tier.widestSample, dynamicTypeSize: dynamicTypeSize),
-                alignment: .trailing,
-            )
-            .padding(.trailing, IslandMetrics.compactTrailingInset)
-            .accessibilityHidden(true)
-    }
-}
-
-/// The digit tiers the compact clock can be archived in.
-private enum CompactClockTier {
-    /// `0:00` through `9:59`.
-    case minutes
-    /// `10:00` through `59:59`.
-    case hour
-    /// `1:00:00` through `9:59:59`.
-    case hours
-    /// `10:00:00` and up.
-    case manyHours
-
-    /// How close to a boundary the next tier is used. A card archived in this
-    /// window has the width the rollover needs, without a second layout pass.
-    static let rolloverLead: TimeInterval = 120
-
-    static func at(_ elapsed: TimeInterval) -> CompactClockTier {
-        if elapsed < 600 {
-            if 600 - elapsed <= rolloverLead { return .hour }
-            return .minutes
-        }
-        if elapsed < 3_600 {
-            if 3_600 - elapsed <= rolloverLead { return .hours }
-            return .hour
-        }
-        if elapsed < 36_000 {
-            if 36_000 - elapsed <= rolloverLead { return .manyHours }
-            return .hours
-        }
-        return .manyHours
-    }
-
-    /// The widest value this tier draws, in the phone's own numerals: the timer
-    /// follows the locale, so the measurement has to as well.
-    var widestSample: String {
-        let colon = ":"
-        switch self {
-        case .minutes:
-            return CompactClock.digits(9, width: 1) + colon + CompactClock.digits(59, width: 2)
-        case .hour:
-            return CompactClock.digits(59, width: 2) + colon + CompactClock.digits(59, width: 2)
-        case .hours:
-            return CompactClock.digits(9, width: 1) + colon
-                + CompactClock.digits(59, width: 2) + colon + CompactClock.digits(59, width: 2)
-        case .manyHours:
-            return CompactClock.digits(99, width: 2) + colon
-                + CompactClock.digits(59, width: 2) + colon + CompactClock.digits(59, width: 2)
+        let tier = LiveActivityClockTier.at(elapsed)
+        TimerLeafLayout(
+            reservedWidth: CompactClock.width(
+                of: tier.widestSample(),
+                dynamicTypeSize: dynamicTypeSize,
+            ),
+        ) {
+            // The single time-text leaf: one place that draws the clock, so a
+            // probe and the widget cannot measure two different views.
+            Text(since, style: .timer)
+                .font(.caption.monospacedDigit().weight(.semibold))
+                .lineLimit(1)
+                .multilineTextAlignment(.trailing)
+                .minimumScaleFactor(0.72)
+                .accessibilityHidden(true)
         }
     }
 }
 
+/// One child, one bounded width: the clock, then the design's trailing inset.
+///
+/// A custom `Layout` rather than `frame(width:)` because the width has two
+/// sources -- the tier's measurement and the host's proposal -- and the text's
+/// own ideal width is the thing that changes at a digit boundary. `Text`'s
+/// timer style reports a flexible, not an intrinsic, width; when it does report
+/// a finite ideal that is larger than the reservation (a crossing the system did
+/// re-measure), the larger value wins, up to the proposal. When it reports
+/// nothing finite, the reservation is the answer.
+private struct TimerLeafLayout: Layout {
+    /// The tier's measured width, inset included by the caller's measurement.
+    let reservedWidth: CGFloat
+
+    func makeCache(subviews: LayoutSubviews) {}
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: LayoutSubviews, cache: inout ()) -> CGSize {
+        guard let leaf = subviews.first else { return .zero }
+        let ideal = leaf.sizeThatFits(.unspecified)
+        let idealWidth = ideal.width.isFinite && ideal.width > 0 ? ideal.width : reservedWidth
+        var width = max(idealWidth, reservedWidth) + IslandMetrics.compactTrailingInset
+        // A finite proposal is a ceiling, never a floor: overflowing the host's
+        // slot is the clipping this whole leaf exists to avoid.
+        if let ceiling = proposal.width, ceiling.isFinite, ceiling > 0 {
+            width = min(width, ceiling)
+        }
+        return CGSize(width: width, height: max(ideal.height, leaf.sizeThatFits(proposal).height))
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: LayoutSubviews,
+        cache: inout (),
+    ) {
+        guard let leaf = subviews.first else { return }
+        // Right-aligned inside the reserved box, with the inset left of the
+        // capsule's trailing edge -- the digit that changes is the leftmost one,
+        // so the right edge is what must stay put.
+        let textWidth = max(0, bounds.width - IslandMetrics.compactTrailingInset)
+        leaf.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: textWidth, height: bounds.height),
+        )
+    }
+}
+
+/// Measures a tier's sample with the font the timer actually draws in.
 private enum CompactClock {
-    /// Formats a number the way the system timer does: locale digits, no
-    /// grouping, fixed minimum width.
-    static func digits(_ value: Int, width: Int) -> String {
-        let formatter = NumberFormatter()
-        formatter.locale = .current
-        formatter.numberStyle = .decimal
-        formatter.usesGroupingSeparator = false
-        formatter.minimumIntegerDigits = width
-        formatter.maximumFractionDigits = 0
-        return formatter.string(from: NSNumber(value: value))
-            ?? String(format: "%0\(width)d", value)
-    }
-
     /// Measures the widest tier value with the same system font the timer draws
     /// in, including the widget's Dynamic Type category. Rounded up to a whole
     /// point so the last glyph is never clipped by a fractional advance.
+    ///
+    /// - Parameters:
+    ///   - sample: the tier's widest value, in the phone's numerals.
+    ///   - dynamicTypeSize: the widget's type size.
+    /// - Returns: the width, in points.
     static func width(of sample: String, dynamicTypeSize: DynamicTypeSize) -> CGFloat {
         let traits = UITraitCollection(
             preferredContentSizeCategory: dynamicTypeSize.uiContentSizeCategory,
@@ -737,8 +783,8 @@ private struct IslandFocusBody: View {
                 .foregroundStyle(.white.opacity(0.80))
                 .lineLimit(1)
             IslandActionRow(
-                label: String.localized("View overview"),
-                destination: LiveActivityLinks.overview(),
+                label: String.localized("Open session"),
+                destination: LiveActivityLinks.card(focus: focus),
             )
             .padding(.top, 8)
         }
@@ -748,7 +794,7 @@ private struct IslandFocusBody: View {
 
     private var approvalBody: some View {
         let approval = focus.approval
-        let entryLabel = String.localized(exactApprovalURL != nil ? "View approval" : "View overview")
+        let entryLabel = String.localized(exactApprovalURL != nil ? "View approval" : "Open session")
         return VStack(alignment: .leading, spacing: 0) {
             // The approved single-line approval template is 159.3 pt tall at the
             // default type size; a second title line plus the context row would
@@ -772,7 +818,7 @@ private struct IslandFocusBody: View {
 
             IslandActionRow(
                 label: entryLabel,
-                destination: exactApprovalURL ?? LiveActivityLinks.overview(),
+                destination: LiveActivityLinks.card(focus: focus),
                 // The title Text is its own accessibility element; the entry
                 // must not repeat raw approval content in a combined label.
                 accessibilityLabel: entryLabel,
@@ -826,10 +872,13 @@ private struct LiveActivityCard: View {
 
     private var header: some View {
         HStack(spacing: 6) {
+            // The brand mark and the true session count are the two things the
+            // approved light card colours; everything else in the header is ink.
             IslandMark(diameter: IslandMetrics.brandSize)
+                .foregroundStyle(palette.accent)
             Text(verbatim: headerLeading)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(focus.showsApproval ? palette.pending : palette.secondary)
+                .foregroundStyle(headerLeadingIsAccent ? palette.accent : palette.ink)
                 .lineLimit(1)
             Spacer(minLength: 8)
             if let trailing = headerTrailing {
@@ -847,6 +896,15 @@ private struct LiveActivityCard: View {
             return String.localized("Every session has finished")
         }
         return "\(state.totalCount) \(String.localized("Sessions"))"
+    }
+
+    /// Whether the header's leading text is a *true* session count.
+    ///
+    /// The design colours "n 个会话" with the accent and leaves "Pending
+    /// approval" and "Every session has finished" as ordinary ink, so the two
+    /// kinds of sentence stay distinguishable.
+    private var headerLeadingIsAccent: Bool {
+        !focus.showsApproval && !(state.rows.isEmpty && state.approvals.isEmpty)
     }
 
     private var headerTrailing: String? {
@@ -883,8 +941,10 @@ private struct LiveActivityCard: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 8)
+                    // A real running clock takes the accent; a frozen offline
+                    // value is ordinary text, because it is no longer counting.
                     SessionElapsed(row: row, font: .title3.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(palette.ink)
+                        .foregroundStyle(row.status == .offline ? palette.ink : palette.accent)
                         .layoutPriority(1)
                 }
             } else {
@@ -894,9 +954,9 @@ private struct LiveActivityCard: View {
     }
 
     private var overviewLink: some View {
-        Link(destination: LiveActivityLinks.overview()) {
+        Link(destination: LiveActivityLinks.card(focus: focus)) {
             HStack(spacing: 8) {
-                Text(verbatim: String.localized("View overview"))
+                Text(verbatim: String.localized("Open session"))
                     .font(.headline)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -908,7 +968,7 @@ private struct LiveActivityCard: View {
             .foregroundStyle(palette.buttonInk)
             .padding(.horizontal, 16)
             .frame(maxWidth: .infinity, minHeight: 44)
-            .background(palette.ink, in: Capsule())
+            .background(palette.buttonBackground, in: Capsule())
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -918,7 +978,7 @@ private struct LiveActivityCard: View {
 
     private var approvalBody: some View {
         let approval = self.approval
-        let entryLabel = String.localized(exactApprovalURL != nil ? "View approval" : "View overview")
+        let entryLabel = String.localized(exactApprovalURL != nil ? "View approval" : "Open session")
         return VStack(alignment: .leading, spacing: isAccessibility ? 6 : 7) {
             // Keep the approval title to the single line the approved card
             // template measures; the context row is what gives way first at
@@ -938,7 +998,7 @@ private struct LiveActivityCard: View {
                     .privacySensitive()
             }
 
-            Link(destination: exactApprovalURL ?? LiveActivityLinks.overview()) {
+            Link(destination: LiveActivityLinks.card(focus: focus)) {
                 HStack(spacing: 8) {
                     Text(verbatim: entryLabel)
                         .font(.headline)
@@ -952,7 +1012,7 @@ private struct LiveActivityCard: View {
                 .foregroundStyle(palette.buttonInk)
                 .padding(.horizontal, 16)
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .background(palette.ink, in: Capsule())
+                .background(palette.buttonBackground, in: Capsule())
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)

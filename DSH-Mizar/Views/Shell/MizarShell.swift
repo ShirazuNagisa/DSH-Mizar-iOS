@@ -31,6 +31,8 @@ struct MizarShell: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
+    /// The scene's real light/dark, which the Live Activity widget cannot read.
+    @Environment(\.colorScheme) private var colorScheme
     @State private var shell = ShellState()
     @State private var turnIndex = TurnIndex()
     /// Which of the drawer's three pages is in front, shared with the
@@ -59,6 +61,16 @@ struct MizarShell: View {
     /// selection change.
     @State private var debugOpenTrailingWanted = false
     #endif
+    /// The preview request the sheet is showing, and the request a system swipe
+    /// is closing.
+    ///
+    /// Kept beside the centre rather than derived from it, because `.sheet`'s
+    /// item is the window's identity: the centre can clear its request while the
+    /// window is still animating away, and a sheet whose item vanished mid-dismiss
+    /// never finishes its transition. `sheetDismissId` is what the dismissal
+    /// closes -- the request that was on screen, not whatever arrived since.
+    @State private var sheetRequest: PreviewRequest?
+    @State private var sheetDismissId: Int?
 
     var body: some View {
         GeometryReader { geometry in
@@ -193,6 +205,37 @@ struct MizarShell: View {
                 // second, unrelated animation after "connecting", which read
                 // as the app loading twice.
         }
+        // The preview sheet lives here, on the shell's own root: the file
+        // belongs to the conversation, and the window it opens in belongs to the
+        // app. It is presented by the stable scene layer, not by a page of the
+        // drawer -- the drawer's hosting controller is a sibling root, and a
+        // sheet from there could not outlive the page that opened it.
+        .sheet(item: $sheetRequest, onDismiss: {
+            preview.dismiss(requestId: sheetDismissId)
+        }) { request in
+            PreviewSheet(request: request)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
+        // A tap on a file is the only way in. The centre records the request;
+        // this is where it becomes a window, once nothing else is out.
+        .onChange(of: preview.presented) { _, request in
+            guard let request else {
+                sheetRequest = nil
+                return
+            }
+            guard !shell.settingsPresented else { return }
+            sheetDismissId = request.id
+            sheetRequest = request
+        }
+        // The settings sheet is presented by the sidebar's own root, so a
+        // preview that arrived while it was out waits here until it closes, then
+        // re-reads the request it was waiting for -- which may be gone.
+        .onChange(of: shell.settingsPresented) { _, presented in
+            guard !presented, sheetRequest == nil, let request = preview.presented else { return }
+            sheetDismissId = request.id
+            sheetRequest = request
+        }
         .environment(shell)
         .environment(turnIndex)
         .environment(sidePlane)
@@ -204,7 +247,19 @@ struct MizarShell: View {
         // `SOCKET_CLOSED` for every preview until the app restarted.
         .onAppear { attachPreviewReader() }
         .onChange(of: model.host?.hostId) { _, _ in attachPreviewReader() }
-        .onChange(of: scenePhase, initial: true) { _, phase in layers.scenePhase = phase }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            layers.scenePhase = phase
+            // Coming back to the foreground is one of the moments the appearance
+            // is recorded: the phone can have been switched to dark in Settings
+            // while the app was in the background, and a card that is up has to
+            // redraw in the new palette.
+            if phase == .active { model.noteSceneAppearance(lightOrDark) }
+        }
+        // A live switch while the app is open. One write, one redraw -- the
+        // controller's revision guard keeps it from repeating.
+        .onChange(of: colorScheme, initial: true) { _, _ in
+            model.noteSceneAppearance(lightOrDark)
+        }
         .onAppear { if roots == nil { roots = makeRoots() } }
         // Whether the drawers are moving, published to the motion that
         // yields to it: the shimmer, the turning mark, the typewriter --
@@ -330,6 +385,11 @@ struct MizarShell: View {
             try await model.previewCall(method, payload)
         }
         Task { await preview.refreshCacheUsage() }
+    }
+
+    /// The appearance this scene is drawn in, in the Live Activity's own words.
+    private var lightOrDark: LiveActivityAppearance {
+        colorScheme == .dark ? .dark : .light
     }
 
     /// Whether this window is the unfolded spread, decided from the traits the

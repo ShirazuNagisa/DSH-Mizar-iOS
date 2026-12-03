@@ -19,9 +19,8 @@ struct ConversationRow: View {
 
     var body: some View {
         switch item {
-        case .message(let id, .user, let text, _):
+        case .message(_, .user, let text, _):
             UserBubble(
-                messageId: id,
                 text: text,
                 attachments: DeliveredAttachments.attachments(for: text),
             )
@@ -99,14 +98,13 @@ private struct MessageText: View {
     let text: String
     /// Whether the words may be selected with the system selection UI.
     ///
-    /// A user bubble answers `false`: it opens the select-in-place editor from
-    /// its own menu instead, and two selection surfaces for one bubble is one
-    /// too many.
+    /// A user bubble answers `false`: the bubble's own menu copies the whole
+    /// message, and two ways to take the words would compete for one hold.
     var selectable: Bool = true
 
     var body: some View {
         if MessageMarkdown.looksLikeMarkdown(text) {
-            MarkdownMessage(text)
+            MarkdownMessage(text, selectable: selectable)
         } else if selectable {
             Text(text)
                 .textSelection(.enabled)
@@ -118,13 +116,8 @@ private struct MessageText: View {
 
 /// The operator's words.
 private struct UserBubble: View {
-    @Environment(\.messageMenuPresenter) private var presenter
-    @Environment(\.messageMenuActiveId) private var activeId
-    @Environment(\.selectingMessageId) private var selectingId
-    @Environment(\.endMessageSelection) private var endSelection
+    @Environment(\.messageActions) private var actions
 
-    /// Which message this bubble is, so the menu can name it back.
-    let messageId: String
     let text: String
     /// What this phone sent with the prompt, above the words.
     ///
@@ -132,13 +125,6 @@ private struct UserBubble: View {
     /// went with it would otherwise vanish the moment the screen reloaded --
     /// the operator sees the photo go up and then nothing.
     var attachments: [DeliveredAttachment] = []
-
-    /// Whether a finger is holding the bubble down.
-    @State private var pressing = false
-    /// How many holds have completed, which is what plays the haptic.
-    @State private var presses = 0
-    /// Where the bubble was laid out, read once when it is held.
-    @State private var frameBox = MessageFrameBox()
 
     var body: some View {
         HStack(spacing: 0) {
@@ -167,28 +153,51 @@ private struct UserBubble: View {
         }
     }
 
+    /// The bubble with the system's own context menu on it.
+    ///
+    /// The menu is attached to the bubble body, not to the row: the blank space
+    /// between the bubble and the other edge is not a message, so a hold there
+    /// must do nothing. Attachments are outside it for the same reason -- they
+    /// are what was sent with the words, not the words.
     private var bubble: some View {
         bubbleBody
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(SessionDetailView.space)) } action: { frameBox.frame = $0 }
-            .scaleEffect(pressing ? 0.97 : 1)
-            .animation(pressing ? .easeOut(duration: 0.08) : .mizarBouncy, value: pressing)
-            .opacity(activeId == messageId ? 0 : 1)
-            .onLongPressGesture(minimumDuration: 0.35, maximumDistance: 10) {
-                presses += 1
-                presenter.open(MessageMenuRequest(id: messageId, text: text, frame: frameBox.frame))
-            } onPressingChanged: { pressing = $0 }
-            .mizarFeedback(.impact(weight: .medium), trigger: presses)
-            .accessibilityAction(named: Text("Copy")) { UIPasteboard.general.string = text }
-            .accessibilityAction(named: Text("Select Text")) { presenter.select(messageId) }
+            // What UIKit draws as the preview is the bubble's own shape, so the
+            // system's shrink-to-fit scales one continuous bubble rather than a
+            // transparent rectangle around it.
+            .contentShape(
+                .contextMenuPreview,
+                RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous),
+            )
+            .contextMenu {
+                Button { copy() } label: {
+                    Label("Copy", systemImage: "doc.on.doc")
+                }
+            }
+            .accessibilityAction(named: Text("Copy")) { copy() }
             // The row is full width and the bubble sits at its trailing edge,
-            // so what is lifted and measured is the bubble, not the row.
+            // so what the menu is attached to is the bubble, not the row.
             .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    /// Put the raw text on the pasteboard and let the screen acknowledge it.
+    ///
+    /// The raw text, not the drawing: Markdown, line breaks and Unicode are
+    /// what the operator asked to take away.
+    private func copy() {
+        UIPasteboard.general.string = text
+        actions.didCopy()
     }
 
     /// The bubble's look: the words, padded, on the accent colour.
     private var bubbleBody: some View {
         HStack(spacing: 0) {
             bubbleText
+                // A name for the words themselves, never for the row. A query
+                // by the message's label alone also finds the hidden turn index
+                // on the right, which draws the same text; this identifier
+                // belongs to the bubble's own words and only those, so
+                // identifier plus label names one element.
+                .accessibilityIdentifier("conversation.userMessage")
                 .foregroundStyle(Theme.onAccent)
                 .tint(Theme.onAccent)
                 .padding(.horizontal, 14)
@@ -200,15 +209,10 @@ private struct UserBubble: View {
         }
     }
 
-    /// The words: plain, or an editor that lets the whole message be selected
-    /// where it sits.
-    @ViewBuilder
+    /// The words, with system selection off: the bubble's menu copies the whole
+    /// message, and two selection surfaces for one bubble is one too many.
     private var bubbleText: some View {
-        if selectingId == messageId {
-            SelectableBubbleText(text: text, onEnd: endSelection)
-        } else {
-            MessageText(text: text, selectable: false)
-        }
+        MessageText(text: text, selectable: false)
     }
 }
 

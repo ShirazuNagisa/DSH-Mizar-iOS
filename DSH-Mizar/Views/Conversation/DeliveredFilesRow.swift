@@ -9,10 +9,11 @@
 //  done, the card is the thing that was produced, and the actions belong to the
 //  message rather than to the file.
 //
-//  Two shapes reach the screen from one tap. A card here opens the drawer's
-//  preview page; so does a link to a local file inside the prose (see
-//  `MarkdownBlocksView`). Both end in ``PreviewCenter/open(_:sessionId:)``, which
-//  is what makes them the same feature rather than two that resemble each other.
+//  Two shapes reach the screen from one tap. A card here opens the preview
+//  sheet; so does a link to a local file inside the prose (see
+//  `MarkdownBlocksView`). Both end in ``PreviewCenter/present(_:sessionId:)``,
+//  which is what makes them the same feature rather than two that resemble each
+//  other.
 //
 
 import MizarKit
@@ -24,9 +25,6 @@ struct DeliveredFilesRow: View {
 
     @Environment(AppModel.self) private var model
     @Environment(PreviewCenter.self) private var preview
-    @Environment(ShellState.self) private var shell
-    @Environment(SidePlaneState.self) private var plane
-    @Environment(\.horizontalSizeClass) private var sizeClass
     /// Counts opens, so the tap has something to play the haptic *on*: the
     /// app's haptics are all `sensoryFeedback` attached to a value change.
     @State private var opens = 0
@@ -121,16 +119,9 @@ struct DeliveredFilesRow: View {
         return Text(file.name)
     }
 
-    /// Show a file, and put the drawer on its preview page.
+    /// Show a file in the preview sheet.
     private func open(_ file: DeliveredFile) {
-        reveal(
-            file,
-            in: sessionId,
-            preview: preview,
-            shell: shell,
-            plane: plane,
-            compact: sizeClass != .regular,
-        )
+        reveal(file, in: sessionId, preview: preview)
         opens += 1
     }
 }
@@ -138,34 +129,20 @@ struct DeliveredFilesRow: View {
 /// The one gesture both entry points share.
 ///
 /// A card and a link in the prose are two ways to name the same file, and they
-/// have to end in exactly the same place: the file becomes the preview page's
-/// subject, the plane turns to that page, and the drawer comes out. Written once
-/// because the two callers would otherwise drift — one of them forgetting the
-/// iPad's pinned column, or the plane, and leaving the operator with a file that
-/// opened somewhere they cannot see.
+/// have to end in exactly the same place: one request in ``PreviewCenter``,
+/// which the shell presents as a sheet. Written once because the two callers
+/// would otherwise drift — one of them opening the drawer as well, and leaving
+/// the operator with a file underneath a window they did not ask for.
 ///
 /// - Parameters:
 ///   - file: the file to show.
 ///   - sessionId: the conversation it was delivered in.
-///   - preview: what holds the page's state.
-///   - shell: where the drawer is.
-///   - plane: which of the drawer's pages is in front.
-///   - compact: whether the drawer is the phone's (a spring) or the iPad's (a
-///     pinned column).
+///   - preview: what holds the request and the cache.
 @MainActor
 func reveal(
     _ file: DeliveredFile,
     in sessionId: String,
     preview: PreviewCenter,
-    shell: ShellState,
-    plane: SidePlaneState,
-    compact: Bool,
 ) {
-    preview.open(file, sessionId: sessionId)
-    plane.show(.preview)
-    if compact {
-        shell.openTrailing()
-    } else {
-        shell.indexPinnedVisible = true
-    }
+    preview.present(file, sessionId: sessionId)
 }

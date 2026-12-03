@@ -79,13 +79,20 @@ final class ScreenshotTour: XCTestCase {
         wait(for: [done], timeout: 6)
     }
 
-    private func launch(session: String?, language: String, pending: Bool, paid: Bool = false) -> XCUIApplication {
+    private func launch(
+        session: String?,
+        language: String,
+        pending: Bool,
+        paid: Bool = false,
+        extra: [String] = [],
+    ) -> XCUIApplication {
         reset(pending: pending)
         let app = XCUIApplication()
         var arguments = ["-mizarPairURI", Self.pairing, "-mizarFreshStart", "-mizarSkipPermissionPrompts", "-mizarSkipLoginGate", "-mizarSkipOnboarding", "-mizarCreditsFixture",
                          "-AppleLanguages", "(\(language))"]
         if let session { arguments += ["-mizarSelectSession", session] }
         if paid { arguments.append("-mizarMockPaid") }
+        arguments += extra
         app.launchArguments = arguments
         app.launch()
         let skip = app.buttons["rename.skip"]
@@ -198,7 +205,7 @@ final class ScreenshotTour: XCTestCase {
             let files = app.buttons["settings.topic.files"]
             if settled(files) {
                 files.tap()
-                if app.buttons["settings.sessions.reload"].waitForExistence(timeout: 6) {
+                if app.buttons["settings.sessions.rebuild"].waitForExistence(timeout: 6) {
                     shoot("08c-settings-files\(suffix)")
                 }
             }
@@ -209,6 +216,112 @@ final class ScreenshotTour: XCTestCase {
     /// The Live Activity as the system draws it: compact and expanded island
     /// on the Home Screen. The Lock Screen card is captured separately by
     /// locking the simulator; this test leaves the activity running for it.
+    /// The drawer's session-info page and the turn index's scroll edges.
+    ///
+    /// The turn-index pictures are the evidence for "the same soft edge as the
+    /// sidebar": `01-sidebar` in `testTour` is recorded on the same simulator, in
+    /// the same run, so the two are comparable frame for frame. Top, middle and
+    /// bottom are captured because an edge effect only shows in the middle of a
+    /// scroll.
+    func testSessionInfoAndTurnIndexTour() {
+        // The long conversation (24 turns) first, then a restart so the first
+        // read of the session picks it up. Four turns fill less than a window,
+        // and an edge that never scrolls has no edge to photograph.
+        //
+        // The restart must NOT go back through `launch`: that helper resets the
+        // mock, and `/reset` clears the long-reader flag -- which is exactly why
+        // the first attempt photographed the four-turn fixture after asking for
+        // the long one.
+        let app = launch(session: "first", language: "en", pending: true)
+        _ = Self.mockJSON("/reader?long=1")
+        app.terminate()
+        app.launchArguments = [
+            "-mizarPairURI", Self.pairing, "-mizarFreshStart",
+            "-mizarSkipPermissionPrompts", "-mizarSkipLoginGate", "-mizarSkipOnboarding",
+            "-mizarCreditsFixture", "-AppleLanguages", "(en)",
+            "-mizarSelectSession", "first",
+            "-mizarOpenTurnIndex", "-mizarSidePageSessionInfo",
+        ]
+        app.launch()
+        // The relaunch is the *first* launch of a fresh pairing, so the one-time
+        // naming sheet comes up here; `launch()` normally waits it out, and this
+        // path has to do the same or the sheet (with its keyboard) covers every
+        // picture and swallows every gesture below.
+        let skip = app.buttons["rename.skip"]
+        if skip.waitForExistence(timeout: 20) {
+            settled(skip)
+            skip.tap()
+            if skip.waitForExistence(timeout: 2) { skip.tap() }
+        }
+        // The mock host answers a fresh pairing on most runs and occasionally
+        // does not, and a launch that lands on the welcome gate has no drawer to
+        // photograph. One relaunch is what turns that from a failed tour into a
+        // slower one; the assertion below still fails if both attempts land on the
+        // gate, so this does not hide a real regression.
+        func landedOnSessionInfo(_ app: XCUIApplication) -> Bool {
+            app.descendants(matching: .any)["sessionInfo.page"].waitForExistence(timeout: 25)
+        }
+        if !landedOnSessionInfo(app) {
+            app.terminate()
+            app.launch()
+        }
+        XCTAssertTrue(
+            landedOnSessionInfo(app),
+            "the drawer did not land on the session-info page. \(app.debugDescription)",
+        )
+        // Let the stats read land: the cards draw real figures, not a skeleton.
+        Thread.sleep(forTimeInterval: 2.5)
+        shoot("10-session-info", settle: 0.8)
+
+        // The turn index, through the control the operator uses.
+        let control = app.descendants(matching: .any)["side.tab.bar"]
+        if control.waitForExistence(timeout: 10) {
+            let turns = control.buttons.element(boundBy: 0)
+            if settled(turns) { turns.tap() }
+        }
+        // `firstMatch`: the identifier is propagated to the panel's descendants,
+        // so the bare query matches more than one element and a gesture needs one.
+        let panel = app.descendants(matching: .any)["turnIndex.panel"].firstMatch
+        XCTAssertTrue(panel.waitForExistence(timeout: 15), "the turn index never appeared")
+        Thread.sleep(forTimeInterval: 1.5)
+        shoot("11-turns-top", settle: 0.6)
+
+        // Drag on the panel itself: the gesture lands on whatever is drawn at
+        // that point, which is the timeline. Naming a scroll view by identifier
+        // found the session-info page's (still mounted, off to the side, empty
+        // frame), and an element nobody can see cannot be swiped.
+        panel.swipeUp(velocity: .slow)
+        shoot("12-turns-middle", settle: 0.8)
+        panel.swipeUp(velocity: .fast)
+        panel.swipeUp(velocity: .fast)
+        shoot("13-turns-bottom", settle: 0.8)
+
+        // The reference implementation, on the same simulator in the same run:
+        // the left sidebar's top and bottom edges. Without these two frames the
+        // "same soft edge" claim is a comparison against memory instead of
+        // against a picture.
+        // The card behind the drawer is one big dismiss button; tapping it puts
+        // the drawer away, and only then is the sidebar's own toggle reachable.
+        if app.buttons["shell.dismissSidebar"].exists {
+            app.buttons["shell.dismissSidebar"].tap()
+        }
+        if app.buttons["shell.sidebarToggle"].waitForExistence(timeout: 10) {
+            app.buttons["shell.sidebarToggle"].tap()
+        }
+        let sessions = app.buttons["sessions.new"]
+        if sessions.waitForExistence(timeout: 15) {
+            shoot("20-sidebar-top", settle: 0.9)
+            let sidebar = app.scrollViews.firstMatch
+            if sidebar.exists {
+                sidebar.swipeUp(velocity: .slow)
+                shoot("21-sidebar-middle", settle: 0.8)
+                sidebar.swipeUp(velocity: .fast)
+                sidebar.swipeUp(velocity: .fast)
+                shoot("22-sidebar-bottom", settle: 0.8)
+            }
+        }
+    }
+
     func testLiveActivityTour() {
         let app = launch(session: "first", language: "en", pending: true)
         _ = app.textViews["composer.field"].waitForExistence(timeout: 20)

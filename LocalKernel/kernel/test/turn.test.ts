@@ -166,9 +166,18 @@ describe('TurnRunner', () => {
     await fixture.store.setPermission(fixture.sessionId, 'read-only')
 
     // Answer the approval from "the operator's side" as soon as it appears.
+    //
+    // Polled, not slept for: the card is raised by the runner and a fixed
+    // 20 ms was a race under load -- the list was still empty, the expectation
+    // threw inside this task, nothing answered, and the run then failed on the
+    // 5 s test timeout instead of on the assertion it was meant to make.
     const answering = (async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      const pending = fixture.broker.listApprovals()
+      const deadline = Date.now() + 10_000
+      let pending = fixture.broker.listApprovals()
+      while (pending.length === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        pending = fixture.broker.listApprovals()
+      }
       expect(pending).toHaveLength(1)
       const approval = pending[0]
       if (approval === undefined) throw new Error('no approval card appeared')
@@ -203,7 +212,11 @@ describe('TurnRunner', () => {
       fixture.host.fs.readText(`Default workspace/notes.md`, { ok: resolve, fail: () => resolve(null) }),
     )
     expect(written).toBe('hello')
-  })
+    // The operator's answer is a round trip through the broker, and the
+    // default five seconds is a promise about an idle machine: a loaded one
+    // takes longer to raise the card, and the test then reports a timeout
+    // instead of the ordering it is here to prove.
+  }, 20_000)
 
   it('records a denial as the tool result when the operator rejects', async () => {
     const fixture = await makeFixture(

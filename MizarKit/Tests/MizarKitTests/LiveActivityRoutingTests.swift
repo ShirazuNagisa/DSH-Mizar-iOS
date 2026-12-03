@@ -277,3 +277,60 @@ extension LiveActivityRoutingTests {
         #expect(original.hasSamePresentation(as: .init(rows: original.rows, revision: 100)))
     }
 }
+
+extension LiveActivityRoutingTests {
+    @Test func sessionAndOverviewDestinationsRoundTrip() {
+        let session = LiveActivityDestination.session(hostId: "host-a", sessionId: "session-1")
+        #expect(LiveActivityDestination(url: session.url) == session)
+        #expect(LiveActivityDestination(url: LiveActivityDestination.overview.url) == .overview)
+        #expect(session.url.absoluteString == "dshmizar://activity/session?host=host-a&session=session-1")
+        #expect(LiveActivityDestination.overview.url.absoluteString == "dshmizar://activity/overview")
+    }
+
+    @Test func focusLinkPrefersApprovalThenLongestRunningThenFirstRow() {
+        let since = Date(timeIntervalSince1970: 1_800_000_000)
+        let running = LiveActivityRow(
+            id: "running", prompt: "", elapsed: 900,
+            countingSince: since.addingTimeInterval(-900), hostId: "host-a", status: .running,
+        )
+        let newer = LiveActivityRow(
+            id: "newer", prompt: "", elapsed: 30,
+            countingSince: since, hostId: "host-b", status: .running,
+        )
+        let state = LiveActivityState(rows: [newer, running])
+
+        // The session that has been running longest is the card's subject.
+        #expect(LiveActivityDestination.focus(state: state) == .session(hostId: "host-a", sessionId: "running"))
+
+        // A pending approval wins and names itself exactly.
+        let approval = LiveActivityApproval(
+            requestId: "req-1", sessionId: "newer", tool: "Bash", detail: "run", hostId: "host-b",
+        )
+        #expect(LiveActivityDestination.focus(state: state, selectedApproval: approval)
+            == .approval(hostId: "host-b", sessionId: "newer", requestId: "req-1"))
+
+        // An older payload carries no request id; its session is still better
+        // than sending the operator to a page that no longer exists.
+        let legacyApproval = LiveActivityApproval(
+            requestId: "", sessionId: "newer", tool: "Bash", detail: "run", hostId: "host-b",
+        )
+        #expect(LiveActivityDestination.focus(state: state, selectedApproval: legacyApproval)
+            == .session(hostId: "host-b", sessionId: "newer"))
+    }
+
+    @Test func focusLinkFallsBackToOverviewWithoutHostIdentity() {
+        let legacyRow = LiveActivityRow(
+            id: "session-1", prompt: "", elapsed: 1, countingSince: Date(), status: .running,
+        )
+        #expect(LiveActivityDestination.session(for: legacyRow) == nil)
+        #expect(LiveActivityDestination.focus(state: LiveActivityState(rows: [legacyRow])) == .overview)
+        #expect(LiveActivityDestination.focus(state: LiveActivityState()) == .overview)
+
+        // Nothing is running: the first resting row is what the card names.
+        let resting = LiveActivityRow(
+            id: "resting", prompt: "", elapsed: 1, countingSince: Date(), hostId: "host-a", status: .offline,
+        )
+        #expect(LiveActivityDestination.focus(state: LiveActivityState(rows: [resting]))
+            == .session(hostId: "host-a", sessionId: "resting"))
+    }
+}

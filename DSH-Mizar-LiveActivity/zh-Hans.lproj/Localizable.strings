@@ -17,13 +17,13 @@
 "Allow once" = "允许一次";
 "Reject" = "拒绝";
 
-/* 实时活动总览与审批队列。 */
+/* 实时活动焦点与审批队列。 */
 "Approval" = "审批";
 "More sessions" = "个其他会话";
 "Approval waiting" = "等待审批";
 "Sessions" = "个会话";
 "Devices" = "台设备";
-"View overview" = "查看总览";
+"Open session" = "打开会话";
 "Running" = "执行中";
 "Waiting for approval" = "等待审批";
 "Waiting for a reply" = "等待回复";

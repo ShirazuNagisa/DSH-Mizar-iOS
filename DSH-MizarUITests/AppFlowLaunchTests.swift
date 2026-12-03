@@ -210,8 +210,8 @@ final class AppFlowLaunchTests: AppFlowTestBase {
             "the files shelf has no cache figure",
         )
         XCTAssertTrue(
-            revealInSettings(app.buttons["settings.sessions.reload"], in: app),
-            "the files shelf has no way to reload the local session data",
+            revealInSettings(app.buttons["settings.sessions.rebuild"], in: app),
+            "the files shelf has no way to rebuild the local session data",
         )
         closeSettingsTopic(app)
 
@@ -224,32 +224,38 @@ final class AppFlowLaunchTests: AppFlowTestBase {
     }
 
     /// 本地文件与缓存: the button that empties what this phone kept about the
-    /// sessions and reads it again.
+    /// sessions and rebuilds it.
     ///
     /// It asks first -- it throws away the list the screen is made of -- and then
-    /// reports what the computer answered, which is the part that makes it a
-    /// reload rather than a delete.
-    func testTheFilesShelfReloadsTheSessionData() {
+    /// reports what the computer answered and how much it rebuilt, which is the
+    /// part that makes it a rebuild rather than a delete.
+    func testTheFilesShelfRebuildsTheSessionData() {
         let app = launch(session: nil)
         openSettings(app)
         openSettingsTopic("files", in: app)
 
-        let reload = app.buttons["settings.sessions.reload"]
-        XCTAssertTrue(revealInSettings(reload, in: app), "there is no way to reload the local session data")
-        reload.tap()
+        let rebuild = app.buttons["settings.sessions.rebuild"]
+        XCTAssertTrue(revealInSettings(rebuild, in: app), "there is no way to rebuild the local session data")
+        rebuild.tap()
 
-        let confirm = app.buttons["Reload"]
-        expect(confirm, "the reload did not ask before emptying the phone")
+        let confirm = app.buttons["Rebuild"]
+        expect(confirm, "the rebuild did not ask before emptying the phone")
         confirm.tap()
 
-        let status = app.descendants(matching: .any).matching(identifier: "settings.sessions.status").firstMatch
-        expect(status, "the reload never said what it read")
+        // The rebuild reports its own progress in place, and only settles on a
+        // count once every page has been read again: this is the part that
+        // stays on the page instead of a modal that has to be dismissed.
+        let status = app.descendants(matching: .any).matching(identifier: "settings.sessions.done").firstMatch
+        XCTAssertTrue(
+            status.waitForExistence(timeout: 120),
+            "the rebuild never said what it read",
+        )
         XCTAssertFalse(
             status.label.contains("did not answer"),
-            "the mock host never answered the reload: \(status.label)",
+            "the mock host never answered the rebuild: \(status.label)",
         )
 
-        // And the shelf is still reachable afterwards: a reload that threw the
+        // And the shelf is still reachable afterwards: a rebuild that threw the
         // operator out of the screen would be a different bug.
         closeSettingsTopic(app)
         XCTAssertTrue(

@@ -26,7 +26,14 @@ import Foundation
 enum SidePlanePage: Int, CaseIterable, Sendable {
     case turns
     case subagents
-    case preview
+    /// The conversation's information: environment, context and usage.
+    ///
+    /// It used to be `preview`, and the file viewer it drew has moved out of
+    /// the plane entirely: a file now opens in the system's own bottom sheet
+    /// from a tap on the file (see `PreviewSheet`). The *position* is unchanged
+    /// -- still index 2, still the third segment -- because the plane's travel
+    /// is computed from the raw value.
+    case sessionInfo
 }
 
 /// Where the drawer's plane is looking.

@@ -922,3 +922,26 @@ public actor MizarConnection {
         (error as? MizarError)?.message ?? String(describing: error)
     }
 }
+
+// MARK: - Goal and plan
+
+public extension MizarConnection {
+    /// Read one session's goal and plan.
+    ///
+    /// The desktop keeps both in the session, and the phone draws them above the
+    /// conversation. A host from before the method existed answers
+    /// `NOT_IMPLEMENTED`, which is why the app reads this as an optional extra
+    /// rather than as part of the page: a refusal means "no goal to draw", not
+    /// "the session is broken".
+    ///
+    /// - Parameter sessionId: the session to read.
+    /// - Returns: the goal and plan, either of which may be absent.
+    /// - Throws: ``MizarError`` when the host refuses, or a timeout.
+    func goalPlan(sessionId: String) async throws -> SessionGoalPlanFrame {
+        try await call(
+            "session.goalPlan",
+            payload: .object(["sessionId": .string(sessionId)]),
+            as: SessionGoalPlanFrame.self,
+        )
+    }
+}

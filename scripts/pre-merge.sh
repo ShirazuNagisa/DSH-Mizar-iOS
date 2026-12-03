@@ -30,8 +30,17 @@ pick_simulator() {
     process.stdin.on("end", () => {
       const preferred = process.argv[1] || "";
       const all = Object.values(JSON.parse(raw).devices || {}).flat();
+      // The canonical device is matched by name across every available
+      // device, not only the ones called "iPhone ...": the references were
+      // recorded on a device named `Mizar Runs`, and filtering by the name
+      // prefix first meant that preference could never be honoured -- the gate
+      // silently fell back to whatever iPhone came first and reported the
+      // mismatch as a snapshot failure.
+      const exact = preferred
+        ? all.find((d) => d && d.isAvailable && d.name === preferred)
+        : undefined;
       const phones = all.filter((d) => d && d.isAvailable && /^iPhone/.test(d.name));
-      const chosen = phones.find((d) => d.name === preferred) || phones[0];
+      const chosen = exact || phones[0];
       if (!chosen) process.exit(1);
       process.stdout.write(chosen.name + "|" + chosen.udid);
       if (preferred && chosen.name !== preferred) {
@@ -72,8 +81,25 @@ echo "pre-merge: simulator $SIMULATOR ($SIM_UDID)"
 if [ "$SIMULATOR" != "Mizar Runs" ]; then
   echo "pre-merge: 注意：快照基准录制于 Mizar Runs；换设备的失败要先排除设备因素（docs/snapshots.md）" >&2
 fi
-xcrun simctl boot "$SIM_UDID" 2>/dev/null || true
+# Boot only if it is not already up, and put it away at the end if we did.
+# A device left booted is GBs of resident memory and, worse, a source of
+# simulator-side watchdog crash reports that read like Mac crashes in the
+# user's DiagnosticReports (see the root AGENTS.md, simulator rule).
+SIM_STARTED_HERE=0
+if xcrun simctl list devices booted 2>/dev/null | grep -q "($SIM_UDID)"; then
+  SIM_STARTED_HERE=0
+else
+  xcrun simctl boot "$SIM_UDID" 2>/dev/null || true
+  SIM_STARTED_HERE=1
+fi
 xcrun simctl bootstatus "$SIM_UDID" -b >/dev/null 2>&1 || true
+cleanup_simulator() {
+  if [ "$SIM_STARTED_HERE" = "1" ]; then
+    xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1 || true
+    echo "pre-merge: shut down $SIMULATOR (this run started it)"
+  fi
+}
+trap cleanup_simulator EXIT
 xcodebuild test \
   -project DSH-Mizar.xcodeproj \
   -scheme DSH-Mizar-Snapshots \

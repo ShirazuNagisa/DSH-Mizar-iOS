@@ -30,14 +30,9 @@ struct FilesSettingsView: View {
 
     /// Bumped after the cache is cleared, so the tap has a haptic to play on.
     @State private var mizarSuccess = false
-    /// Whether the "delete everything on this phone and read it again"
-    /// confirmation is up.
-    @State private var confirmingSessionReload = false
-    /// Whether that reload is running.
-    @State private var reloadingSessions = false
-    /// What the last reload brought back, kept on screen so "did that work" has
-    /// an answer other than "do it again and watch".
-    @State private var sessionReload: AppModel.MetadataReload?
+    /// Whether the "delete everything on this phone and rebuild it" confirmation
+    /// is up.
+    @State private var confirmingSessionRebuild = false
 
     var body: some View {
         SettingsPage(title: "Files & Cache", onDone: onDone) {
@@ -104,73 +99,70 @@ struct FilesSettingsView: View {
 
     // MARK: - 会话数据
 
-    /// Throw the phone's stored sessions away and read them from the computer
-    /// again.
+    /// Throw the phone's stored sessions away and rebuild them from the
+    /// computer.
     ///
     /// This is the button the guide's refresh step does by itself, made
     /// available afterwards: an operator whose list or conversation pages have
     /// drifted from what the computer says should not have to walk the guide
-    /// again to make the phone agree with it.
+    /// again to make the phone agree with it. Unlike the guide's refresh, this
+    /// one rebuilds every conversation page, not just the one that is open.
+    ///
+    /// The rebuild itself belongs to the model, so the progress stays on this
+    /// page -- and survives leaving it. What the page does is draw the run and
+    /// refuse a second tap while one is going.
     private var sessionDataSection: some View {
         Section {
             Button(role: .destructive) {
-                confirmingSessionReload = true
+                confirmingSessionRebuild = true
             } label: {
                 HStack(spacing: 8) {
-                    Label("Reload all local session data", systemImage: "arrow.triangle.2.circlepath")
+                    Label("Rebuild all local session data", systemImage: "arrow.triangle.2.circlepath")
                     Spacer(minLength: 4)
-                    if reloadingSessions {
+                    if rebuild?.isRunning == true {
                         ProgressView().controlSize(.small)
                     }
                 }
             }
-            .disabled(reloadingSessions)
-            .accessibilityIdentifier("settings.sessions.reload")
+            .disabled(rebuild?.isRunning == true)
+            .accessibilityIdentifier("settings.sessions.rebuild")
 
-            if reloadingSessions {
-                Text("Loading your sessions…")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("settings.sessions.loading")
-            } else if let sessionReload {
-                // A read that did not reach the computer is reported as such
-                // rather than as an empty list: the sessions were deleted
-                // first, and saying "0 sessions" would be a lie about the
-                // desktop rather than the truth about the network.
-                Text(sessionReload.reached
-                    ? String(format: String(localized: "%lld sessions loaded"), sessionReload.sessions)
-                    : String(localized: "Your computer did not answer."))
-                    .font(.footnote)
-                    .foregroundStyle(sessionReload.reached ? Color.secondary : Theme.failed)
-                    .accessibilityIdentifier("settings.sessions.status")
+            if let rebuild {
+                SessionRebuildStatusView(
+                    progress: rebuild,
+                    onDone: onDone,
+                    onRetry: { model.rebuildLocalSessionData() },
+                )
+                .listRowSeparator(.hidden)
             }
         } header: {
             SettingsSectionHeader("Session data")
         } footer: {
             Text(
                 String(
-                    localized: "Deletes the conversations, the session list and the workspaces this phone kept, then reads them from your computer again. Nothing on the computer changes.",
+                    localized: "Deletes the conversations, the session list and the workspaces this phone kept, then reads them from your computer again and rebuilds every conversation page. Nothing on the computer changes.",
                 ),
             )
         }
         .confirmationDialog(
-            Text("Reload all local session data"),
-            isPresented: $confirmingSessionReload,
+            Text("Rebuild all local session data"),
+            isPresented: $confirmingSessionRebuild,
             titleVisibility: .visible,
         ) {
-            Button("Reload", role: .destructive) {
-                Task { await reloadSessions() }
+            Button("Rebuild", role: .destructive) {
+                model.rebuildLocalSessionData()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Everything this phone kept about your sessions is deleted first, then read again from your computer. Your account and your settings are kept.")
+            Text("Everything this phone kept about your sessions is deleted first, then read and rebuilt from your computer. Your account and your settings are kept.")
         }
     }
 
-    /// Empty the two stores and read the list again.
-    private func reloadSessions() async {
-        reloadingSessions = true
-        defer { reloadingSessions = false }
-        sessionReload = await model.clearSessionDataAndReload()
+    /// The rebuild the model is running, or the last one it ran.
+    ///
+    /// Read through the model in ``body`` rather than copied into `@State`: the
+    /// run outlives this page, so the page must not be the thing holding it.
+    private var rebuild: AppModel.SessionRebuildProgress? {
+        model.sessionRebuild
     }
 }

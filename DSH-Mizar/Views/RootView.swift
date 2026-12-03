@@ -51,28 +51,6 @@ struct RootView: View {
         .fullScreenCover(isPresented: $showingOfflineDemo) {
             OfflineDemoView()
         }
-        .sheet(item: Binding(
-            // Only the overview is a sheet. A session card is not: its URL
-            // selects the conversation and the shell presents it, which is
-            // what a tap on the Lock Screen means.
-            get: {
-                guard !requiresLogin, !model.hosts.isEmpty,
-                      case .overview? = model.liveActivityDestination else { return nil }
-                return model.liveActivityDestination
-            },
-            set: { model.liveActivityDestination = $0 }
-        )) { destination in
-            LiveActivityDetailView(
-                destination: destination,
-                hosts: model.hosts,
-                relayHeaders: model.liveActivityRelayHeaders,
-                accountId: model.isSelfHosted ? nil : model.account.session?.profile.id,
-                routeSettings: .init(
-                    localNetworkFirst: model.settings.localNetworkFirst,
-                    directConnection: model.settings.directConnection,
-                ),
-            )
-        }
         .animation(.mizarSmooth, value: phaseKey)
         .animation(.mizarSmooth, value: requiresLogin)
         .animation(.mizarSmooth, value: onboardingDone)

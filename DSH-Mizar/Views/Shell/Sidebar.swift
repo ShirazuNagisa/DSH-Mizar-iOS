@@ -632,6 +632,8 @@ private struct SidebarFooter: View {
     @State private var settingsInitialTopic: SettingsTopic?
     @State private var showingBalance = false
     @Environment(AppModel.self) private var model
+    /// Whether another window is out, reported to the shell.
+    @Environment(ShellState.self) private var shell
 
     var body: some View {
         HStack(spacing: 8) {
@@ -735,6 +737,12 @@ private struct SidebarFooter: View {
             // a place, not a note about the button, and the system's own pages
             // of this kind pull up as a card that leaves the screen behind it
             // visible along the top.
+            // Reported to the shell so the preview sheet does not try to come
+            // up on top of this one: two sheets from two hosting roots are two
+            // windows the system will not stack.
+            .onChange(of: showingSettings) { _, presented in
+                shell.settingsPresented = presented
+            }
             .sheet(isPresented: $showingSettings) {
                 SettingsView(
                     onDone: { showingSettings = false },

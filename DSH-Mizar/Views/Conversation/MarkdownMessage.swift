@@ -46,15 +46,22 @@ struct MarkdownMessage: View {
     /// rendering of it.
     private let source: String
     private let blocks: [MarkdownBlock]
+    /// Whether the words may be selected with the system selection UI.
+    ///
+    /// Assistant messages answer `true`. A user bubble answers `false`: its own
+    /// menu copies the whole message, and two selection surfaces for one bubble
+    /// is one too many.
+    private let selectable: Bool
 
-    init(_ source: String) {
+    init(_ source: String, selectable: Bool = true) {
         self.source = source
         self.blocks = MarkdownBlocks.parse(source)
+        self.selectable = selectable
     }
 
     var body: some View {
         MarkdownBlocksView(blocks: blocks)
-            .textSelection(.enabled)
+            .modifier(MarkdownSelection(enabled: selectable))
             // The whole message, not the rendering of it -- and, for a reveal,
             // not only the part that has been typed. An answer must be readable
             // by VoiceOver, and findable by a test, while it is still arriving.
@@ -63,6 +70,22 @@ struct MarkdownMessage: View {
             // swallow the picture's own element, and a picture is something the
             // reader can open. Its blocks speak for themselves.
             .modifier(MessageAccessibility(source: source, hasImages: blocks.hasPictures))
+    }
+}
+
+/// System text selection, on or off, in one modifier.
+///
+/// Kept apart from the message body so a user bubble can turn selection off
+/// while the conversation still draws the same blocks as an answer.
+private struct MarkdownSelection: ViewModifier {
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.textSelection(.enabled)
+        } else {
+            content
+        }
     }
 }
 

@@ -4,7 +4,7 @@
 //
 //  The drawer on the conversation's right, as one plane of three pages.
 //
-//  The pages -- turns, subagents, preview -- are laid out edge to edge on a
+//  The pages -- turns, subagents, session info -- are laid out edge to edge on a
 //  single surface, the way a hand of cards sits on a table. Tapping a segment
 //  of the control above them does not swap content in place; it translates
 //  the whole plane sideways until the asked-for page fills the viewport. The
@@ -121,6 +121,17 @@ struct SessionSidePlane: View {
             // the new size rather than sliding into it.
             planeOffset = -CGFloat(selection.rawValue) * width
         }
+        // The debug page argument needs a measured width to travel to, and
+        // `onAppear` can run before the first geometry pass -- which left a
+        // screenshot run on the first page while the UI test happened to win the
+        // race. Retried when the width arrives, as a state change rather than
+        // from inside the geometry action.
+        .onChange(of: pageWidth) { _, width in
+            guard width > 0 else { return }
+            #if DEBUG
+            alignWithDebugLaunchArgument()
+            #endif
+        }
         // A page chosen from outside -- a tap on a delivered file in the
         // conversation -- travels the same spring as a tap on the control: one
         // transaction carries the selection and the offset, so a page the
@@ -158,7 +169,7 @@ struct SessionSidePlane: View {
         let arguments = ProcessInfo.processInfo.arguments
         let page: SidePlanePage? = arguments.contains("-mizarSidePageSubagents")
             ? .subagents
-            : (arguments.contains("-mizarSidePagePreview") ? .preview : nil)
+            : (arguments.contains("-mizarSidePageSessionInfo") ? .sessionInfo : nil)
         guard let page, pageWidth > 0, page != selection else { return }
         plane.show(page)
         planeOffset = -CGFloat(page.rawValue) * pageWidth
@@ -181,10 +192,10 @@ struct SessionSidePlane: View {
                 .frame(width: width, height: height, alignment: .top)
                 .allowsHitTesting(selection == .subagents)
                 .accessibilityHidden(selection != .subagents)
-            PreviewPane()
+            SessionInfoPanel()
                 .frame(width: width, height: height, alignment: .top)
-                .allowsHitTesting(selection == .preview)
-                .accessibilityHidden(selection != .preview)
+                .allowsHitTesting(selection == .sessionInfo)
+                .accessibilityHidden(selection != .sessionInfo)
         }
         .offset(x: planeOffset)
         .allowsHitTesting(pageWidth > 0)
@@ -258,7 +269,7 @@ private struct PageSwitcher: UIViewRepresentable {
         let control = UISegmentedControl(items: [
             turnsTitle,
             subagentsTitle,
-            String(localized: "Preview", table: SidePlaneTable.name),
+            String(localized: "Session Info", table: SidePlaneTable.name),
         ])
         // The chosen segment's ground is the accent, and its ink is whatever
         // the theme says sits on the accent -- white on the light appearance's
