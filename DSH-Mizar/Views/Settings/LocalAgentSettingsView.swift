@@ -27,6 +27,7 @@ struct LocalAgentSettingsView: View {
     /// Not computed per render: it walks a directory tree, and this page is
     /// redrawn whenever a switch above it moves.
     @State private var localAgentBytes: Int64?
+    @State private var clearFailure: String?
 
     var body: some View {
         SettingsPage(title: "On-Device Agent (Experimental)", onDone: onDone) {
@@ -63,6 +64,15 @@ struct LocalAgentSettingsView: View {
                         Text("Its workspaces are folders in this app's Documents directory: open the Files app, choose On My iPhone, then DSH-Mizar.")
                     }
                 }
+
+                if let clearFailure {
+                    Section {
+                        Text(clearFailure)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .accessibilityIdentifier("settings.localAgent.clearError")
+                    }
+                }
             }
             .task {
                 model.localAgent.refreshKeyPresence()
@@ -93,7 +103,16 @@ struct LocalAgentSettingsView: View {
             await model.leaveLocalAgent()
             if let last = model.hosts.last { await model.open(hostId: last.hostId) }
         }
-        try? model.localAgent.clearData()
+        do {
+            try model.localAgent.clearData()
+            clearFailure = nil
+        } catch {
+            clearFailure = PublicErrorPresenter.message(
+                for: error,
+                fallback: String(localized: "The local agent data could not be cleared. Try again."),
+                context: .localAgent,
+            )
+        }
         localAgentBytes = model.localAgent.storedByteCount
         model.localAgent.refreshKeyPresence()
         mizarSuccess.toggle()

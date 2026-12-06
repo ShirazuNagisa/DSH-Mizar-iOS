@@ -33,7 +33,11 @@ struct LocalAgentModelsView: View {
                 }
             case .failed(let message):
                 Section {
-                    Text(verbatim: message)
+                    Text(verbatim: PublicErrorPresenter.message(
+                        from: message,
+                        fallback: String(localized: "The model configuration could not be loaded. Try again."),
+                        context: .localAgent,
+                    ))
                         .font(.footnote)
                         .foregroundStyle(.red)
                     Button("Retry") {

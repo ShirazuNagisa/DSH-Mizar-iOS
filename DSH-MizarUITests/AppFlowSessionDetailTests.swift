@@ -354,7 +354,15 @@ final class AppFlowSessionDetailTests: AppFlowTestBase {
         // sentence, never the layout.
         expect(app.staticTexts["balance.unknown.CNY"], "an unsupported plugin must say the amount is unknown")
         expect(app.buttons["balance.topUp"], "the top-up link is part of the page, not of a ready balance")
-        XCTAssertEqual(Self.mockMethodCounts()["account.balance", default: 0], 0, "old plugin must not be queried")
+        // An old dsh-mizar build omits the balance capability. The page still
+        // asks the endpoint: `unavailable` is the answer, and that is why the
+        // amounts above stay unknown. A plugin that names a different id is
+        // the one that is not asked.
+        XCTAssertGreaterThanOrEqual(
+            Self.mockMethodCounts()["account.balance", default: 0],
+            1,
+            "an old dsh-mizar plugin is still asked; unavailable is its answer",
+        )
         app.buttons["balance.done"].tap()
         Self.setBalanceFixture("ready")
         entry.tap()
@@ -419,19 +427,84 @@ final class AppFlowSessionDetailTests: AppFlowTestBase {
         XCTAssertEqual(done.wait(timeout: .now() + 5), .success, "local balance fixture did not respond")
     }
 
+    /// Bring an element that is above the bottom-pinned page onto the screen.
+    ///
+    /// Swipes the conversation's scroll view. A coordinate drag at the largest
+    /// accessibility size starts on the navigation bar or ends in the composer,
+    /// and neither one scrolls the page.
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+        let lists = app.scrollViews
+        for _ in 0..<14 where element.exists && !element.isHittable {
+            var dragged = false
+            for index in 0..<min(lists.count, 4) {
+                let list = lists.element(boundBy: index)
+                guard list.exists, list.frame.height > 200 else { continue }
+                // The middle of the scroll view is the composer. A swipe that
+                // starts there never moves the page. The upper band is the
+                // conversation, below the navigation bar. Once the row has
+                // arrived under the composer, the next drag goes the other way.
+                let tooLow = element.frame.minY > app.frame.height * 0.55
+                let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: tooLow ? 0.28 : 0.16))
+                let end = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: tooLow ? 0.12 : 0.34))
+                start.press(forDuration: 0.05, thenDragTo: end)
+                dragged = true
+            }
+            if !dragged { break }
+        }
+    }
+
     func testCompletedTurnToolbarUsesClickedBoundaryAndExactUsage() {
-        let app = launch(pending: false, running: true, contentSizeCategory: "UICTContentSizeCategoryAccessibilityXXXL")
-        let usage = app.staticTexts["turn.1.usage"]
-        for _ in 0..<5 where !usage.isHittable { app.swipeDown() }
+        var app = launch(pending: false, running: true, contentSizeCategory: "UICTContentSizeCategoryAccessibilityXXXL")
+        var usage = app.staticTexts["turn.1.usage"]
+        // The first process after the simulator boots can come up without
+        // this launch's arguments, so the fixture conversation is not there.
+        // The next process is the one that keeps them.
+        if !usage.waitForExistence(timeout: 4) {
+            app.terminate()
+            let deadline = Date().addingTimeInterval(8)
+            while Date() < deadline, app.state != .notRunning {
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+            Thread.sleep(forTimeInterval: 1.5)
+            app = launch(pending: false, running: true, contentSizeCategory: "UICTContentSizeCategoryAccessibilityXXXL")
+            usage = app.staticTexts["turn.1.usage"]
+        }
+        // A swipe before the row exists hits whatever is still launching and
+        // can hide the conversation. Wait until the footer is in the tree,
+        // then bring it onto the screen.
         expect(usage, "completed response has no usage footer")
+        // At the largest accessibility size the top of the screen is the
+        // navigation bar and the middle is the composer. Dragging either one
+        // does not move the conversation. Swipe the scroll view itself.
+        reveal(usage, in: app)
         XCTAssertEqual(usage.label, "12.3K tokens", "whole-turn compact token count is missing")
         XCTAssertFalse(app.buttons["turn.4.copy"].exists, "running response must not expose a completed footer")
-        let branchGeometry = app.buttons["turn.1.branch"]
-        let copyGeometry = app.buttons["turn.1.copy"]
+        func nearestButton(_ identifier: String, to anchor: XCUIElement) -> XCUIElement {
+            let matches = app.buttons.matching(identifier: identifier)
+            var chosen = matches.firstMatch
+            var best = CGFloat.greatestFiniteMagnitude
+            let target = anchor.exists ? anchor.frame.midY : app.frame.midY
+            for index in 0..<min(matches.count, 6) {
+                let candidate = matches.element(boundBy: index)
+                guard candidate.exists else { continue }
+                let distance = abs(candidate.frame.midY - target)
+                if distance < best {
+                    best = distance
+                    chosen = candidate
+                }
+            }
+            return chosen
+        }
+        let branchGeometry = nearestButton("turn.1.branch", to: usage)
+        let copyGeometry = nearestButton("turn.1.copy", to: usage)
         for action in [copyGeometry, branchGeometry] {
-            XCTAssertTrue(action.isHittable)
-            XCTAssertGreaterThanOrEqual(action.frame.width, 44)
-            XCTAssertGreaterThanOrEqual(action.frame.height, 44)
+            reveal(action, in: app)
+            XCTAssertTrue(
+                action.isHittable,
+                "\(action.identifier) is not on screen frame=\(action.frame) usage=\(usage.frame) screen=\(app.frame)",
+            )
+            XCTAssertGreaterThanOrEqual(action.frame.width, 44, action.identifier)
+            XCTAssertGreaterThanOrEqual(action.frame.height, 44, action.identifier)
         }
         XCTAssertFalse(copyGeometry.frame.intersects(branchGeometry.frame))
         XCTAssertLessThanOrEqual(copyGeometry.frame.maxX, branchGeometry.frame.minX)
@@ -444,18 +517,54 @@ final class AppFlowSessionDetailTests: AppFlowTestBase {
         geometryShot.name = "real-completed-toolbar-AX5"
         geometryShot.lifetime = .keepAlways
         add(geometryShot)
-        let copy = app.buttons["turn.1.copy"]
-        expect(copy, "copy action missing")
-        copy.tap()
+        expect(copyGeometry, "copy action missing")
+        // The settings note and the composer cover the bottom of the page.
+        // A button XCTest calls hittable can still be under that chrome, and
+        // the tap then hits the note. Scroll until the button is above it.
+        let note = app.otherElements["composer.settingsProjection"]
+        let fieldTop = app.textViews["composer.field"]
+        let list = app.scrollViews.firstMatch
+        for _ in 0..<10 {
+            let cover = min(
+                note.exists ? note.frame.minY : app.frame.maxY,
+                fieldTop.exists ? fieldTop.frame.minY : app.frame.maxY,
+            )
+            guard copyGeometry.exists, copyGeometry.frame.maxY > cover - 12 else { break }
+            let lower = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.20))
+            let upper = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06))
+            lower.press(forDuration: 0.05, thenDragTo: upper)
+        }
+        let cover = min(
+            note.exists ? note.frame.minY : app.frame.maxY,
+            fieldTop.exists ? fieldTop.frame.minY : app.frame.maxY,
+        )
+        XCTAssertLessThanOrEqual(
+            copyGeometry.frame.maxY,
+            cover - 12,
+            "copy is still under the composer frame=\(copyGeometry.frame) cover=\(cover)",
+        )
+        copyGeometry.tap()
         let field = app.textViews["composer.field"]
+        // The resting field's long press is the microphone. The edit menu,
+        // and Paste with it, belongs to the field once the keyboard is up.
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "the composer did not take the keyboard")
         field.press(forDuration: 1.1)
-        let paste = app.menuItems["Paste"]
+        // The edit menu is the system's, so it follows the simulator's
+        // language rather than the app's launch arguments. It is not always
+        // a menu item: the system draws Paste as a plain element.
+        let paste = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@ OR label == %@", "Paste", "粘贴"),
+        ).firstMatch
         expect(paste, "copied response was not available to the actual system paste action")
         paste.tap()
         XCTAssertEqual(field.value as? String, "The parser is now two files.", "copy must place the whole selected response on the clipboard")
-        let branch = app.buttons["turn.1.branch"]
-        XCTAssertTrue(branch.isEnabled, "safe completed response should be branchable")
-        branch.tap()
+        let dismiss = app.buttons["composer.dismissKeyboard"]
+        if dismiss.waitForExistence(timeout: 2), dismiss.isHittable { dismiss.tap() }
+        reveal(branchGeometry, in: app)
+        XCTAssertTrue(branchGeometry.isEnabled, "safe completed response should be branchable")
+        XCTAssertTrue(branchGeometry.isHittable, "branch is not on screen after pasting")
+        branchGeometry.tap()
         let finished = NSPredicate { _, _ in Self.forkRequestCount() == 1 }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: finished, object: nil)], timeout: 10), .completed)
         XCTAssertEqual(Self.lastForkSequence(), 9, "branch must use clicked turn 1 endSeq, not later answer/message/latest turn")
@@ -653,6 +762,7 @@ final class AppFlowSessionDetailTests: AppFlowTestBase {
     /// more of them than DSH does" could only be discovered by counting rows.
     func testRefreshingReportsTheHostsWorkspaces() {
         let app = launch(session: nil)
+        openSidebar(app)
         expect(app.buttons["sessions.refresh"], "the refresh button is missing")
         app.buttons["sessions.refresh"].tap()
 
@@ -976,7 +1086,11 @@ final class AppFlowSessionDetailTests: AppFlowTestBase {
         let app = launch(pending: false)
         // Waited for first: without this the assertions below pass on a screen
         // that has not drawn yet, which is a test that proves nothing.
-        expect(app.staticTexts["And run the whole suite."], "the running turn's prompt is missing")
+        let prompt = app.descendants(matching: .any)
+            .matching(identifier: "conversation.userMessage")
+            .matching(NSPredicate(format: "label == %@", "And run the whole suite."))
+            .firstMatch
+        expect(prompt, "the running turn's prompt is missing")
 
         let running = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH %@", "DeepSeeking for "))
@@ -997,8 +1111,11 @@ final class AppFlowSessionDetailTests: AppFlowTestBase {
         // the turn that finished -- the prompt and the row are all the running
         // turn has, because the transport does not send a partial answer -- and
         // the narration of the old fixture is not here at all.
+        let earlier = app.staticTexts.matching(
+            NSPredicate(format: "label == %@", "Two files changed, and it still fails."),
+        ).firstMatch
         XCTAssertLessThan(
-            app.staticTexts["Two files changed, and it still fails."].frame.minY,
+            earlier.frame.minY,
             running.frame.minY,
             "the running turn's row is not below the turn that came before it",
         )
@@ -1006,7 +1123,7 @@ final class AppFlowSessionDetailTests: AppFlowTestBase {
         // turn: nothing of the running turn's own is under it, because the
         // transport sends nothing for a turn that has not ended.
         XCTAssertLessThan(
-            app.staticTexts["And run the whole suite."].frame.minY,
+            prompt.frame.minY,
             running.frame.minY,
             "the running turn's prompt is not above its row",
         )

@@ -243,6 +243,15 @@ struct ComposerView: View {
             }
 
             VStack(alignment: .leading, spacing: 0) {
+                if !model.isLocalAgentMode {
+                    QueuedComposerMessagesView(
+                        operations: model.queuedComposerOperations,
+                        onCancel: cancelQueuedMessage,
+                        onReviewPermission: { showingPermission = true },
+                        onReviewModel: { showingModel = true },
+                    )
+                }
+
                 if !attachments.isEmpty {
                     AttachmentStrip(drafts: attachments, progress: uploadProgress) { id in
                         remove(id)
@@ -393,7 +402,7 @@ struct ComposerView: View {
         ) { result in
             switch result {
             case .success(let urls): addFiles(urls)
-            case .failure(let error): attachmentError = Self.describeAttachmentFailure(error)
+            case .failure(let error): attachmentError = Self.describeDraftAttachmentFailure(error)
             }
         }
         .sheet(isPresented: $showingPaywall) {
@@ -723,6 +732,15 @@ struct ComposerView: View {
         attachments.count(where: \.isImage)
     }
 
+    private var engineAvailability: ComposerEngineAvailability {
+        .resolve(
+            isLocalAgent: model.isLocalAgentMode,
+            sessionRow: model.sessions.first { $0.sessionId == sessionId },
+            settingsCapability: model.sessionSettingsCapability,
+            queueCapability: model.sessionQueueCapability,
+        )
+    }
+
     /// Do whichever job the button is currently carrying.
     private func primary() async {
         if showsStop {
@@ -750,6 +768,12 @@ struct ComposerView: View {
         // to be the one the operator pressed the button on.
         let runningWhenSent = running
         let guided = model.settings.values.guidedSendByDefault
+        if engineAvailability == .unsupported {
+            attachmentError = conversationSettingsCopy(
+                "This conversation's agent is unavailable on the connected computer. Your draft is preserved. Choose an agent that the computer offers."
+            )
+            return
+        }
         // The server's plan is the authority, but the phone can avoid a useless
         // upload: without the advanced feature set nothing can be attached, and
         // the account screen is where that changes. A LAN link unlocks the set
@@ -765,6 +789,37 @@ struct ComposerView: View {
         if !drafts.isEmpty, !model.advancedFeaturesUnlocked {
             attachmentError = String(localized: "Attachments need a paid account.")
             showingPaywall = true
+            return
+        }
+
+        // The durable queue is the send path only after this computer has
+        // declared `session.queue.v1`. A missing or still-unread declaration
+        // keeps the existing prompt path: that is the interface an older
+        // desktop already has, and an unread capability is not proof that the
+        // desktop must be updated. Attachments stay fail-closed on their own
+        // check. A declared queue never falls back to `session.prompt`.
+        if !model.isLocalAgentMode, model.sessionQueueCapability == .supported {
+            sending = true
+            sends += 1
+            attachmentError = nil
+            let queued = await model.enqueueComposerMessage(
+                text: outgoing,
+                attachments: drafts,
+                sessionId: sessionId,
+                mode: runningWhenSent && guided ? .steer : .queue,
+            )
+            if queued != nil {
+                withMizarAnimation(.mizarSmooth) {
+                    text = ""
+                    attachments = []
+                }
+                uploadProgress.clear()
+            } else {
+                attachmentError = model.problem
+                    ?? conversationSettingsCopy("The message could not be queued durably.")
+            }
+            sending = false
+            focused = true
             return
         }
 
@@ -816,6 +871,81 @@ struct ComposerView: View {
         }
         sending = false
         focused = true
+    }
+
+    /// Cancel one unsubmitted durable send and put its exact prompt and files
+    /// back in the editor. A submitted operation cannot be cancelled here; the
+    /// queue view exposes only status for those states.
+    private func cancelQueuedMessage(_ operation: SessionQueuedOperation) async {
+        let restoredText: String
+        let queuedAttachments: [SessionQueuedAttachment]
+        if case .sendMessage(let text, _, _, _, let files, _) = operation.kind {
+            restoredText = text
+            queuedAttachments = files
+        } else {
+            restoredText = ""
+            queuedAttachments = []
+        }
+        guard await model.cancelQueuedComposerMessage(
+            operation.id,
+            sessionId: sessionId,
+        ) else { return }
+
+        let restored = restoredDrafts(queuedAttachments)
+        let current = text
+        let original = restoredText
+        let mergedText: String
+        if original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            mergedText = current
+        } else if current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            mergedText = original
+        } else {
+            mergedText = original + "\n" + current
+        }
+
+        var mergedAttachments = attachments
+        var missingAttachments = restored.count < queuedAttachments.count
+        for draft in restored where !mergedAttachments.contains(where: {
+            $0.name == draft.name && $0.data == draft.data
+        }) {
+            var candidate = mergedAttachments
+            candidate.append(draft)
+            do {
+                try AttachmentDraft.validate(candidate)
+                mergedAttachments = candidate
+            } catch {
+                missingAttachments = true
+            }
+        }
+        withMizarAnimation(.mizarSmooth) {
+            text = mergedText
+            attachments = mergedAttachments
+        }
+        attachmentError = missingAttachments
+            ? conversationSettingsCopy("Some queued files could not be restored to the composer.")
+            : nil
+        focused = true
+    }
+
+    private func restoredDrafts(
+        _ attachments: [SessionQueuedAttachment],
+    ) -> [AttachmentDraft] {
+        attachments.compactMap { attachment in
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: attachment.localReference)),
+                  !data.isEmpty else {
+                return nil
+            }
+            let thumbnail = attachment.kind == .image
+                ? UIImage(data: data)?.preparingThumbnail(of: CGSize(width: 140, height: 140))
+                : nil
+            return AttachmentDraft(
+                kind: attachment.kind,
+                name: attachment.name,
+                mediaType: attachment.mediaType,
+                data: data,
+                thumbnail: thumbnail,
+            )
+        }
     }
 
     /// Upload every attachment, then send the prompt that names them.
@@ -872,15 +1002,27 @@ struct ComposerView: View {
     /// retry on the phone. Saying so is the difference between a bug report and
     /// a support answer.
     private static func describeAttachmentFailure(_ error: any Error) -> String {
+        let fallback = conversationSettingsCopy("Could not send the attachment. Check the connection and try again.")
         if let mizar = error as? MizarError {
+            let preferred: String
             switch mizar.code {
             case "NOT_IMPLEMENTED", "MALFORMED_FRAME", "UPLOAD_UNKNOWN":
-                return String(localized: "This computer's DSH plugin is too old to receive attachments. Update DSH on the computer, then try again.")
+                preferred = String(localized: "This computer's DSH plugin is too old to receive attachments. Update DSH on the computer, then try again.")
+            case "NO_CONNECTION", "SOCKET_CLOSED":
+                preferred = AppModel.displayMessage(for: mizar)
             default:
-                return AppModel.displayMessage(for: mizar)
+                // Unknown codes can carry raw host text in displayMessage.
+                preferred = mizar.known == nil ? fallback : AppModel.displayMessage(for: mizar)
             }
+            return PublicErrorPresenter.message(
+                for: mizar,
+                preferred: preferred,
+                fallback: fallback,
+                context: .preview,
+            )
         }
-        return error.localizedDescription
+        PublicErrorPresenter.record(error, context: .preview)
+        return fallback
     }
 
     // MARK: - Attaching
@@ -898,7 +1040,7 @@ struct ComposerView: View {
                 }
                 add(try AttachmentDraft.image(from: data))
             } catch {
-                attachmentError = Self.describe(error)
+                attachmentError = Self.describeDraftAttachmentFailure(error)
             }
         }
     }
@@ -911,7 +1053,7 @@ struct ComposerView: View {
             do {
                 add(try AttachmentDraft.file(from: url))
             } catch {
-                attachmentError = Self.describe(error)
+                attachmentError = Self.describeDraftAttachmentFailure(error)
             }
         }
     }
@@ -927,7 +1069,7 @@ struct ComposerView: View {
             withMizarAnimation(.mizarSmooth) { attachments = candidate }
             attachmentError = nil
         } catch {
-            attachmentError = Self.describe(error)
+            attachmentError = Self.describeDraftAttachmentFailure(error)
         }
     }
 
@@ -942,8 +1084,18 @@ struct ComposerView: View {
     }
 
     /// A local validation failure as a sentence.
-    private static func describe(_ error: any Error) -> String {
-        (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+    private static func describeDraftAttachmentFailure(_ error: any Error) -> String {
+        let fallback = conversationSettingsCopy("Could not add the attachment. Select it again or choose another file.")
+        if let problem = error as? AttachmentProblem, let description = problem.errorDescription {
+            return PublicErrorPresenter.message(
+                for: problem,
+                preferred: description,
+                fallback: fallback,
+                context: .preview,
+            )
+        }
+        PublicErrorPresenter.record(error, context: .preview)
+        return fallback
     }
 }
 
@@ -1078,6 +1230,12 @@ struct ComposerTextInput: UIViewRepresentable {
         hold.minimumPressDuration = 0.4
         hold.allowableMovement = 10_000
         hold.cancelsTouchesInView = true
+        // The resting field must not see this touch until the hold has
+        // decided. A text view claims the keyboard on touch-down, and once
+        // it is first responder this recogniser refuses to begin -- so a
+        // hold that was supposed to talk would focus the field and then
+        // leave the screen exactly as it found it.
+        hold.delaysTouchesBegan = true
         hold.delegate = context.coordinator
         editor.dictationPressRecognizer = hold
         editor.addGestureRecognizer(hold)
@@ -1823,6 +1981,19 @@ final class ComposerTextInputCoordinator: NSObject, UITextViewDelegate, UIGestur
     /// resting field has no caret to select around, and there the hold is the
     /// microphone. Expanded is a full-screen writing surface, not a resting
     /// composer.
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldReceive touch: UITouch,
+    ) -> Bool {
+        guard let editor, gestureRecognizer === editor.dictationPressRecognizer else { return true }
+        // An editing field keeps the press: that long press selects text, and
+        // delaying it would make the loupe late. The resting field delays the
+        // touch so the keyboard cannot take it before the hold begins.
+        let editing = editor.isFirstResponder || editor.isExpanded || editor.markedTextRange != nil
+        gestureRecognizer.delaysTouchesBegan = !editing
+        return !editing
+    }
+
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard let editor, gestureRecognizer === editor.dictationPressRecognizer else { return true }
         return !editor.isFirstResponder && !editor.isExpanded && editor.markedTextRange == nil

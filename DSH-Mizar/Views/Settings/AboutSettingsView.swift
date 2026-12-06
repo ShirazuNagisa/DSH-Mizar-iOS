@@ -22,8 +22,7 @@ struct AboutSettingsView: View {
     /// The system's browser opener, for the source link.
     @Environment(\.openURL) private var openURL
 
-    @AppStorage(OnboardingKeys.done) private var onboardingDone = false
-    @AppStorage(OnboardingKeys.started) private var onboardingStarted = false
+    @AppStorage(OnboardingKeys.replayRequested) private var replayRequested = false
     /// The pairing sheet, kept here as a developer tool while accounts replace it.
     @State private var showingPairing = false
     /// Taps on the version row, for the hidden developer-mode gesture.
@@ -71,8 +70,7 @@ struct AboutSettingsView: View {
             .accessibilityIdentifier("settings.about.source")
 
             Button {
-                onboardingStarted = true
-                onboardingDone = false
+                replayRequested = true
                 onDone?()
             } label: {
                 SettingsRowLabel("Replay welcome", systemImage: "sparkles")

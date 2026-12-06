@@ -113,6 +113,15 @@ struct PermissionPickerView: View {
         model.permissionPreset(for: sessionId, reported: current)
     }
 
+    private var hasPendingSelection: Bool {
+        model.pendingSessionSettings?.permissionPreset != nil
+    }
+
+    private var canChoose: Bool {
+        if model.isLocalAgentMode { return model.isConnected }
+        return model.sessionSettingsCapability == .supported
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             PopoverHeader(title: "Permissions", systemImage: "lock.shield")
@@ -125,7 +134,11 @@ struct PermissionPickerView: View {
                     // refused, because it is drawn from what the app and the
                     // host have agreed on, never from what was last tapped.
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("In force")
+                        Text(
+                            hasPendingSelection
+                                ? conversationSettingsCopy("Selected for next turn")
+                                : conversationSettingsCopy("In force")
+                        )
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.tertiary)
                             .textCase(.uppercase)
@@ -156,6 +169,7 @@ struct PermissionPickerView: View {
                                 optionRow(option)
                             }
                             .buttonStyle(.pressable(scale: 0.98))
+                            .disabled(!canChoose || (applying != nil && applying != option.value))
                             .accessibilityIdentifier("permission.row.\(option.value)")
 
                             // A preset that grants unrestricted access to the
@@ -193,7 +207,7 @@ struct PermissionPickerView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .transition(.rise)
                 }
-                Text("Applies to this session immediately. A running turn is not interrupted.")
+                Text(conversationSettingsCopy("The current turn keeps its starting settings. This choice applies to the next turn after the computer confirms it."))
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -201,10 +215,32 @@ struct PermissionPickerView: View {
                     .padding(.top, 10)
                     .padding(.bottom, 16)
             } else {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-                    .padding(30)
-                    .task { await model.loadCatalogs() }
+                VStack(spacing: 10) {
+                    Image(systemName: model.isConnected ? "arrow.triangle.2.circlepath" : "wifi.slash")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                    Text(conversationSettingsCopy("No cached permission list"))
+                        .font(.subheadline.weight(.semibold))
+                    Text(
+                        model.isConnected
+                            ? conversationSettingsCopy("Ask the computer for its permission list again.")
+                            : conversationSettingsCopy("Reconnect to load permissions. Nothing is being shown as confirmed.")
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    Button {
+                        Task { await model.loadCatalogs() }
+                    } label: {
+                        Text(conversationSettingsCopy("Check again"))
+                    }
+                    .buttonStyle(.glass)
+                    .disabled(!model.isConnected)
+                    .accessibilityIdentifier("permission.retryCatalogue")
+                }
+                .frame(maxWidth: .infinity)
+                .padding(24)
+                .task { await model.loadCatalogs() }
             }
         }
         .frame(width: 330)
@@ -306,6 +342,18 @@ struct PermissionPickerView: View {
         }
         let result = await model.setPermission(option.value, sessionId: sessionId)
         applying = nil
+
+        // A remote choice is recorded durably on this phone first. It is not a
+        // host success, so the sentence above it remains "selected" until an
+        // authoritative settings response arrives.
+        if !model.isLocalAgentMode,
+           model.pendingSessionSettings?.permissionPreset == option.value {
+            await onApplied()
+            try? await Task.sleep(for: .milliseconds(260))
+            dismiss()
+            return
+        }
+
         // A request that never came back and a host that answered "refused" are
         // the same fact here: nothing changed. Both keep the window where it is
         // so the sentence below can be read.

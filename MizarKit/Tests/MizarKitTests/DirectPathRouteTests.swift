@@ -381,5 +381,9 @@ struct LocalNetworkPlanTests {
         // anywhere, and a policy that could remove it would leave a phone with
         // no way to reach its computer.
         #expect(RoutePolicy.allows(relay, localNetworkFirst: false, directConnection: false))
+        // The simulator's fixture is loopback. The switch is about the LAN,
+        // and turning it off must not forbid the only address the fixture has.
+        let loopback = PairedHost.Endpoint.direct(authority: "127.0.0.1:19390")
+        #expect(RoutePolicy.allows(loopback, localNetworkFirst: false, directConnection: false))
     }
 }

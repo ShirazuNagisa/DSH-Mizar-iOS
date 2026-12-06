@@ -45,8 +45,6 @@ struct SidebarView: View {
     @State private var showingUnreachable = false
     @State private var showingNewSession = false
     @State private var showingNewWorkspace = false
-    /// The name-a-folder sheet the on-device agent uses instead.
-    @State private var showingLocalWorkspace = false
     /// Which agent this computer's list is showing, when it serves more than one.
     @State private var showingAgentPicker = false
     @State private var showingConnection = false
@@ -406,7 +404,7 @@ struct SidebarView: View {
             // on-device agent owns its root, so here the workspace *is* the
             // folder, and the sheet asks for a name rather than a path.
             if model.isLocalAgentMode {
-                showingLocalWorkspace = true
+                model.localWorkspacePresented = true
             } else {
                 showingNewWorkspace = true
             }
@@ -429,13 +427,9 @@ struct SidebarView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("sessions.newWorkspace")
+        .accessibilityValue(model.localWorkspacePresented ? "presented" : "closed")
         .mizarPopover(isPresented: $showingNewWorkspace) {
             NewWorkspaceView()
-        }
-        .sheet(isPresented: $showingLocalWorkspace) {
-            LocalWorkspaceView()
-                .presentationDetents([.medium])
-                .presentationDragIndicator(.visible)
         }
     }
 

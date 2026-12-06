@@ -189,6 +189,14 @@ struct ConversationView: View {
                 }
             }
         }
+        .onChange(of: sessionId) { _, _ in
+            // The view is kept when the operator opens another conversation.
+            // `exhausted` belongs to the conversation that was paged to its end,
+            // not to the next one: leaving it set hides that session's older page.
+            exhausted = false
+            automaticPages = 0
+            olderRowVisible = false
+        }
     }
 
     @ViewBuilder
@@ -212,7 +220,11 @@ struct ConversationView: View {
                 ContentUnavailableView {
                     Label("Could not load the conversation", systemImage: "exclamationmark.triangle")
                 } description: {
-                    Text(failure)
+                    Text(PublicErrorPresenter.message(
+                        from: failure,
+                        fallback: String(localized: "The conversation could not be loaded. Saved history will be shown when it is available."),
+                        context: .connection,
+                    ))
                 }
                 .transition(.rise)
             } else if items.isEmpty {

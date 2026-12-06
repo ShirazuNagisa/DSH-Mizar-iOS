@@ -81,64 +81,21 @@ final class Feature094UITests: XCTestCase {
             "the bar does not say which preset is in force: \(opener.label)",
         )
 
-        // Pick read-only. The host accepts, so the window closes and the choice
-        // must be what the bar says next.
+        // This fixture does not declare `session.settings.v1`. The row is shown
+        // and cannot be applied; the old setter is not called.
         opener.tap()
         let readOnly = app.buttons["permission.row.read-only"]
         expect(readOnly, "the presets are missing")
+        XCTAssertFalse(readOnly.isEnabled, "an old computer still accepts a permission change")
         readOnly.tap()
         XCTAssertTrue(
-            waitForDisappearance(readOnly, timeout: Self.patience),
-            "the permission window stayed open over a switch the host accepted",
-        )
-        XCTAssertTrue(
-            labelLands(opener, containing: "Read only"),
-            "the bar went back to the host's old preset after an accepted switch: \(opener.label)",
-        )
-
-        // Reopening is the other half of the report. The picker has to resolve
-        // to the preset in force rather than to the last stats frame the screen
-        // happened to hold.
-        opener.tap()
-        expect(app.buttons["permission.row.workspace-write"], "the permission window did not reopen")
-        XCTAssertTrue(
-            element("permission.current.read-only", in: app).waitForExistence(timeout: Self.patience),
-            "the reopened picker does not resolve to the preset in force",
-        )
-
-        // And it is live, not a frozen tick: the next choice applies and, when
-        // the picker is opened again, it is what the picker resolves to. The
-        // window is not asserted while it is closing -- an accepted switch
-        // dismisses it by design, so the stable evidence is the window after
-        // it has gone.
-        app.buttons["permission.row.workspace-write"].tap()
-        XCTAssertTrue(
-            waitForDisappearance(app.buttons["permission.row.workspace-write"], timeout: Self.patience),
-            "the permission window stayed open over the second switch",
-        )
-        XCTAssertTrue(
-            labelLands(opener, containing: "Workspace write"),
-            "the bar did not follow the second accepted switch: \(opener.label)",
-        )
-        opener.tap()
-        expect(app.buttons["permission.row.read-only"], "the permission window did not reopen again")
-        XCTAssertTrue(
-            element("permission.current.workspace-write", in: app).waitForExistence(timeout: Self.patience),
-            "the picker does not resolve to the second preset in force",
-        )
-
-        // The switches went to the host and were taken. A picker that only
-        // remembered the tap would pass everything above and fail this.
-        let methods = Self.mockMethodCounts()
-        XCTAssertGreaterThanOrEqual(
-            methods["session.permission.set"] ?? 0,
-            2,
-            "the host was not asked to change the preset twice: \(methods)",
+            readOnly.waitForExistence(timeout: 2),
+            "the permission window closed over a choice the computer cannot apply",
         )
         XCTAssertEqual(
-            Self.mockRefusedMethods()["session.permission.set"] ?? 0,
+            Self.mockMethodCounts()["session.permission.set", default: 0],
             0,
-            "the fixture refused a switch the test expected it to take",
+            "an old computer was still sent session.permission.set",
         )
     }
 
@@ -258,21 +215,39 @@ final class Feature094UITests: XCTestCase {
         // landed, so finding it is also proof the host was asked for the feed
         // by a free account -- which on a relay is not allowed.
         expectRunningRow(app)
+        // The running-turn drawer is gone for every account. A LAN link does not
+        // bring it back, and it does not start a `session.activity` poll.
         let detailToggle = app.buttons
             .matching(NSPredicate(format: "label CONTAINS[c] %@", "turn details"))
             .firstMatch
-        expect(detailToggle, "a LAN link did not unlock the running turn's detail for a free account")
+        XCTAssertFalse(
+            detailToggle.waitForExistence(timeout: 3),
+            "a LAN link opened a second detail drawer",
+        )
+        XCTAssertEqual(
+            Self.mockMethodCounts()["session.activity", default: 0],
+            0,
+            "a LAN link called session.activity",
+        )
 
-        // Attachments: the commands window must not draw the paid lock at all.
+        // Attachments still require the computer to advertise durable send.
+        // A LAN link removes the paid-plan lock; it does not pretend an old
+        // computer can queue a file. The sentence is the update prompt.
         app.buttons["composer.commands"].tap()
         expect(app.buttons["composer.attach.photo"], "the commands window did not open")
-        XCTAssertFalse(
-            element("composer.attach.locked", in: app).exists,
-            "a LAN link left attachments locked for a free account",
+        let locked = element("composer.attach.locked", in: app)
+        XCTAssertTrue(
+            locked.waitForExistence(timeout: 3),
+            "a computer without durable send left attachments looking available",
         )
         XCTAssertFalse(
-            app.staticTexts["Paid accounts only"].exists,
-            "the commands window still says attachments are paid-only on a LAN link",
+            locked.label.contains("Paid accounts only") || app.staticTexts["Paid accounts only"].exists,
+            "the commands window still says attachments are paid-only on a LAN link: \(locked.label)",
+        )
+        XCTAssertTrue(
+            locked.label.contains("Update AGI Mizar")
+                || app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Update AGI Mizar")).firstMatch.exists,
+            "the lock does not say to update the computer: \(locked.label)",
         )
         // Put the window away before the sidebar: a popover in front of the
         // drawer is a second surface swallowing the taps meant for it.

@@ -98,9 +98,12 @@ struct WelcomeGateView: View {
                         OfflineDemoButton(action: onShowDemo)
                             .accessibilityIdentifier("welcome.gate.demo")
 
-                        AppleSignInView { _ in }
-                            .padding(.top, 2)
-                            .accessibilityIdentifier("welcome.gate.apple")
+                        if let error = model.account.lastError {
+                            AccountInlineErrorView(
+                                message: error,
+                                diagnostic: model.account.lastDiagnostic,
+                            )
+                        }
                     }
                     .padding(.horizontal, 28)
 
@@ -121,11 +124,13 @@ struct WelcomeGateView: View {
         .accessibilityIdentifier("welcome.gate")
         .sheet(item: $presentedMode) { mode in
             NavigationStack {
-                AccountScreen(onDone: { presentedMode = nil }, initialMode: mode)
+                AccountScreen(
+                    onDone: { presentedMode = nil },
+                    presentation: .onboarding(mode),
+                )
             }
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
-            .interactiveDismissDisabled(!model.account.isLoggedIn)
         }
         .onChange(of: model.account.isLoggedIn) { _, signedIn in
             if signedIn { presentedMode = nil }

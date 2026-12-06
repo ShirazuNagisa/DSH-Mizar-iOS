@@ -24,6 +24,22 @@
 
 import XCTest
 class AppFlowTestBase: XCTestCase {
+    /// The existing fake account served by `scripts/mock-host.mjs`.
+    ///
+    /// This helper deliberately exposes credentials instead of seeding a
+    /// Keychain session. A signed-in post-change test must use the production
+    /// `AccountClient` login path through `AccountScreen`, with
+    /// `-mizarAccountURL` pointing at this mock.
+    static let fixtureAccountIdentifier = "shirazu"
+    static let fixtureAccountPassword = "mizar-test-password"
+
+    enum OnboardingFixture: String {
+        case legacy
+        case fresh
+        case empty
+        case progressFailure = "progress-failure"
+    }
+
     /// This class's mock-host primary port. Every concrete UI test class owns
     /// a pair of mock hosts -- the fixture machine and the second machine on
     /// +1 -- so two classes running as parallel workers never share fixture
@@ -111,8 +127,14 @@ class AppFlowTestBase: XCTestCase {
         states: Bool = false,
         longStates: Bool = false,
         hideSession: Bool = false,
+        onboarding: OnboardingFixture = .legacy,
+        postChange: Bool = false,
     ) {
         var query = pending ? "" : "?pending=0"
+        query += query.isEmpty
+            ? "?onboarding=\(onboarding.rawValue)"
+            : "&onboarding=\(onboarding.rawValue)"
+        query += "&postChange=\(postChange ? 1 : 0)"
         if slow > 0 { query += query.isEmpty ? "?slow=\(slow)" : "&slow=\(slow)" }
         // A host whose clock is ahead of the phone's, and a host that refuses a
         // page too large to deliver. Both are states the real host reaches on
@@ -149,11 +171,15 @@ class AppFlowTestBase: XCTestCase {
     /// - Parameter running: whether that machine's session reports itself as
     ///   running. `false` by default, which keeps the Live Activity out of a test
     ///   about two session lists.
-    static func resetSecondMockHost(running: Bool = false) {
+    static func resetSecondMockHost(
+        running: Bool = false,
+        onboarding: OnboardingFixture = .legacy,
+    ) {
         // The cards are off, like the test that uses this helper wants: they
         // fill the conversation and one of them sits over the composer, which
         // is where this test taps.
         var query = "?pending=0"
+        query += "&onboarding=\(onboarding.rawValue)"
         if !running { query += "&running=0" }
         // The shared second machine (19396) until per-class secondaries land.
         guard let url = URL(string: "http://\(mockHost):19396/reset\(query)") else { return }
@@ -532,6 +558,8 @@ class AppFlowTestBase: XCTestCase {
     /// write happens before `signal()` and the read after `wait()`.
     final class Box: @unchecked Sendable {
         var value: Int?
+        var boolean: Bool?
+        var object: [String: Any]?
         /// Two counts at once, for the one endpoint that reports a pair.
         var counts: (Int?, Int?)?
         /// What the mock host was asked, by method.
@@ -566,6 +594,121 @@ class AppFlowTestBase: XCTestCase {
         }.resume()
         _ = done.wait(timeout: .now() + 6)
         return box.value
+    }
+
+    /// Opt one mock host into a specific onboarding contract.
+    ///
+    /// Existing suites stay on `.legacy` through `launch`'s default. Fresh
+    /// onboarding tests call this explicitly for the primary and second hosts.
+    ///
+    /// - Parameter accountId: a canonical UUID to give the fixture account for
+    ///   this case. The phone keys durable onboarding checkpoints by account id,
+    ///   so a per-case id is what makes a rerun start from an empty checkpoint
+    ///   without wiping any global cache. The username and password do not
+    ///   change. `nil` keeps the fixture's historical id.
+    /// - Returns: whether the host confirmed both the variant and the id.
+    static func configureMockOnboardingFixture(
+        _ fixture: OnboardingFixture,
+        accountId: String? = nil,
+        port: Int? = nil,
+    ) -> Bool {
+        let fixturePort = port ?? mockPort
+        guard var components = URLComponents(
+            string: "http://\(mockHost):\(fixturePort)/onboarding",
+        ) else { return false }
+        var query = [URLQueryItem(name: "variant", value: fixture.rawValue)]
+        if let accountId { query.append(URLQueryItem(name: "accountId", value: accountId)) }
+        components.queryItems = query
+        guard let url = components.url else { return false }
+        let done = DispatchSemaphore(value: 0)
+        let box = Box()
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 5
+        URLSession.shared.dataTask(with: request) { data, _, _ in
+            defer { done.signal() }
+            guard let data,
+                  let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return }
+            box.boolean = parsed["variant"] as? String == fixture.rawValue
+                && (accountId == nil || parsed["accountId"] as? String == accountId)
+        }.resume()
+        _ = done.wait(timeout: .now() + 6)
+        return box.boolean == true
+    }
+
+    /// Move one official directory row between `legacy` and `fresh` without
+    /// changing the other rows. A UI test uses this while a failed row is on
+    /// screen, then presses that row's Retry button.
+    static func configureMockOnboardingDesktop(
+        _ deviceId: String,
+        fixture: OnboardingFixture = .fresh,
+        port: Int? = nil,
+    ) -> Bool {
+        let fixturePort = port ?? mockPort
+        guard let url = URL(
+            string: "http://\(mockHost):\(fixturePort)/onboarding-desktop"
+                + "?deviceId=\(deviceId)&variant=\(fixture.rawValue)",
+        ) else { return false }
+        let done = DispatchSemaphore(value: 0)
+        let box = Box()
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 5
+        URLSession.shared.dataTask(with: request) { data, _, _ in
+            defer { done.signal() }
+            guard let data,
+                  let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return }
+            box.boolean =
+                parsed["deviceId"] as? String == deviceId
+                && parsed["variant"] as? String == fixture.rawValue
+        }.resume()
+        _ = done.wait(timeout: .now() + 6)
+        return box.boolean == true
+    }
+
+    /// Opt into durable `session.settings.v1` / `session.queue.v1` methods.
+    /// Legacy fixture behavior remains the default for every broad microtest.
+    static func configureMockPostChangeFixture(
+        enabled: Bool = true,
+        port: Int? = nil,
+    ) -> Bool {
+        let fixturePort = port ?? mockPort
+        guard let url = URL(
+            string: "http://\(mockHost):\(fixturePort)/post-change?on=\(enabled ? 1 : 0)",
+        ) else { return false }
+        let done = DispatchSemaphore(value: 0)
+        let box = Box()
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 5
+        URLSession.shared.dataTask(with: request) { data, _, _ in
+            defer { done.signal() }
+            guard let data,
+                  let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return }
+            box.boolean = parsed["postChangeFixture"] as? Bool == enabled
+        }.resume()
+        _ = done.wait(timeout: .now() + 6)
+        return box.boolean == true
+    }
+
+    /// Read one host's onboarding fixture status. Two calls on 19395 and 19396
+    /// give the multi-device status fixture without sharing fixture state.
+    static func mockOnboardingStatus(port: Int? = nil) -> [String: Any]? {
+        let fixturePort = port ?? mockPort
+        guard let url = URL(
+            string: "http://\(mockHost):\(fixturePort)/onboarding-status",
+        ) else { return nil }
+        let done = DispatchSemaphore(value: 0)
+        let box = Box()
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 5
+        URLSession.shared.dataTask(with: request) { data, _, _ in
+            defer { done.signal() }
+            guard let data else { return }
+            box.object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        }.resume()
+        _ = done.wait(timeout: .now() + 6)
+        return box.object
     }
 
     /// Launch the app, optionally pairing and opening a session on the way in.
@@ -607,6 +750,9 @@ class AppFlowTestBase: XCTestCase {
         naming: Bool = true,
         freshStart: Bool = true,
         pairingURIs: [String]? = nil,
+        onboarding: OnboardingFixture = .legacy,
+        postChange: Bool = false,
+        skipOnboarding: Bool = true,
         contentSizeCategory: String? = nil,
         extraArguments: [String] = [],
     ) -> XCUIApplication {
@@ -619,6 +765,8 @@ class AppFlowTestBase: XCTestCase {
             states: states,
             longStates: longStates,
             hideSession: hideSession,
+            onboarding: onboarding,
+            postChange: postChange,
         )
         let app = XCUIApplication()
         app.launchArguments = Self.arguments(
@@ -630,6 +778,7 @@ class AppFlowTestBase: XCTestCase {
             // the base class, so `mockPairingURI` there would never see the
             // subclass's port.
             pairingURIs: pairingURIs ?? [Self.mockPairingURI],
+            skipOnboarding: skipOnboarding,
         )
         if slowPlacement {
             app.launchArguments += ["-mizarSlowPlacement"]
@@ -641,12 +790,24 @@ class AppFlowTestBase: XCTestCase {
         app.launch()
         dismissSystemAlertIfPresent(app)
         // Simulator/system relaunches can reopen the app without the runner's
-        // arguments. A protocol test seeing the login gate is not exercising a
+        // arguments. The gate is not always the first frame `launch()` waits
+        // for: a stored login can draw the shell and only then be signed out.
+        // A protocol test seeing the login gate is not exercising a
         // conversation at all: restore the exact offline test launch once.
-        if app.buttons["welcome.gate.signIn"].exists {
-            app.terminate()
-            app.launch()
-            dismissSystemAlertIfPresent(app)
+        let gateDeadline = Date().addingTimeInterval(6)
+        while Date() < gateDeadline {
+            if app.buttons["welcome.gate.signIn"].exists || app.buttons["登录"].exists {
+                app.terminate()
+                app.launch()
+                dismissSystemAlertIfPresent(app)
+                break
+            }
+            if app.buttons["shell.sidebarToggle"].exists
+                || app.buttons["sessions.new"].exists
+                || app.textViews["composer.field"].exists {
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.2)
         }
         if naming { dismissNamingIfPresented(app) }
         return app
@@ -673,6 +834,7 @@ class AppFlowTestBase: XCTestCase {
         language: String?,
         freshStart: Bool,
         pairingURIs: [String]? = nil,
+        skipOnboarding: Bool = true,
     ) -> [String] {
         var arguments: [String] = []
         // Repeated, and in order: the app pairs with each in turn, which is how a
@@ -708,16 +870,19 @@ class AppFlowTestBase: XCTestCase {
         // The app now opens on a login gate. The protocol and layout suites drive
         // screens behind it and have no account to sign in with, so they launch
         // past it; the gate has its own test class.
-        arguments += ["-mizarSkipLoginGate", "-mizarSkipOnboarding"]
+        arguments += ["-mizarSkipLoginGate"]
+        if skipOnboarding { arguments += ["-mizarSkipOnboarding"] }
         // Credits come from GitHub; the suite asserts rows, not the network.
         arguments += ["-mizarCreditsFixture"]
         // No splash: the suite looks for its first control within a few seconds
         // of launching, and the splash covers the screen until the first read
         // lands. The operator sees it; the tests do not.
         arguments += ["-mizarSkipSplash"]
-        // No splash: the suite looks for its first control within a few seconds
-        // of launching, and the splash covers the screen until the first read
-        // lands. The operator sees it; the tests do not.
+        // A Live Activity left up makes the system open the app with no
+        // arguments. The next test then drives that process: a stored login
+        // draws the shell, and the welcome gate replaces it when the account
+        // refresh fails.
+        arguments += ["-mizarSuppressLiveActivity"]
         // The fixture answers on a direct address, and the app's transport
         // switches default to off -- without this every test lands on "The
         // transport switches are off" instead of a conversation.

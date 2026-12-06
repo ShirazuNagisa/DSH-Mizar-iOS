@@ -30,7 +30,11 @@ struct SurveysView: View {
             if model.account.surveyPhase == .failed, model.account.surveys.isEmpty {
                 Section {
                     Label {
-                        Text(model.account.surveyError ?? String(localized: "Questionnaires are unavailable right now. Try again later."))
+                        Text(PublicErrorPresenter.message(
+                            from: model.account.surveyError,
+                            fallback: String(localized: "Questionnaires are unavailable right now. Try again later."),
+                            context: .account,
+                        ))
                     } icon: {
                         Image(systemName: "exclamationmark.triangle")
                             .foregroundStyle(Theme.waiting)
@@ -353,7 +357,11 @@ struct SurveyDetailView: View {
                 return SurveyAnswer(questionId: question.id, value: value)
             }
             guard let days = await model.account.submitSurvey(survey, answers: answers) else {
-                failure = model.account.lastError ?? String(localized: "The questionnaire could not be submitted.")
+                failure = PublicErrorPresenter.message(
+                    from: model.account.lastError,
+                    fallback: String(localized: "The questionnaire could not be submitted."),
+                    context: .account,
+                )
                 return
             }
             reward = days

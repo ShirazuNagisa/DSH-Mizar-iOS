@@ -169,7 +169,10 @@ final class ForkedSessionUITests: XCTestCase {
     /// forked session, which must not be counted.
     func testTheSubagentsTabCountsTheDelegatedChildren() {
         let app = launch(extra: [
-            "-mizarSelectSession", "first",
+            // `first` is the newest row. With the fork fixture on, that is the
+            // delegated child, which has no children of its own. The census is
+            // about the fixture session those children belong to.
+            "-mizarSelectSession", "session-mock-0001",
             "-mizarOpenTurnIndex",
         ])
 

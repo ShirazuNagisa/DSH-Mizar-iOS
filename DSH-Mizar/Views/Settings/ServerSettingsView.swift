@@ -72,7 +72,11 @@ struct ServerSettingsView: View {
             .accessibilityIdentifier("settings.server.current")
 
             if let notice {
-                Text(verbatim: notice)
+                Text(verbatim: PublicErrorPresenter.message(
+                    from: notice,
+                    fallback: String(localized: "The server setting changed, but its details could not be read. Reopen this page."),
+                    context: .server,
+                ))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("settings.server.notice")
@@ -175,7 +179,11 @@ struct ServerSettingsView: View {
             case .failure(let message):
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
-                Text(verbatim: message)
+                Text(verbatim: PublicErrorPresenter.message(
+                    from: message,
+                    fallback: String(localized: "The server could not be verified. Check the address and try again."),
+                    context: .server,
+                ))
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -258,6 +266,7 @@ struct ServerSettingsView: View {
             case .failure(let error):
                 verifiedOrigin = nil
                 verifiedPin = ""
+                PublicErrorPresenter.record(error, context: .server)
                 check = .failure(Self.message(for: error))
             }
         }

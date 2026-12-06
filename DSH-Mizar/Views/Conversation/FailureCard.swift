@@ -25,7 +25,11 @@ struct FailureCard: View {
             Label("The turn ended without a response", systemImage: "exclamationmark.triangle.fill")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.failed)
-            Text(message)
+            Text(PublicErrorPresenter.message(
+                from: message,
+                fallback: String(localized: "The turn failed. Saved content is kept."),
+                context: .connection,
+            ))
                 .font(.caption)
                 .textSelection(.enabled)
         }

@@ -64,6 +64,7 @@ final class WelcomeGateUITests: XCTestCase {
     private func launchPastNothing() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
+            "-mizarRequireLoginGate",
             "-mizarFreshStart",
             "-mizarAccountFreshStart",
             "-mizarSkipPermissionPrompts", "-mizarSkipOnboarding",

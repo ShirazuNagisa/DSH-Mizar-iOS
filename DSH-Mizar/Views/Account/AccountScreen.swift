@@ -148,6 +148,44 @@ struct AccountAvatarView: View {
     }
 }
 
+/// A local account failure and its quotable diagnostic identifier.
+struct AccountInlineErrorView: View {
+    let message: String
+    let diagnostic: ActivityDiagnostic?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label {
+                Text(verbatim: PublicErrorPresenter.message(
+                    from: message,
+                    fallback: String(localized: "The account request failed. Try again."),
+                    context: .account,
+                ))
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill")
+            }
+            .foregroundStyle(Theme.failed)
+            .accessibilityIdentifier("account.error")
+
+            if let diagnostic {
+                HStack(spacing: 8) {
+                    Text(verbatim: diagnostic.id)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                    Spacer(minLength: 8)
+                    Button("Copy diagnostic ID") {
+                        UIPasteboard.general.string = diagnostic.id
+                    }
+                    .font(.caption.weight(.medium))
+                    .accessibilityIdentifier("account.diagnostic.copy")
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
 // MARK: - Screen
 
 struct AccountScreen: View {
@@ -163,6 +201,13 @@ struct AccountScreen: View {
     /// paywall, which supplies its own Done button.
     var onDone: (() -> Void)? = nil
 
+    /// The onboarding entry is a small native login drawer. Settings keeps the
+    /// full account, subscription, device and destructive-action screen.
+    enum Presentation {
+        case settings
+        case onboarding(Mode)
+    }
+
     /// Which form the signed-out state is showing.
     enum Mode: String, CaseIterable, Identifiable {
         case login
@@ -171,6 +216,7 @@ struct AccountScreen: View {
         var id: String { rawValue }
     }
 
+    private let presentation: Presentation
     @State private var mode: Mode
     @State private var identifier = ""
     @State private var username = ""
@@ -236,7 +282,26 @@ struct AccountScreen: View {
     ///   - initialMode: which half of the form to show first.
     init(onDone: (() -> Void)? = nil, initialMode: Mode = .login) {
         self.onDone = onDone
+        presentation = .settings
         _mode = State(initialValue: initialMode)
+    }
+
+    /// The onboarding-only drawer. It contains the required sign-in fields and
+    /// the two account recovery/creation entry points, with no plan or settings.
+    init(onDone: (() -> Void)? = nil, presentation: Presentation) {
+        self.onDone = onDone
+        self.presentation = presentation
+        switch presentation {
+        case .settings:
+            _mode = State(initialValue: .login)
+        case .onboarding(let mode):
+            _mode = State(initialValue: mode)
+        }
+    }
+
+    private var isOnboarding: Bool {
+        if case .onboarding = presentation { return true }
+        return false
     }
 
     private enum Field: Hashable {
@@ -246,30 +311,52 @@ struct AccountScreen: View {
         case password
     }
 
+    private var navigationTitle: LocalizedStringKey {
+        guard isOnboarding else { return "Account" }
+        return mode == .login ? "Sign in" : "Create account"
+    }
+
     var body: some View {
         List {
-            if model.isSelfHosted {
-                // A self-hosted server has no account service: no sign-in, no
-                // subscription, no invite code and no plan. The stored account
-                // is kept for a switch back, not shown as something to use.
-                selfHostedSection
-            } else if model.account.isLoggedIn {
-                profileSection
-                subscriptionSection
-                devicesSection
-                computersSection
-                redeemSection
-                signOutSection
+            if isOnboarding {
+                if model.isSelfHosted {
+                    selfHostedSection
+                } else if model.account.isLoggedIn {
+                    profileSection
+                } else if mode == .login {
+                    onboardingSignInSection
+                } else {
+                    onboardingRegisterSection
+                }
             } else {
-                signInSection
-                subscriptionTeaserSection
+                if model.isSelfHosted {
+                    // A self-hosted server has no account service: no sign-in,
+                    // no subscription, no invite code and no plan. The stored
+                    // account is kept for a switch back.
+                    selfHostedSection
+                } else if model.account.isLoggedIn {
+                    profileSection
+                    subscriptionSection
+                    devicesSection
+                    computersSection
+                    redeemSection
+                    signOutSection
+                } else {
+                    signInSection
+                    subscriptionTeaserSection
+                }
+                linksSection
             }
-            linksSection
         }
-        .navigationTitle("Account")
+        .navigationTitle(navigationTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let onDone {
+            if isOnboarding {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { onDone?() }
+                        .accessibilityIdentifier("account.cancel")
+                }
+            } else if let onDone {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", action: onDone)
                         .accessibilityIdentifier("settings.done")
@@ -277,6 +364,7 @@ struct AccountScreen: View {
             }
         }
         .task {
+            guard !isOnboarding else { return }
             // Nothing on this screen is an answer from a self-hosted server,
             // and the account service it asks does not exist there.
             guard !model.isSelfHosted else { return }
@@ -288,12 +376,18 @@ struct AccountScreen: View {
             }
         }
         .refreshable {
-            guard !model.isSelfHosted else { return }
+            guard !isOnboarding, !model.isSelfHosted else { return }
             await model.account.loadDesktops()
         }
         .onChange(of: mode) { _, _ in
             model.account.clearFeedback()
             appleFailure = nil
+        }
+        .onAppear {
+            dismissUnsupportedOnboardingAccount()
+        }
+        .onChange(of: model.serverSelection.mode) { _, _ in
+            dismissUnsupportedOnboardingAccount()
         }
         .confirmationDialog(
             "Delete this account?",
@@ -365,6 +459,14 @@ struct AccountScreen: View {
     }
 
     // MARK: - Profile
+
+    /// The onboarding sheet is a login sheet only. If the selected server
+    /// changes to self-hosted while it is mounted, close it instead of drawing a
+    /// misleading account placeholder inside a login flow.
+    private func dismissUnsupportedOnboardingAccount() {
+        guard isOnboarding, model.isSelfHosted else { return }
+        onDone?()
+    }
 
     private var profileSection: some View {
         // Read the account values once. PhotosPicker's label is a Sendable
@@ -459,6 +561,155 @@ struct AccountScreen: View {
 
     // MARK: - Sign in
 
+    /// The onboarding drawer's login form. Apple's native button is secondary
+    /// to the email form but lives in the same sheet, as the system HIG asks.
+    private var onboardingSignInSection: some View {
+        Section {
+            TextField("Username or email", text: $identifier)
+                .textContentType(.username)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($focused, equals: .identifier)
+                .submitLabel(.next)
+                .onSubmit { focused = .password }
+                .accessibilityIdentifier("account.identifier")
+
+            SecureField("Password", text: $password)
+                .textContentType(.password)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($focused, equals: .password)
+                .submitLabel(.go)
+                .onSubmit { submit() }
+                .accessibilityIdentifier("account.password")
+
+            Button {
+                submit()
+            } label: {
+                HStack {
+                    Spacer()
+                    if model.account.working {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text("Sign in")
+                        .fontWeight(.semibold)
+                    Spacer()
+                }
+            }
+            .disabled(!canSubmit || model.account.working)
+            .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+            .accessibilityIdentifier("account.submit")
+
+            AppleSignInView { failure in appleFailure = failure }
+
+            if model.account.lastError != nil || appleFailure != nil {
+                accountFailureRow
+            }
+        } header: {
+            Text("Sign in")
+        } footer: {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("A Mizar account is required to use the app.")
+                Button("Create account") {
+                    mode = .register
+                }
+                .fontWeight(.medium)
+                .accessibilityIdentifier("account.create")
+                Button("Forgot password?") {
+                    showingResetForm = true
+                }
+                .fontWeight(.medium)
+                .accessibilityIdentifier("account.forgot")
+            }
+        }
+        .onAppear {
+            if identifier.isEmpty {
+                focused = .identifier
+            }
+        }
+    }
+
+    /// The onboarding drawer's registration form. It never creates an account
+    /// until the separately presented six-digit verification sheet succeeds.
+    private var onboardingRegisterSection: some View {
+        Section {
+            TextField("Username", text: $username)
+                .textContentType(.username)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($focused, equals: .username)
+                .submitLabel(.next)
+                .onSubmit { focused = .email }
+                .accessibilityIdentifier("account.username.field")
+
+            TextField("Email", text: $email)
+                .textContentType(.emailAddress)
+                .keyboardType(.emailAddress)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($focused, equals: .email)
+                .submitLabel(.next)
+                .onSubmit { focused = .password }
+                .accessibilityIdentifier("account.email.field")
+
+            SecureField("Password", text: $password)
+                .textContentType(passwordContentType)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($focused, equals: .password)
+                .submitLabel(.continue)
+                .onSubmit { submit() }
+                .accessibilityIdentifier("account.password")
+
+            Button {
+                submit()
+            } label: {
+                HStack {
+                    Spacer()
+                    if model.account.working {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text("Create account")
+                        .fontWeight(.semibold)
+                    Spacer()
+                }
+            }
+            .disabled(!canSubmit || model.account.working)
+            .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+            .accessibilityIdentifier("account.submit")
+
+            if model.account.lastError != nil {
+                accountFailureRow
+            }
+        } header: {
+            Text("Create account")
+        } footer: {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("We will email a 6-digit code to the address on your account.")
+                Button("Already have an account? Sign in") {
+                    mode = .login
+                }
+                .fontWeight(.medium)
+                .accessibilityIdentifier("account.signin")
+            }
+        }
+        .onAppear {
+            if username.isEmpty {
+                focused = .username
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var accountFailureRow: some View {
+        if let failure = appleFailure ?? model.account.lastError {
+            AccountInlineErrorView(
+                message: failure,
+                diagnostic: model.account.lastDiagnostic,
+            )
+        }
+    }
+
     private var signInSection: some View {
         Section {
             Picker("Mode", selection: $mode) {
@@ -541,10 +792,8 @@ struct AccountScreen: View {
         } header: {
             Text("Sign in")
         } footer: {
-            if let failure = model.account.lastError ?? appleFailure {
-                Text(failure)
-                    .foregroundStyle(Theme.failed)
-                    .accessibilityIdentifier("account.error")
+            if appleFailure != nil || model.account.lastError != nil {
+                accountFailureRow
             } else {
                 Text("A Mizar account is required to use the app.")
             }
@@ -588,7 +837,13 @@ struct AccountScreen: View {
         Task {
             switch mode {
             case .login:
-                guard await model.account.login(identifier: identifier, password: password) else { return }
+                guard await model.account.login(identifier: identifier, password: password) else {
+                    if model.account.lastFailureKind == .credentials {
+                        password = ""
+                        focused = .password
+                    }
+                    return
+                }
                 password = ""
             case .register:
                 guard let challenge = await model.account.beginRegistration(
@@ -732,7 +987,14 @@ struct AccountScreen: View {
                     .accessibilityIdentifier("account.subscription.notice")
             }
             if let error = model.subscription.lastError {
-                Label(error, systemImage: "exclamationmark.triangle")
+                Label(
+                    PublicErrorPresenter.message(
+                        from: error,
+                        fallback: String(localized: "The subscription request failed. Try again."),
+                        context: .subscription,
+                    ),
+                    systemImage: "exclamationmark.triangle",
+                )
                     .font(.footnote)
                     .foregroundStyle(Theme.failed)
                     .accessibilityIdentifier("account.subscription.error")
@@ -804,7 +1066,11 @@ struct AccountScreen: View {
             Text("Devices")
         } footer: {
             if let removalFailure, !removalFailure.isComputer {
-                Text(removalFailure.message)
+                Text(PublicErrorPresenter.message(
+                    from: removalFailure.message,
+                    fallback: String(localized: "The device could not be removed. Try again."),
+                    context: .account,
+                ))
                     .foregroundStyle(Theme.failed)
                     .accessibilityIdentifier("account.device.deleteError")
             } else {
@@ -912,14 +1178,26 @@ struct AccountScreen: View {
             Text("Computers")
         } footer: {
             if let removalFailure, removalFailure.isComputer {
-                Text(removalFailure.message)
+                Text(PublicErrorPresenter.message(
+                    from: removalFailure.message,
+                    fallback: String(localized: "The computer could not be removed. Try again."),
+                    context: .account,
+                ))
                     .foregroundStyle(Theme.failed)
                     .accessibilityIdentifier("account.computer.deleteError")
             } else if let desktopFailure {
-                Text(desktopFailure)
+                Text(PublicErrorPresenter.message(
+                    from: desktopFailure,
+                    fallback: String(localized: "The computer could not be opened. Try again."),
+                    context: .account,
+                ))
                     .foregroundStyle(.red)
             } else if let error = model.account.desktopsError {
-                Text(error)
+                Text(PublicErrorPresenter.message(
+                    from: error,
+                    fallback: String(localized: "The computer list could not be read. Saved data is kept."),
+                    context: .account,
+                ))
                     .foregroundStyle(.secondary)
             } else {
                 Text("Computers signed in to this account; a token is minted on connect.")
@@ -941,9 +1219,18 @@ struct AccountScreen: View {
                     at: AccountController.origin,
                 )
             } catch let error as AccountError {
-                desktopFailure = model.account.message(for: error)
+                desktopFailure = PublicErrorPresenter.message(
+                    for: error,
+                    preferred: model.account.message(for: error),
+                    fallback: String(localized: "The computer could not be opened. Try again."),
+                    context: .account,
+                )
             } catch {
-                desktopFailure = error.localizedDescription
+                desktopFailure = PublicErrorPresenter.message(
+                    for: error,
+                    fallback: String(localized: "The computer could not be opened. Try again."),
+                    context: .account,
+                )
             }
         }
     }
@@ -971,7 +1258,11 @@ struct AccountScreen: View {
                 }
             } else {
                 removalFailure = RemovalFailure(
-                    message: model.account.lastError ?? String(localized: "Something went wrong. Try again."),
+                    message: PublicErrorPresenter.message(
+                        from: model.account.lastError,
+                        fallback: String(localized: "Something went wrong. Try again."),
+                        context: .account,
+                    ),
                     isComputer: target.isComputer,
                 )
             }
@@ -1033,7 +1324,11 @@ struct AccountScreen: View {
             .accessibilityIdentifier("account.delete")
         } footer: {
             if let error = model.account.lastError, model.account.isLoggedIn {
-                Text(error)
+                Text(PublicErrorPresenter.message(
+                    from: error,
+                    fallback: String(localized: "The account request failed. Try again."),
+                    context: .account,
+                ))
                     .foregroundStyle(Theme.failed)
                     .accessibilityIdentifier("account.error")
             }

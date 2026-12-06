@@ -20,6 +20,69 @@
 import SwiftUI
 import MizarKit
 
+enum ComposerEngineAvailability: Equatable {
+    case available
+    case unsupported
+    case unknown
+
+    static func resolve(
+        isLocalAgent: Bool,
+        sessionRow: SessionRow?,
+        settingsCapability: RemoteFeatureCapability,
+        queueCapability: RemoteFeatureCapability,
+    ) -> Self {
+        if isLocalAgent { return .available }
+        if sessionRow?.agentAvailable == false
+            || settingsCapability == .agentUnsupported
+            || queueCapability == .agentUnsupported {
+            return .unsupported
+        }
+        if sessionRow?.agentAvailable == true { return .available }
+        return .unknown
+    }
+}
+
+enum ComposerAttachmentAvailability: Equatable {
+    case available
+    case paidAccountRequired
+    case localAgentUnsupported
+    case engineUnsupported
+    case engineUnknown
+    case hostQueueMissing
+    case agentQueueUnsupported
+    case queueUnknown
+
+    static func resolve(
+        isLocalAgent: Bool,
+        engine: ComposerEngineAvailability,
+        queueCapability: RemoteFeatureCapability,
+        advancedFeaturesUnlocked: Bool,
+    ) -> Self {
+        if isLocalAgent { return .localAgentUnsupported }
+        switch engine {
+        case .unsupported:
+            return .engineUnsupported
+        case .unknown:
+            return .engineUnknown
+        case .available:
+            break
+        }
+        switch queueCapability {
+        case .hostMissing:
+            return .hostQueueMissing
+        case .agentUnsupported:
+            return .agentQueueUnsupported
+        case .unknown:
+            return .queueUnknown
+        case .supported:
+            break
+        }
+        return advancedFeaturesUnlocked ? .available : .paidAccountRequired
+    }
+
+    var canAttach: Bool { self == .available }
+}
+
 /// The controls along the bottom of the composer: the host's commands, which
 /// model is answering, and how full the context window is.
 struct ComposerBar: View {
@@ -48,6 +111,7 @@ struct ComposerBar: View {
     @Binding var showingPhotoPicker: Bool
     /// Open the file importer.
     @Binding var showingFileImporter: Bool
+    @State private var showingEngineHelp = false
     /// Called when the advanced feature set is locked and an attachment button
     /// is tapped: the account screen, where the plan can be bought. Not a silent
     /// no-op -- a locked button that does nothing is a bug report.
@@ -63,6 +127,32 @@ struct ComposerBar: View {
     /// is up, and a panel whose openness lives inside it closes itself.
     var onBrowseCommands: () -> Void = {}
 
+    private var sessionRow: SessionRow? {
+        model.sessions.first { $0.sessionId == sessionId }
+    }
+
+    private var engineAvailability: ComposerEngineAvailability {
+        .resolve(
+            isLocalAgent: model.isLocalAgentMode,
+            sessionRow: sessionRow,
+            settingsCapability: model.sessionSettingsCapability,
+            queueCapability: model.sessionQueueCapability,
+        )
+    }
+
+    private var canUseAgentControls: Bool {
+        engineAvailability != .unsupported
+    }
+
+    private var attachmentAvailability: ComposerAttachmentAvailability {
+        .resolve(
+            isLocalAgent: model.isLocalAgentMode,
+            engine: engineAvailability,
+            queueCapability: model.sessionQueueCapability,
+            advancedFeaturesUnlocked: model.advancedFeaturesUnlocked,
+        )
+    }
+
     var body: some View {
         HStack(spacing: 6) {
             commandButton
@@ -72,8 +162,15 @@ struct ComposerBar: View {
                 isPresented: $showingPermission,
                 onApplied: onPermissionApplied,
             )
-            modelPill
-                .layoutPriority(1)
+            .disabled(!canUseAgentControls)
+            .opacity(canUseAgentControls ? 1 : 0.45)
+            if canUseAgentControls {
+                modelPill
+                    .layoutPriority(1)
+            } else {
+                unsupportedAgentPill
+                    .layoutPriority(1)
+            }
             contextPill
         }
         .animation(.mizarSmooth, value: focused)
@@ -110,6 +207,37 @@ struct ComposerBar: View {
         .layoutPriority(1)
         .accessibilityLabel("Model, \(modelLabel)")
         .accessibilityIdentifier("composer.model")
+    }
+
+    private var unsupportedAgentPill: some View {
+        Button { showingEngineHelp = true } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "cpu")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(conversationSettingsCopy("Agent unavailable"))
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(Theme.failed)
+            .padding(.horizontal, 9)
+            .frame(height: 32)
+            .background(.fill.tertiary, in: Capsule())
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.pressable)
+        .mizarPopover(isPresented: $showingEngineHelp, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(conversationSettingsCopy("Agent unavailable"))
+                    .font(.headline)
+                Text(conversationSettingsCopy("This conversation belongs to an agent this computer does not currently advertise. Your draft is preserved. Return to the session list and choose an agent that this computer offers."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(18)
+            .frame(width: 280)
+        }
+        .accessibilityIdentifier("composer.agentUnavailable")
     }
 
     // MARK: - Context
@@ -172,7 +300,8 @@ struct ComposerBar: View {
                 // The kernel has no upload: `upload.*` answers NOT_IMPLEMENTED
                 // and a prompt carrying `attachmentIds` is refused outright.
                 // Offering the buttons would be offering a guaranteed failure.
-                canAttach: model.advancedFeaturesUnlocked && !model.isLocalAgentMode,
+                canAttach: attachmentAvailability.canAttach,
+                attachmentUnavailableHelp: attachmentUnavailableHelp,
                 onAttachment: { kind in
                     // Closed first: the picker is presented by the composer, and
                     // a popover that stays up over the photo sheet hides it.
@@ -182,8 +311,10 @@ struct ComposerBar: View {
                     // nothing to attach to, and the account screen is where that
                     // changes. On a LAN link the set is open, so this guard is
                     // reached only off the operator's own network.
-                    guard model.advancedFeaturesUnlocked else {
-                        onLockedAttachment()
+                    guard attachmentAvailability.canAttach else {
+                        if attachmentAvailability == .paidAccountRequired {
+                            onLockedAttachment()
+                        }
                         return
                     }
                     switch kind {
@@ -202,6 +333,27 @@ struct ComposerBar: View {
         }
         .accessibilityLabel(Text("Commands and attachments"))
         .accessibilityIdentifier("composer.commands")
+    }
+
+    /// The capability explanation shown under the attachment controls. `nil`
+    /// keeps the existing paid-plan sentence.
+    private var attachmentUnavailableHelp: String? {
+        switch attachmentAvailability {
+        case .available, .paidAccountRequired:
+            return nil
+        case .localAgentUnsupported:
+            return conversationSettingsCopy("The on-device agent cannot take attachments yet.")
+        case .engineUnsupported:
+            return conversationSettingsCopy("Choose an agent this computer offers before adding attachments.")
+        case .engineUnknown:
+            return conversationSettingsCopy("Wait until this computer confirms which agent serves the conversation before adding attachments.")
+        case .hostQueueMissing:
+            return conversationSettingsCopy("Update AGI Mizar on the computer to add attachments.")
+        case .agentQueueUnsupported:
+            return conversationSettingsCopy("This agent does not support queued attachments.")
+        case .queueUnknown:
+            return conversationSettingsCopy("This computer has not reported durable send support. Reconnect to check before adding attachments.")
+        }
     }
 }
 
@@ -233,6 +385,9 @@ struct CommandList: View {
     /// Whether the advanced feature set is available, so attachments may be
     /// added. True for a paid account and on a LAN link.
     let canAttach: Bool
+    /// Why attachment selection is closed when ``canAttach`` is false. `nil`
+    /// keeps the existing paid-plan explanation.
+    var attachmentUnavailableHelp: String? = nil
     /// Pick a photo or a file, or ask for the account screen when locked.
     let onAttachment: (AttachmentPickerKind) -> Void
     /// Open the command and skill palette.
@@ -261,8 +416,13 @@ struct CommandList: View {
                 HStack(spacing: 5) {
                     Image(systemName: "lock.fill")
                         .font(.system(size: 9, weight: .semibold))
-                    Text("Paid accounts only")
-                        .font(.caption2)
+                    if let attachmentUnavailableHelp {
+                        Text(attachmentUnavailableHelp)
+                            .font(.caption2)
+                    } else {
+                        Text("Paid accounts only")
+                            .font(.caption2)
+                    }
                 }
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 18)
@@ -494,8 +654,19 @@ private struct ContextDetail: View {
             current = await model.stats(for: sessionId) ?? current
             completed = true
         } catch {
-            failure = (error as? MizarError).map(AppModel.displayMessage(for:))
-                ?? error.localizedDescription
+            let fallback = conversationSettingsCopy("Could not compact the context. Check the connection and try again.")
+            if let mizar = error as? MizarError,
+               mizar.known != nil || ["NO_CONNECTION", "SOCKET_CLOSED"].contains(mizar.code) {
+                failure = PublicErrorPresenter.message(
+                    for: mizar,
+                    preferred: AppModel.displayMessage(for: mizar),
+                    fallback: fallback,
+                    context: .workspace,
+                )
+            } else {
+                PublicErrorPresenter.record(error, context: .workspace)
+                failure = fallback
+            }
         }
     }
 }

@@ -248,7 +248,11 @@ struct PreviewSheet: View {
             Image(systemName: "exclamationmark.triangle")
                 .font(.title3)
                 .foregroundStyle(Theme.waiting)
-            Text(reason)
+            Text(PublicErrorPresenter.message(
+                from: reason,
+                fallback: String(localized: "The preview could not be loaded. Try again."),
+                context: .preview,
+            ))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

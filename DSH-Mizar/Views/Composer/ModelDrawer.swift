@@ -57,6 +57,51 @@ struct ModelDrawer: View {
 
     private var inForceEffort: String? { selection?.reasoningEffort ?? option?.defaultEffort }
 
+    private var isRemote: Bool { !model.isLocalAgentMode }
+
+    private var canChoose: Bool {
+        guard model.modelCatalog != nil else { return false }
+        guard isRemote else { return model.isConnected }
+        return model.sessionSettingsCapability == .supported
+    }
+
+    private var stateLine: String? {
+        guard isRemote else { return nil }
+        if model.sessionSettingsCapability == .agentUnsupported {
+            return conversationSettingsCopy("This agent does not support session settings")
+        }
+        if model.sessionSettingsCapability == .hostMissing {
+            return conversationSettingsCopy("Update AGI Mizar on the computer")
+        }
+        if model.sessionSettingsCapability == .unknown {
+            return conversationSettingsCopy("Checking settings support")
+        }
+        switch model.sessionSettingsPhase {
+        case .localPending:
+            return conversationSettingsCopy("Selected on this phone, waiting for confirmation")
+        case .submitting:
+            return conversationSettingsCopy("Sending settings")
+        case .queryOnly:
+            return conversationSettingsCopy("Checking the computer")
+        case .confirmed:
+            return conversationSettingsCopy("Confirmed for the next turn")
+        case .rejected:
+            return conversationSettingsCopy("The computer rejected the settings")
+        case .conflict:
+            return conversationSettingsCopy("Settings changed on the computer")
+        case .unsupportedHost:
+            return conversationSettingsCopy("Update AGI Mizar on the computer")
+        case .cacheOnly:
+            return model.isConnected
+                ? conversationSettingsCopy("Showing cached model choices")
+                : conversationSettingsCopy("Offline: showing cached model choices")
+        case .unavailable:
+            return conversationSettingsCopy("Connection interrupted")
+        case .noScope:
+            return conversationSettingsCopy("Checking the conversation identity")
+        }
+    }
+
     private var modelName: String {
         option?.name ?? selection?.model ?? String(localized: "Model")
     }
@@ -130,12 +175,21 @@ struct ModelDrawer: View {
 
             // What is in force, said once. A single `Text`, not three pieces:
             // the identifier on it is what the UI suite reads.
-            Text(String(format: String(localized: "Current: %@"), detail))
+            Text(String(format: conversationSettingsCopy("Next turn: %@"), detail))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 20)
-                .padding(.bottom, 8)
+                .padding(.bottom, stateLine == nil ? 8 : 3)
                 .accessibilityIdentifier("model.current.\(selection?.model ?? "")")
+
+            if let stateLine {
+                Text(stateLine)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 8)
+                    .accessibilityIdentifier("model.settingsState")
+            }
 
             if let switchError {
                 HStack(spacing: 6) {
@@ -154,11 +208,32 @@ struct ModelDrawer: View {
             }
 
             if model.modelCatalog == nil {
-                // Nothing read yet: say so where the rows will be, rather than
-                // leaving an empty panel that reads as "no models".
-                ProgressView()
-                    .padding(.vertical, 40)
-                    .frame(maxWidth: .infinity)
+                VStack(spacing: 10) {
+                    Image(systemName: model.isConnected ? "arrow.triangle.2.circlepath" : "wifi.slash")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                    Text(conversationSettingsCopy("No cached model list"))
+                        .font(.subheadline.weight(.semibold))
+                    Text(
+                        model.isConnected
+                            ? conversationSettingsCopy("Ask the computer for its model list again.")
+                            : conversationSettingsCopy("Reconnect to load the model list. No selection is being reported as confirmed.")
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    Button {
+                        Task { await model.loadCatalogs() }
+                    } label: {
+                        Text(conversationSettingsCopy("Check again"))
+                    }
+                    .buttonStyle(.glass)
+                    .disabled(!model.isConnected)
+                    .accessibilityIdentifier("model.retryCatalogue")
+                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 28)
+                .frame(maxWidth: .infinity)
             } else {
                 catalogue
             }
@@ -174,6 +249,7 @@ struct ModelDrawer: View {
         .offset(y: max(0, dragOffset))
         .accessibilityAddTraits(.isModal)
         .onAppear { titleFocused = true }
+        .task { await model.loadCatalogs() }
     }
 
     /// The catalogue's rows, at their own height when they fit and scrolling
@@ -211,7 +287,7 @@ struct ModelDrawer: View {
                         tick: tick,
                         action: { choose(option, provider: provider.id) },
                     )
-                    .disabled(!model.isConnected || (applying != nil && applying != option.id))
+                    .disabled(!canChoose || (applying != nil && applying != option.id))
                 }
             }
 

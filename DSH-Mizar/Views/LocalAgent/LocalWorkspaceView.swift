@@ -79,10 +79,11 @@ struct LocalWorkspaceView: View {
             _ = try await model.createLocalWorkspace(name: trimmed)
             dismiss()
         } catch {
-            // The kernel's refusal is a sentence already: "already exists" is
-            // the one an operator will actually hit.
-            failure = (error as? LocalizedError)?.errorDescription
-                ?? (error as NSError).localizedDescription
+            failure = PublicErrorPresenter.message(
+                for: error,
+                fallback: String(localized: "The workspace could not be created. Check the name and try again."),
+                context: .workspace,
+            )
         }
     }
 }

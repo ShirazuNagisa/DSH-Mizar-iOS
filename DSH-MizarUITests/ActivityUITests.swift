@@ -68,45 +68,25 @@ final class ActivityUITests: XCTestCase {
 
     // MARK: - Paid accounts
 
-    /// A paid account's running row grows a chevron, and the detail opens under
-    /// it and collapses again.
+    /// A paid account's running row stays a summary.
+    ///
+    /// The host no longer sends a separate activity feed. The phone draws the
+    /// same answer from the state channel, so a second drawer would repeat it.
+    /// Paying does not bring that drawer back, and it does not start a
+    /// `session.activity` poll.
     func testPaidAccountExpandsRunningTurnDetail() {
-        // The account/invite UI is covered by AccountUITests; here the paid
-        // launch flag isolates the paid-only activity feed and its animation.
         let app = launch(session: "first", paid: true)
         expectRunningRow(app)
-
-        // The chevron only exists once the first detail read has landed, so this
-        // wait is also the proof that the paid feed was fetched.
-        let toggle = activityToggle(in: app)
-        expect(toggle, "a paid account's running row has no detail chevron")
-
-        toggle.tap()
-        let detail = element("turn.activity.detail", in: app)
-        expect(detail, "tapping the chevron did not open the detail area")
-
-        let rows = app.descendants(matching: .any).matching(identifier: "turn.activity.row")
-        XCTAssertGreaterThan(rows.count, 0, "the detail area opened with no rows in it")
-
+        XCTAssertFalse(
+            activityToggle(in: app).waitForExistence(timeout: 3),
+            "a paid account's running row opened a second detail drawer",
+        )
         let methods = Self.mockMethodCounts()
-        XCTAssertGreaterThan(
+        XCTAssertEqual(
             methods["session.activity"] ?? 0,
             0,
-            "a paid account's detail area opened without the host being asked for it",
+            "a paid account called session.activity \(methods["session.activity"] ?? 0) time(s)",
         )
-
-        // Collapse reverses: the area goes away and the summary row stays.
-        toggle.tap()
-        let collapsed = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "exists == false"),
-            object: detail,
-        )
-        XCTAssertEqual(
-            XCTWaiter().wait(for: [collapsed], timeout: Self.patience),
-            .completed,
-            "tapping the chevron again did not collapse the detail area",
-        )
-        XCTAssertTrue(activityToggle(in: app).exists, "the summary row left with the detail")
     }
 
     // MARK: - Helpers
@@ -134,6 +114,14 @@ final class ActivityUITests: XCTestCase {
         if let session { arguments += ["-mizarSelectSession", session] }
         app.launchArguments = arguments
         app.launch()
+        // The first launch after the simulator boots can drop the skip-gate
+        // argument and stop on the welcome page, which has no conversation.
+        // Relaunching delivers the arguments.
+        let gate = app.buttons["welcome.gate.signIn"]
+        if gate.waitForExistence(timeout: 4) {
+            app.terminate()
+            app.launch()
+        }
         dismissNamingIfPresented(app)
         if session != nil {
             openSessionIfNeeded(app)
@@ -170,9 +158,13 @@ final class ActivityUITests: XCTestCase {
     /// belongs to another screen. Tapping the fixture's session row is the same
     /// thing a person would do and removes that race.
     private func openSessionIfNeeded(_ app: XCUIApplication) {
-        if app.textViews["composer.field"].waitForExistence(timeout: 5) { return }
-        if !app.buttons["sessions.new"].exists {
-            app.buttons["shell.sidebarToggle"].tap()
+        // A cold launch pairs before the shell exists. Tapping the toggle at
+        // five seconds hits a hierarchy that does not have one yet.
+        if app.textViews["composer.field"].waitForExistence(timeout: 15) { return }
+        let toggle = app.buttons["shell.sidebarToggle"]
+        guard toggle.waitForExistence(timeout: 10) else { return }
+        if !app.buttons["sessions.new"].isHittable {
+            toggle.tap()
         }
         // The fixture's session lives inside the collapsed `demo` workspace.
         // Expanding it is what a person would do; `-mizarSelectSession` normally

@@ -313,6 +313,16 @@ final class ComposerOnDeviceInput {
         let expected = holdRevision
         holdRange = nil
         holdRevision = nil
+        switch dictation.phase {
+        case .recording, .preparing:
+            break
+        case .idle, .unsupported, .permissionDenied, .assets, .failed:
+            // The microphone is not up. finish() would bump the generation,
+            // which throws away a check that is still running, and it would
+            // also clear an explanation that is already on screen. Either way
+            // the press ends by looking like it never happened.
+            return
+        }
         Task { [weak self] in
             guard let self else { return }
             let transcript = await self.dictation.finish()

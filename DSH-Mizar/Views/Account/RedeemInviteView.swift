@@ -121,7 +121,11 @@ struct RedeemInviteView: View {
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                 }
             } else {
-                result = model.account.lastError ?? String(localized: "That invite code was not accepted.")
+                result = PublicErrorPresenter.message(
+                    from: model.account.lastError,
+                    fallback: String(localized: "That invite code was not accepted."),
+                    context: .account,
+                )
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
             }
         }

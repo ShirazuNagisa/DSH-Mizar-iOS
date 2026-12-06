@@ -374,13 +374,65 @@ struct ComposerLanguageSnapshotTests {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let cache = InMemoryConversationCache()
         let id = "scroll-motion-offline"
+        let hostId = "scroll-motion-host"
+        let origin = "https://snapshot.invalid"
         let items: [ConversationItem] = (1...40).map { number in
             .message(id: "seq-\(number)", role: number.isMultiple(of: 2) ? .assistant : .user,
                      text: "Message \(number). " + String(repeating: "Actual conversation body. ", count: 8),
                      at: Date(timeIntervalSince1970: Double(number)))
         }
-        await cache.save(CachedConversation(sessionId: id, items: items, throughSeq: nil))
-        let model = AppModel(conversations: cache)
+        // The page reads a scoped store. An unscoped save is invisible once a
+        // computer has an identity, so this fixture files the history under the
+        // same self-hosted computer the model is about to open.
+        let defaults = try #require(UserDefaults(suiteName: "mizar.snapshot.scroll-motion"))
+        defaults.removePersistentDomain(forName: "mizar.snapshot.scroll-motion")
+        let settings = AppSettings(storage: UserDefaultsSettingsStorage(defaults: defaults))
+        settings.values.serverMode = .selfHosted
+        settings.values.selfHostedOrigin = origin
+        let model = AppModel(
+            credentials: InMemoryCredentialStore(),
+            conversations: cache,
+            settings: settings,
+            accountStore: InMemoryAccountStore(),
+        )
+        // Choosing a self-hosted origin also points the process-wide relay
+        // there. This fixture never dials it; put the process back at once.
+        RelayTier.setCustomOrigin(nil)
+        defer { RelayTier.setCustomOrigin(nil) }
+        let server = try #require(RemoteServerScope(serverMode: .selfHosted, canonicalOrigin: origin))
+        let agent = try #require(RemoteAgentScope(
+            serverMode: .selfHosted,
+            canonicalOrigin: origin,
+            hostId: hostId,
+            agentId: "dsh",
+        ))
+        let storage = try #require(RemoteStorageScope(server: server, hostId: hostId, agentId: "dsh"))
+        await ScopedConversationCache(base: cache, scope: storage).save(
+            CachedConversation(sessionId: id, items: items, throughSeq: nil)
+        )
+        let snapshot = try #require(FirstScreenSnapshot(
+            scope: agent,
+            hostCapabilities: [],
+            agents: [FirstScreenAgent(id: "dsh")],
+            sessions: [],
+            workspaces: [],
+            usage: .unsupported,
+            modelCatalog: nil,
+            permissionsCatalog: nil,
+            savedAt: Date(),
+        ))
+        let opened = await model.applyOnboardingFirstScreen(
+            snapshot,
+            host: PairedHost(
+                hostId: hostId,
+                hostName: "Snapshot",
+                authority: nil,
+                deviceId: hostId,
+                deviceToken: "",
+                engine: "dsh",
+            ),
+        )
+        try #require(opened)
         let state = SessionScrollMotionState()
         let recorder = SessionScrollMotionRecorder()
         let controller = UIHostingController(rootView:

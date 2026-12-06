@@ -21,6 +21,12 @@ import Network
 import UIKit
 import UserNotifications
 
+enum LocalNetworkPermissionObservation: Sendable, Equatable {
+    case allowed
+    case denied
+    case unknown
+}
+
 /// The system prompts this app asks for.
 enum Permissions {
     /// Ask to be allowed to post notifications, and wait for the answer.
@@ -54,7 +60,8 @@ enum Permissions {
     /// A refusal is survivable and deliberately not fatal -- the relay route
     /// does not need the local network at all, which is exactly why the app has
     /// two routes.
-    static func requestLocalNetwork() async {
+    @discardableResult
+    static func requestLocalNetwork() async -> LocalNetworkPermissionObservation {
         let browser = NWBrowser(for: .bonjour(type: bonjourType, domain: nil), using: .tcp)
         browser.start(queue: .main)
 
@@ -73,7 +80,19 @@ enum Permissions {
         let deadline = Date().addingTimeInterval(30)
         while Date() < deadline {
             switch browser.state {
-            case .ready, .failed, .cancelled: browser.cancel(); return
+            case .ready:
+                browser.cancel()
+                return .allowed
+            case .failed(let error):
+                browser.cancel()
+                if case .posix(let code) = error,
+                   code == .EACCES || code == .EPERM {
+                    return .denied
+                }
+                return .unknown
+            case .cancelled:
+                browser.cancel()
+                return .unknown
             default: break
             }
             do {
@@ -82,10 +101,11 @@ enum Permissions {
                 // Cancelled: the app is going away and there is nothing left to
                 // ask. The alert, if it is still up, is the system's to settle.
                 browser.cancel()
-                return
+                return .unknown
             }
         }
         browser.cancel()
+        return .unknown
     }
 
     /// Ask Apple for a device token.
@@ -99,6 +119,12 @@ enum Permissions {
     /// jump to the main queue and one call back out.
     @MainActor
     static func registerForRemoteNotifications() {
+        #if DEBUG
+        // A test launch must not register for pushes. A push that arrives
+        // while the test is up opens the app again, with no arguments, and
+        // that process is the one the test ends up driving.
+        if LiveActivityController.suppressedForDebugLaunch { return }
+        #endif
         UIApplication.shared.registerForRemoteNotifications()
     }
 

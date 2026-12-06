@@ -35,8 +35,10 @@ const CODE = 'MOCK-CODE'
  *
  * `port + 2` keeps the two fixture computers apart -- 19395's relay is 19397 and
  * 19396's is 19398 -- so a test cannot fail over to the *other* mock's relay.
+ * `MOCK_RELAY_PORT` moves only this listener when that default port is already
+ * the one a TLS stand-in has to bind.
  */
-const RELAY_PORT = port + 2
+const RELAY_PORT = Number(process.env.MOCK_RELAY_PORT ?? port + 2)
 /** The room this stand-in relay serves. */
 const RELAY_ROOM = 'mock-room'
 /** The path the app dials the computer at, directly. */
@@ -95,6 +97,108 @@ let deliverablesPresent = false
 // Optional official-account fixture. Existing tests stay on an old plugin and
 // therefore cannot accidentally issue balance queries or expose account data.
 let balanceVariant = 'old'
+/**
+ * Explicit fresh-onboarding fixture.
+ *
+ * `legacy` is the default and keeps every broad UI suite on the old plugin
+ * answer. A fresh-onboarding test opts in through `/onboarding?variant=...`.
+ */
+let onboardingVariant = 'legacy'
+let postChangeFixture = process.env['MIZAR_MOCK_POST_CHANGE'] === '1'
+let scopedSettingsByKey = new Map()
+let scopedOperationsByKey = new Map()
+let scopedFixtureSerial = 0
+const onboardingReadCounts = {}
+const onboardingScopedReads = []
+const ONBOARDING_VARIANTS = new Set([
+  'legacy',
+  'fresh',
+  'empty',
+  'progress-failure',
+])
+const ONBOARDING_HOST_CAPABILITIES = [
+  'ios.bootstrap.v1',
+  'agent.capabilities.v1',
+]
+const ONBOARDING_AGENT_CAPABILITIES = {
+  workspaces: { supported: true },
+  sessions: { supported: true },
+  stats: { supported: true },
+  models: { supported: true },
+  reasoningEffort: { supported: true },
+  permissions: { supported: true },
+}
+const ONBOARDING_ENGINE_LABELS = {
+  dsh: 'DSH',
+  claude: 'Claude Code',
+  codex: 'Codex',
+}
+const bootstrapReadMethods = new Set([
+  'session.list',
+  'workspace.list',
+  'usage.overview',
+  'model.catalog',
+  'permissions.catalog',
+])
+
+function scopedFixtureKey(engine, sessionId) {
+  return `${engine ?? 'dsh'}|${sessionId}`
+}
+
+function resetPostChangeFixture() {
+  scopedFixtureSerial = 0
+  scopedSettingsByKey = new Map()
+  scopedOperationsByKey = new Map()
+  for (const sessionId of [SESSION.sessionId, ORPHANED_SESSION.sessionId]) {
+    scopedSettingsByKey.set(scopedFixtureKey('dsh', sessionId), {
+      revision: 'rev-1',
+      configuration: {
+        model: {
+          provider: 'deepseek-official',
+          model: 'deepseek-flash',
+          reasoningEffort: 'high',
+        },
+        permissionPreset,
+      },
+    })
+  }
+}
+
+function usesFreshOnboarding() {
+  return onboardingVariant !== 'legacy'
+}
+
+function bootstrapEngine(frame) {
+  const engine = frame.payload?.bootstrapEngine
+  return Object.hasOwn(ONBOARDING_ENGINE_LABELS, engine) ? engine : null
+}
+
+function recordBootstrapRead(frame, context) {
+  const engine = bootstrapEngine(frame)
+  if (!usesFreshOnboarding() || engine === null || !bootstrapReadMethods.has(frame.type)) {
+    return null
+  }
+  onboardingReadCounts[frame.type] = (onboardingReadCounts[frame.type] ?? 0) + 1
+  onboardingScopedReads.push({
+    method: frame.type,
+    engine,
+    tokenMode: context.bootstrapTokenMode ?? 'unknown',
+    deviceId: context.bootstrapDeviceId ?? null,
+  })
+  return engine
+}
+
+function onboardingReadError(frame, message) {
+  return {
+    v: 1,
+    type: 'error',
+    id: frame.id,
+    code: 'REMOTE_ERROR',
+    message,
+    retryable: true,
+  }
+}
+
 let longReaderFixture = false
 let hideSessionFromList = false
 let markdownReaderFixture = false
@@ -351,6 +455,8 @@ let hellos = 0
  * asked. `session.messages` is the read that two overlapping loads both make.
  */
 const methodCounts = {}
+/** Payloads seen on `host.info`. An empty entry means the call sent none. */
+const hostInfoPayloads = []
 /** Methods sent by sockets that subscribed to the primary state feed. */
 const primaryMethodCounts = {}
 
@@ -906,7 +1012,7 @@ const ACTIVITY_ENTRIES = [
 ]
 
 /** Answer one client frame. */
-function answer(frame) {
+function answer(frame, context = {}) {
   const { id, type } = frame
   if (type === failMethod) {
     // Counted before the refusal, not after it. A refused method is the one a
@@ -916,17 +1022,24 @@ function answer(frame) {
     console.log('mock: refused ->', type)
     return { v: 1, type: 'error', code: 'INTERNAL', message: 'failed on purpose', id }
   }
+  const scopedBootstrapEngine = recordBootstrapRead(frame, context)
+  if (frame.payload?.bootstrapEngine !== undefined && scopedBootstrapEngine === null) {
+    return onboardingReadError(
+      frame,
+      `unsupported bootstrapEngine ${JSON.stringify(frame.payload.bootstrapEngine)}`,
+    )
+  }
   switch (type) {
     case 'hello':
       return {
         v: 1,
         type: 'welcome',
         id,
-        hostId: HOST_ID,
+        hostId: context.bootstrapDeviceId ?? HOST_ID,
         hostName: HOST_NAME,
         protocolVersion: 1,
         home: '/Users/you',
-        deviceId: DEVICE_ID,
+        deviceId: context.bootstrapDeviceId ?? DEVICE_ID,
       }
     case 'host.info':
       // The real shape, including `addresses` -- the later, optional field the
@@ -936,12 +1049,28 @@ function answer(frame) {
       // treat loopback as a LAN, so this fixture cannot turn every existing
       // test into a LAN-unlocked account. The Debug-only `-mizarLocalNetwork`
       // launch flag is how a UI test asks for that state explicitly.
-      return {
+      {
+        const deviceState = context.bootstrapDeviceId === undefined
+          ? 'fresh'
+          : onboardingDesktopStates.get(context.bootstrapDeviceId) ?? 'legacy'
+        const hostFresh = usesFreshOnboarding() && deviceState !== 'legacy'
+        const pluginCapabilities = [
+          ...(balanceVariant === 'old'
+            ? []
+            : ['deepseek.balance.v1', 'agent.skills.v1']),
+          ...(hostFresh ? ONBOARDING_HOST_CAPABILITIES : []),
+          ...(postChangeFixture
+            ? ['session.settings.v1', 'session.queue.v1']
+            : []),
+        ]
+        const includePlugin =
+          usesFreshOnboarding() || postChangeFixture || balanceVariant !== 'missing'
+        return {
         v: 1,
         type: 'ok',
         id,
         result: {
-          hostId: HOST_ID,
+          hostId: context.bootstrapDeviceId ?? HOST_ID,
           hostName: HOST_NAME,
           home: '/Users/you',
           protocolVersion: 1,
@@ -949,10 +1078,34 @@ function answer(frame) {
           // What the computer list draws under the name. The second machine is
           // still DSH on macOS; only the name distinguishes the two.
           desktop: { os: 'macOS', client: 'DSH' },
-          ...(balanceVariant === 'missing' ? {} : {
-            plugin: { id: balanceVariant === 'nonplugin' ? 'other-plugin' : 'dsh-mizar', capabilities: balanceVariant === 'old' ? [] : ['deepseek.balance.v1', 'agent.skills.v1'] },
-          }),
+          ...(includePlugin ? {
+            plugin: {
+              id: usesFreshOnboarding()
+                ? 'dsh-mizar'
+                : postChangeFixture
+                  ? 'dsh-mizar'
+                : balanceVariant === 'nonplugin' ? 'other-plugin' : 'dsh-mizar',
+              capabilities: pluginCapabilities,
+            },
+          } : {}),
+          ...(hostFresh || postChangeFixture ? {
+            engines: (
+              onboardingEnginesByDevice.get(context.bootstrapDeviceId) ?? ['dsh']
+            ).map((engineId) => ({
+              id: engineId,
+              label: ONBOARDING_ENGINE_LABELS[engineId] ?? engineId,
+              connected: true,
+              capabilities: {
+                ...(hostFresh ? ONBOARDING_AGENT_CAPABILITIES : {}),
+                ...(postChangeFixture ? {
+                  settings: { supported: true },
+                  queue: { supported: true },
+                } : {}),
+              },
+            })),
+          } : {}),
         },
+      }
       }
     case 'account.balance':
       if (balanceVariant === 'failed') return { v: 1, type: 'error', id, error: { code: 'UPSTREAM_FAILED', message: 'Fixture balance request failed' } }
@@ -993,6 +1146,17 @@ function answer(frame) {
       forkedSessionPresent = true
       return { v: 1, type: 'ok', id, result: { sessionId: 'forked-child' } }
     case 'workspace.list':
+      if (onboardingVariant === 'progress-failure' && scopedBootstrapEngine === 'dsh') {
+        return onboardingReadError(frame, 'fixture workspace read failed after progress started')
+      }
+      if (onboardingVariant === 'empty' && scopedBootstrapEngine === 'dsh') {
+        return {
+          v: 1,
+          type: 'ok',
+          id,
+          result: { items: [], complete: true },
+        }
+      }
       // The host's own workspace registry, which is not the session list: a
       // session outlives the workspace it was created in, so a phone that
       // grouped on the working directory drew rows for workspaces that had been
@@ -1095,6 +1259,14 @@ function answer(frame) {
       }
     }
     case 'session.list':
+      if (onboardingVariant === 'empty' && scopedBootstrapEngine === 'dsh') {
+        return {
+          v: 1,
+          type: 'ok',
+          id,
+          result: { items: [] },
+        }
+      }
       // Two sessions, one of them in a directory `workspace.list` does not
       // mention, so a test can tell "filtered by the host's workspace list"
       // apart from "grouped by working directory".
@@ -1123,6 +1295,14 @@ function answer(frame) {
         },
       }
     case 'usage.overview':
+      if (onboardingVariant === 'empty' && scopedBootstrapEngine === 'dsh') {
+        return {
+          v: 1,
+          type: 'ok',
+          id,
+          result: { sessions: 0, days: [] },
+        }
+      }
       // What the home page's six readings are folded from. Small and exact so
       // a UI test can assert the figures, and shaped like the host's: the
       // kernel already merged every agent into one row per day.
@@ -1443,6 +1623,159 @@ function answer(frame) {
           ],
         },
       }
+    case 'session.settings.get': {
+      if (!postChangeFixture) {
+        return {
+          v: 1,
+          type: 'error',
+          id,
+          code: 'NOT_IMPLEMENTED',
+          message: 'session.settings.get is not part of the legacy fixture',
+        }
+      }
+      const sessionId = String(frame.payload?.sessionId ?? '')
+      const key = scopedFixtureKey(context.engine, sessionId)
+      const settings = scopedSettingsByKey.get(key)
+      if (settings === undefined) {
+        return {
+          v: 1,
+          type: 'error',
+          id,
+          code: 'REMOTE_ERROR',
+          message: `no durable settings for ${sessionId}`,
+        }
+      }
+      return {
+        v: 1,
+        type: 'ok',
+        id,
+        result: {
+          sessionId,
+          revision: settings.revision,
+          configuration: settings.configuration,
+        },
+      }
+    }
+    case 'session.settings.apply': {
+      if (!postChangeFixture) {
+        return {
+          v: 1,
+          type: 'error',
+          id,
+          code: 'NOT_IMPLEMENTED',
+          message: 'session.settings.apply is not part of the legacy fixture',
+        }
+      }
+      const operationId = String(frame.payload?.operationId ?? '')
+      const sessionId = String(frame.payload?.sessionId ?? '')
+      const expectedRevision = String(frame.payload?.expectedRevision ?? '')
+      const configuration = frame.payload?.configuration
+      if (operationId === '' || sessionId === '' || expectedRevision === ''
+          || configuration === null || typeof configuration !== 'object') {
+        return {
+          v: 1,
+          type: 'error',
+          id,
+          code: 'INVALID_INPUT',
+          message: 'settings apply needs operationId, sessionId, expectedRevision and configuration',
+        }
+      }
+      const previous = scopedOperationsByKey.get(operationId)
+      if (previous !== undefined) {
+        return { v: 1, type: 'ok', id, result: previous }
+      }
+      const key = scopedFixtureKey(context.engine, sessionId)
+      const current = scopedSettingsByKey.get(key)
+      if (current === undefined || current.revision !== expectedRevision) {
+        const receipt = {
+          operationId,
+          sessionId,
+          operationKind: 'updateSettings',
+          status: 'conflict',
+          reason: 'revision-mismatch',
+        }
+        scopedOperationsByKey.set(operationId, receipt)
+        return { v: 1, type: 'ok', id, result: receipt }
+      }
+      scopedFixtureSerial += 1
+      const revision = `rev-${scopedFixtureSerial + 1}`
+      const next = { revision, configuration }
+      scopedSettingsByKey.set(key, next)
+      const receipt = {
+        operationId,
+        sessionId,
+        operationKind: 'updateSettings',
+        status: 'completed',
+        acceptedRevision: revision,
+        revision,
+        configuration,
+      }
+      scopedOperationsByKey.set(operationId, receipt)
+      return { v: 1, type: 'ok', id, result: receipt }
+    }
+    case 'session.queue.dispatch': {
+      if (!postChangeFixture) {
+        return {
+          v: 1,
+          type: 'error',
+          id,
+          code: 'NOT_IMPLEMENTED',
+          message: 'session.queue.dispatch is not part of the legacy fixture',
+        }
+      }
+      const operationId = String(frame.payload?.operationId ?? '')
+      const sessionId = String(frame.payload?.sessionId ?? '')
+      const previous = scopedOperationsByKey.get(operationId)
+      if (previous !== undefined) {
+        return { v: 1, type: 'ok', id, result: previous }
+      }
+      const key = scopedFixtureKey(context.engine, sessionId)
+      const settings = scopedSettingsByKey.get(key)
+      if (operationId === '' || sessionId === '' || settings === undefined) {
+        return {
+          v: 1,
+          type: 'error',
+          id,
+          code: 'INVALID_INPUT',
+          message: 'queue dispatch names an unknown scoped session',
+        }
+      }
+      scopedFixtureSerial += 1
+      const receipt = {
+        operationId,
+        sessionId,
+        operationKind: 'sendMessage',
+        status: 'completed',
+        revision: settings.revision,
+        requestId: `fixture-request-${scopedFixtureSerial}`,
+        messageId: `fixture-message-${scopedFixtureSerial}`,
+        turnId: `fixture-turn-${scopedFixtureSerial}`,
+      }
+      scopedOperationsByKey.set(operationId, receipt)
+      return { v: 1, type: 'ok', id, result: receipt }
+    }
+    case 'session.operation.status': {
+      if (!postChangeFixture) {
+        return {
+          v: 1,
+          type: 'error',
+          id,
+          code: 'NOT_IMPLEMENTED',
+          message: 'session.operation.status is not part of the legacy fixture',
+        }
+      }
+      const operationId = String(frame.payload?.operationId ?? '')
+      const receipt = scopedOperationsByKey.get(operationId)
+      return {
+        v: 1,
+        type: 'ok',
+        id,
+        result: receipt ?? {
+          operationId,
+          status: 'unknown',
+        },
+      }
+    }
     case 'session.permission.set': {
       // The switch the permission picker makes. The host is the authority, so
       // the answer is a `commandResult` -- success or the host's refusal -- and
@@ -2039,6 +2372,20 @@ function answer(frame) {
           ].filter((entry) => !inlineOnly || entry?.event?.data?.turn === 1),
         },
       }
+    case 'session.goalPlan':
+      // An empty goal is a real answer. The default `{}` below cannot be
+      // decoded (the frame requires `sessionId`), and a decode failure used
+      // to be treated as a broken socket.
+      return {
+        v: 1,
+        type: 'ok',
+        id,
+        result: {
+          sessionId: String(frame.payload?.sessionId ?? ''),
+          goal: null,
+          plan: null,
+        },
+      }
     case 'ping':
       // What the real host answers: its own clock.
       return { v: 1, type: 'ok', id, result: { time: Date.now() } }
@@ -2049,6 +2396,30 @@ function answer(frame) {
     default:
       return { v: 1, type: 'ok', id, result: {} }
   }
+}
+
+/** Scope a mock account credential without ever logging the credential. */
+function accountCredentialFor(token) {
+  if (typeof token !== 'string') return null
+  const known = accountConnectTokens.get(token)
+  if (known !== undefined) return known
+  const bootstrap = /^mz_bootstrap_(desktop-[A-Za-z0-9-]+)_\d+$/.exec(token)
+  if (bootstrap !== null) {
+    return {
+      deviceId: bootstrap[1],
+      mode: 'bootstrap-read',
+      expiresAt: null,
+    }
+  }
+  const normal = /^mz_normal_(desktop-[A-Za-z0-9-]+)_\d+$/.exec(token)
+  if (normal !== null) {
+    return {
+      deviceId: normal[1],
+      mode: 'normal',
+      expiresAt: null,
+    }
+  }
+  return null
 }
 
 // MARK: - Account fixture
@@ -2084,6 +2455,12 @@ const ANNOUNCEMENT = {
 }
 /** The password of the fixture account, for the sign-in test. */
 const FIXTURE_PASSWORD = 'mizar-test-password'
+/** The username the fixture account always uses, whatever its per-case id is. */
+const FIXTURE_USERNAME = 'shirazu'
+/** The id the fixture account starts with, before a test asks for its own. */
+const FIXTURE_ACCOUNT_ID = '11111111-2222-4333-8444-555555555555'
+/** A canonical UUID, the id shape the relay uses for an account. */
+const ACCOUNT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 /** The product the App Store transaction route accepts. */
 const SUBSCRIPTION_PRODUCT = 'me.shirazu.dshmizar.paid.monthly'
 
@@ -2096,6 +2473,10 @@ const SUBSCRIPTION_PRODUCT = 'me.shirazu.dshmizar.paid.monthly'
  */
 let accounts = new Map()
 let accountSessions = new Map()
+let accountConnectTokens = new Map()
+let onboardingDesktopStates = new Map()
+let onboardingEnginesByDevice = new Map()
+let accountConnectLog = []
 let accountSerial = 0
 /** Survey ids each user id has answered. */
 let surveyResponses = new Map()
@@ -2107,13 +2488,23 @@ function resetAccounts() {
   const now = Date.now()
   accounts = new Map()
   accountSessions = new Map()
+  accountConnectTokens = new Map()
+  accountConnectLog = []
+  onboardingDesktopStates = new Map([
+    ['desktop-alpha', 'fresh'],
+    ['desktop-zulu', 'legacy'],
+  ])
+  onboardingEnginesByDevice = new Map([
+    ['desktop-alpha', ['dsh']],
+    ['desktop-zulu', ['dsh']],
+  ])
   accountSerial = 0
   appStoreTransactions = 0
   surveyResponses = new Map()
-  const id = '11111111-2222-4333-8444-555555555555'
+  const id = FIXTURE_ACCOUNT_ID
   accounts.set(id, {
     id,
-    username: 'shirazu',
+    username: FIXTURE_USERNAME,
     email: 'shirazu@example.com',
     password: FIXTURE_PASSWORD,
     emailVerified: false,
@@ -2124,6 +2515,77 @@ function resetAccounts() {
   })
 }
 resetAccounts()
+
+/** The fixture account, or `null` when a test deleted it. */
+function fixtureAccount() {
+  return [...accounts.values()]
+    .find((user) => user.username === FIXTURE_USERNAME) ?? null
+}
+
+/**
+ * Give the fixture account a per-case id while keeping its login contract.
+ *
+ * The phone scopes durable onboarding checkpoints (and the canonical-host map)
+ * by account id, and `-mizarFreshStart` deliberately does not wipe the
+ * Application Support checkpoints. Two runs against the same `shirazu` id
+ * therefore start from the previous run's ready rows. A test that needs a
+ * genuinely fresh official roster asks for a new id; the username, email and
+ * password stay exactly what `/login` expects.
+ *
+ * @param accountId - a canonical UUID, normally unique to the test execution.
+ * @returns whether the fixture account now has that id.
+ */
+function useFixtureAccountId(accountId) {
+  if (!ACCOUNT_ID_PATTERN.test(accountId)) return false
+  const id = accountId.toLowerCase()
+  const user = fixtureAccount()
+  if (user === null) return false
+  if (user.id === id) return true
+  if (accounts.has(id)) return false
+  const previous = user.id
+  accounts.delete(previous)
+  user.id = id
+  accounts.set(id, user)
+  // A session minted before the switch must follow the account, not point at
+  // the id it no longer has.
+  for (const [token, userId] of accountSessions) {
+    if (userId === previous) accountSessions.set(token, id)
+  }
+  return true
+}
+
+const OFFICIAL_ONBOARDING_DESKTOPS = [
+  {
+    deviceId: 'desktop-alpha',
+    name: 'Alpha Ready',
+    model: 'Mac16,10',
+    platform: 'macos',
+    deviceKind: 'desktop',
+  },
+  {
+    deviceId: 'desktop-zulu',
+    name: 'Zulu Update',
+    model: 'Mac16,11',
+    platform: 'macos',
+    deviceKind: 'desktop',
+  },
+]
+
+function accountDesktopDirectory() {
+  if (!usesFreshOnboarding()) {
+    return { complete: true, desktops: [], removedDesktopIds: [] }
+  }
+  return {
+    complete: true,
+    desktops: OFFICIAL_ONBOARDING_DESKTOPS.map((desktop) => ({
+      ...desktop,
+      online: true,
+      room: `account-${desktop.deviceId}`,
+      revokedAt: null,
+    })),
+    removedDesktopIds: [],
+  }
+}
 
 /**
  * The public user shape, exactly as `dsh-relay`'s `PublicUser` writes it.
@@ -2382,6 +2844,134 @@ function handleAccount(request, response, url) {
     return answer(200, { user: publicUser(user, user.devices.at(-1)?.id) }), true
   }
 
+  if (method === 'GET' && route === '/desktops') {
+    if (!accountFor(request)) {
+      return refusal(401, 'SESSION_REVOKED', 'that session is gone')
+    }
+    answer(200, accountDesktopDirectory())
+    return true
+  }
+
+  if (method === 'POST' && route === '/bootstrap-read') {
+    if (!accountFor(request)) {
+      return refusal(401, 'SESSION_REVOKED', 'that session is gone')
+    }
+    withBody((parsed) => {
+      const deviceId = String(parsed.deviceId ?? '')
+      const engine = String(parsed.engine ?? '')
+      if (!OFFICIAL_ONBOARDING_DESKTOPS.some((desktop) => desktop.deviceId === deviceId)) {
+        return refusal(404, 'DESKTOP_NOT_FOUND', 'that computer is not on this account')
+      }
+      if (!['discovery', 'dsh', 'claude', 'codex'].includes(engine)) {
+        return refusal(400, 'INVALID_INPUT', 'bootstrap-read engine is not recognized')
+      }
+      const requestMode = engine === 'discovery'
+        ? 'bootstrap-read-discovery'
+        : 'bootstrap-read'
+      const deviceState =
+        onboardingDesktopStates.get(deviceId) ?? 'legacy'
+
+      if (deviceState === 'legacy') {
+        accountConnectLog.push({
+          deviceId,
+          requestMode,
+          outcome: 'DESKTOP_NEEDS_UPDATE',
+          tokenMode: null,
+        })
+        return refusal(
+          426,
+          'DESKTOP_NEEDS_UPDATE',
+          'that computer does not support read-only bootstrap provisioning',
+        )
+      }
+      const token = `mz_bootstrap_${deviceId}_${Date.now()}`
+      const expiresInMs = 60_000
+      accountConnectTokens.set(token, {
+        deviceId,
+        mode: requestMode,
+        expiresAt: Date.now() + expiresInMs,
+      })
+      accountConnectLog.push({
+        deviceId,
+        requestMode,
+        outcome: 'read-only-minted',
+        tokenMode: requestMode,
+      })
+      answer(200, {
+        room: `account-${deviceId}`,
+        token,
+        mode: 'bootstrap-read',
+        expiresInMs,
+      })
+    })
+    return true
+  }
+
+  if (method === 'POST' && route === '/connect') {
+    if (!accountFor(request)) {
+      return refusal(401, 'SESSION_REVOKED', 'that session is gone')
+    }
+    withBody((parsed) => {
+      const deviceId = String(parsed.deviceId ?? '')
+      if (!OFFICIAL_ONBOARDING_DESKTOPS.some((desktop) => desktop.deviceId === deviceId)) {
+        return refusal(404, 'DESKTOP_NOT_FOUND', 'that computer is not on this account')
+      }
+      // A new client using the old URL is the dangerous downgrade: an old relay
+      // may rotate its normal token before rejecting the extra mode. Refuse
+      // before any credential is created.
+      if (parsed.mode !== undefined) {
+        accountConnectLog.push({
+          deviceId,
+          requestMode: 'legacy-connect-with-mode',
+          outcome: 'LEGACY_CONNECT_MODE_REJECTED',
+          tokenMode: null,
+        })
+        return refusal(
+          400,
+          'LEGACY_CONNECT_MODE_REJECTED',
+          'bootstrap-read must use its dedicated account route',
+        )
+      }
+      const requestMode = 'normal'
+      const deviceState =
+        onboardingDesktopStates.get(deviceId) ?? 'legacy'
+      // Normal writable credentials are only for adopting the frozen first
+      // computer after its first screen is ready. Scoped bootstrap reads must
+      // never fall back to this branch.
+      if (
+        deviceId !== 'desktop-alpha'
+        || deviceState !== 'fresh'
+        || onboardingVariant === 'legacy'
+      ) {
+        accountConnectLog.push({
+          deviceId,
+          requestMode,
+          outcome: 'NORMAL_MINT_NOT_ALLOWED',
+          tokenMode: null,
+        })
+        return refusal(
+          409,
+          'NORMAL_MINT_NOT_ALLOWED',
+          'normal writable credentials are reserved for first-computer adoption',
+        )
+      }
+      const token = `mz_normal_${deviceId}_${Date.now()}`
+      accountConnectTokens.set(token, {
+        deviceId,
+        mode: 'normal',
+        expiresAt: null,
+      })
+      accountConnectLog.push({
+        deviceId,
+        requestMode,
+        outcome: 'normal-minted',
+        tokenMode: 'normal',
+      })
+      answer(200, { room: `account-${deviceId}`, token })
+    })
+    return true
+  }
+
   if (method === 'POST' && route === '/logout') {
     const header = request.headers['authorization'] ?? ''
     accountSessions.delete(header.replace(/^Bearer\s+/i, ''))
@@ -2614,6 +3204,7 @@ const server = createServer((request, response) => {
       inFlight: messagesInFlight,
       peak: messagesPeak,
       methods: { ...methodCounts },
+      hostInfoPayloads: hostInfoPayloads.slice(),
       primaryMethods: { ...primaryMethodCounts },
       refusedMethods: { ...refusedCounts },
       modelSets: modelSets.slice(),
@@ -2623,6 +3214,12 @@ const server = createServer((request, response) => {
       // already there -- so this is the only place "the older history was
       // actually asked for" is a fact.
       activityPages: activityPageRequests,
+      onboarding: {
+        variant: onboardingVariant,
+        connectRequests: accountConnectLog.slice(),
+        reads: { ...onboardingReadCounts },
+        scopedReads: onboardingScopedReads.slice(),
+      },
       // The pairing handshakes that reached the host. A test uses this to prove
       // the app launched with the pairing URI it passed, rather than connecting
       // from a stored pairing after a launch the system made on its own.
@@ -2726,6 +3323,125 @@ const server = createServer((request, response) => {
     response.end(JSON.stringify({ ok: true, variant: balanceVariant }))
     return
   }
+  if (request.url?.startsWith('/post-change')) {
+    postChangeFixture = (request.url ?? '').includes('on=1')
+      || (!request.url.includes('on=0')
+        && process.env['MIZAR_MOCK_POST_CHANGE'] === '1')
+    resetPostChangeFixture()
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({
+      ok: true,
+      postChangeFixture,
+      capabilities: postChangeFixture
+        ? ['session.settings.v1', 'session.queue.v1']
+        : [],
+      settingsCount: scopedSettingsByKey.size,
+      operationCount: scopedOperationsByKey.size,
+    }))
+    return
+  }
+  if (request.url?.startsWith('/onboarding-status')) {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({
+      ok: true,
+      port,
+      fixture: SECOND_IDENTITY ? 'second' : 'primary',
+      variant: onboardingVariant,
+      accountId: fixtureAccount()?.id ?? null,
+      hostId: HOST_ID,
+      deviceId: DEVICE_ID,
+      hostCapabilities: usesFreshOnboarding()
+        ? ONBOARDING_HOST_CAPABILITIES
+        : [],
+      agentCapabilities: usesFreshOnboarding()
+        ? ONBOARDING_AGENT_CAPABILITIES
+        : null,
+      desktops: accountDesktopDirectory().desktops.map((desktop) => ({
+        deviceId: desktop.deviceId,
+        name: desktop.name,
+        variant: onboardingDesktopStates.get(desktop.deviceId) ?? 'legacy',
+        engines: onboardingEnginesByDevice.get(desktop.deviceId) ?? ['dsh'],
+      })),
+      connectRequests: accountConnectLog.slice(),
+      reads: { ...onboardingReadCounts },
+      scopedReads: onboardingScopedReads.slice(),
+    }))
+    return
+  }
+  if (
+    request.url?.startsWith('/onboarding')
+    && !request.url.startsWith('/onboarding-desktop')
+  ) {
+    const params = new URL(request.url, `http://127.0.0.1:${port}`).searchParams
+    const requested = params.get('variant') ?? 'legacy'
+    const requestedAccountId = params.get('accountId')
+    if (
+      requestedAccountId !== null
+      && !ACCOUNT_ID_PATTERN.test(requestedAccountId)
+    ) {
+      response.writeHead(400, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ error: 'invalid_account_id', accountId: requestedAccountId }))
+      return
+    }
+    onboardingVariant = ONBOARDING_VARIANTS.has(requested)
+      ? requested
+      : 'legacy'
+    if (onboardingVariant !== 'legacy') {
+      accountConnectTokens = new Map()
+      accountConnectLog = []
+      onboardingDesktopStates = new Map([
+        ['desktop-alpha', 'fresh'],
+        ['desktop-zulu', 'legacy'],
+      ])
+      onboardingEnginesByDevice = new Map([
+        ['desktop-alpha', ['dsh']],
+        ['desktop-zulu', ['dsh']],
+      ])
+    }
+    // The fixture account keeps its username and password; only the durable
+    // scope id changes, so a previous run's checkpoints cannot be restored.
+    if (requestedAccountId !== null && !useFixtureAccountId(requestedAccountId)) {
+      response.writeHead(409, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ error: 'fixture_account_unavailable', accountId: requestedAccountId }))
+      return
+    }
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({
+      ok: true,
+      variant: onboardingVariant,
+      accountId: fixtureAccount()?.id ?? null,
+      hostId: HOST_ID,
+    }))
+    return
+  }
+  if (request.url?.startsWith('/onboarding-desktop')) {
+    const params = new URL(request.url, `http://127.0.0.1:${port}`).searchParams
+    const deviceId = params.get('deviceId') ?? ''
+    const variant = params.get('variant') ?? 'legacy'
+    const requestedEngines = (params.get('engines') ?? 'dsh')
+      .split(',')
+      .filter((engine) => Object.hasOwn(ONBOARDING_ENGINE_LABELS, engine))
+    if (!OFFICIAL_ONBOARDING_DESKTOPS.some((desktop) => desktop.deviceId === deviceId)) {
+      response.writeHead(404, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ error: 'desktop_not_found', deviceId }))
+      return
+    }
+    if (requestedEngines.length === 0) {
+      response.writeHead(400, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ error: 'invalid_engines' }))
+      return
+    }
+    onboardingDesktopStates.set(deviceId, variant === 'fresh' ? 'fresh' : 'legacy')
+    onboardingEnginesByDevice.set(deviceId, requestedEngines)
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({
+      ok: true,
+      deviceId,
+      variant: onboardingDesktopStates.get(deviceId),
+      engines: requestedEngines,
+    }))
+    return
+  }
   if (request.url?.startsWith('/stats')) {
     statsVariant = /variant=(\w+)/.exec(request.url ?? '')?.[1] ?? 'full'
     response.writeHead(200, { 'content-type': 'application/json' })
@@ -2824,6 +3540,25 @@ const server = createServer((request, response) => {
     markdownReaderFixture = false
     menuTallReaderFixture = false
     balanceVariant = /balance=([\w-]+)/.exec(request.url ?? '')?.[1] ?? 'old'
+    const requestedOnboarding =
+      /onboarding=([\w-]+)/.exec(request.url ?? '')?.[1] ?? 'legacy'
+    onboardingVariant = ONBOARDING_VARIANTS.has(requestedOnboarding)
+      ? requestedOnboarding
+      : 'legacy'
+    for (const key of Object.keys(onboardingReadCounts)) {
+      delete onboardingReadCounts[key]
+    }
+    onboardingScopedReads.length = 0
+    onboardingEnginesByDevice = new Map([
+      ['desktop-alpha', ['dsh']],
+      ['desktop-zulu', ['dsh']],
+    ])
+    const postChangeParam = /(?:^|&)postChange=(0|1)(?:&|$)/.exec(
+      request.url ?? '',
+    )?.[1]
+    postChangeFixture = postChangeParam === undefined
+      ? process.env['MIZAR_MOCK_POST_CHANGE'] === '1'
+      : postChangeParam === '1'
     failMethod = null
     statsVariant = 'full'
     // The permission preset and the archived set are fixture state like the
@@ -2831,6 +3566,7 @@ const server = createServer((request, response) => {
     // session already in read-only, and a test that archives must not hand it a
     // list missing a row.
     permissionPreset = 'workspace-write'
+    resetPostChangeFixture()
     archivedSessionIds.clear()
     // The fork fixture goes back with everything else: a test that asked for
     // it must not hand the next test a list with two extra sessions in it.
@@ -3021,8 +3757,9 @@ function playStateStream(socket) {
   setTimeout(() => { sessionRunning = false }, at + 250)
 }
 
-function handleSocket(socket, onPrimaryConnection) {
+function handleSocket(socket, onPrimaryConnection, initialContext = {}) {
   let subscribedToState = false
+  const socketContext = { bootstrapDeviceId: undefined, ...initialContext }
   if (offline) {
     // Closed immediately rather than left hanging: a socket that opens and then
     // says nothing is what a network failure looks like from the app's side, and
@@ -3034,9 +3771,21 @@ function handleSocket(socket, onPrimaryConnection) {
     let frame
     try { frame = JSON.parse(String(raw)) } catch { return }
     if (frame === null || typeof frame !== 'object') return
+    const accountCredential = frame.type === 'hello'
+      ? accountCredentialFor(frame.token)
+      : null
+    if (accountCredential !== null) {
+      const credential = accountCredential
+      socketContext.bootstrapDeviceId = credential.deviceId
+      socketContext.bootstrapTokenMode = credential.mode
+    }
+    if (frame.type === 'hello' && typeof frame.engine === 'string') {
+      socketContext.engine = frame.engine
+    }
     const method = frame.type ?? frame.method
     if (typeof method === 'string') {
       methodCounts[method] = (methodCounts[method] ?? 0) + 1
+      if (method === 'host.info') hostInfoPayloads.push(frame.payload ?? null)
       if (subscribedToState) {
         primaryMethodCounts[method] = (primaryMethodCounts[method] ?? 0) + 1
       }
@@ -3069,7 +3818,7 @@ function handleSocket(socket, onPrimaryConnection) {
     }
     const finish = () => {
       if (isLogRead) messagesInFlight -= 1
-      socket.send(JSON.stringify(answer(frame)))
+      socket.send(JSON.stringify(answer(frame, socketContext)))
     }
     const delay = slowMethod === null || slowMethod === frame.type ? answerDelayMs : 0
     if (isLogRead && holdingMessages) {
@@ -3092,9 +3841,18 @@ function handleSocket(socket, onPrimaryConnection) {
 // on its own schedule, and the refusal would arrive as a close after an accepted
 // connection -- a different failure from an address that is not there.
 const wss = new WebSocketServer({ noServer: true })
-wss.on('connection', (socket) => {
+wss.on('connection', (socket, request) => {
   connections += 1
-  handleSocket(socket, () => { primaryConnections += 1 })
+  const accountRoom = /^\/r\/account-([^/]+)\/mizar\/v1\/ws$/.exec(
+    request.url ?? '',
+  )
+  handleSocket(
+    socket,
+    () => { primaryConnections += 1 },
+    accountRoom === null
+      ? {}
+      : { bootstrapDeviceId: decodeURIComponent(accountRoom[1]) },
+  )
 })
 
 const announcementWss = new WebSocketServer({ noServer: true })
@@ -3111,7 +3869,11 @@ server.on('upgrade', (request, socket, head) => {
     announcementWss.handleUpgrade(request, socket, head, (ws) => announcementWss.emit('connection', ws, request))
     return
   }
-  if (url.pathname !== WS_PATH) {
+  const accountRoomPath =
+    usesFreshOnboarding()
+    && url.pathname.startsWith('/r/account-')
+    && url.pathname.endsWith(WS_PATH)
+  if (url.pathname !== WS_PATH && !accountRoomPath) {
     // The same refusal the library gives for an upgrade to a path this listener
     // does not serve; nothing in this fixture dials any other path except the
     // relay stand-in below, which has its own listener.

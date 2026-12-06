@@ -379,8 +379,13 @@ final class PreviewCenter {
     /// - Returns: the sentence.
     private static func describe(_ error: any Error) -> String {
         guard let mizar = error as? MizarError else {
-            return String(localized: "The file could not be read.")
+            return PublicErrorPresenter.message(
+                for: error,
+                fallback: String(localized: "The file could not be read."),
+                context: .preview,
+            )
         }
+        PublicErrorPresenter.record(error, context: .preview)
         switch mizar.code {
         case "NOT_IMPLEMENTED":
             return String(localized: "This computer's Mizar plugin is too old to send files. Update it to preview delivered files.")
@@ -395,9 +400,11 @@ final class PreviewCenter {
         case "SOCKET_CLOSED", "NO_CONNECTION", "CONNECTION_CLOSED":
             return String(localized: "The computer is not connected.")
         default:
-            return mizar.message.isEmpty
-                ? String(localized: "The file could not be read.")
-                : mizar.message
+            return PublicErrorPresenter.message(
+                from: mizar.message,
+                fallback: String(localized: "The file could not be read."),
+                context: .preview,
+            )
         }
     }
 }

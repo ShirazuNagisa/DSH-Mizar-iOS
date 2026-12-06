@@ -223,8 +223,27 @@ public struct AccountClient: Sendable {
     /// - Parameter token: the bearer token.
     /// - Returns: the desktops, in the account's device order.
     public func desktops(token: String) async throws -> [AccountDesktop] {
-        struct Envelope: Decodable, Sendable { let desktops: [AccountDesktop] }
-        return try await get("desktops", token: token, as: Envelope.self).desktops
+        try await desktopDirectory(token: token).requiredDesktops
+    }
+
+    /// The complete official desktop directory.
+    ///
+    /// A successful HTTP response is authoritative only when it carries
+    /// `complete: true` and a `desktops` array. Missing or false completeness is
+    /// a malformed response, never an authoritative empty directory.
+    ///
+    /// - Parameter token: the bearer token.
+    /// - Returns: the complete directory, including offline and revoked rows.
+    public func desktopDirectory(token: String) async throws -> AccountDesktopDirectory {
+        let directory = try await get("desktops", token: token, as: AccountDesktopDirectory.self)
+        guard directory.complete else {
+            throw AccountError(
+                code: AccountErrorCode.malformedResponse,
+                status: 200,
+                message: "The account server did not confirm a complete desktop directory.",
+            )
+        }
+        return directory
     }
 
     /// Ask a connected computer for a token this phone may use.
@@ -251,6 +270,67 @@ public struct AccountClient: Sendable {
             body: Body(deviceId: deviceId, engine: engine),
             as: DesktopConnection.self,
         )
+    }
+
+    /// Ask for one short-lived, read-only onboarding token.
+    ///
+    /// This is a distinct request mode. A relay must either broker the dedicated
+    /// desktop opcode or answer `DESKTOP_NEEDS_UPDATE`; it must never fall back
+    /// to the normal writable token.
+    public func bootstrapRead(
+        token: String,
+        deviceId: String,
+        engine: String,
+    ) async throws -> BootstrapReadConnection {
+        try await requestBootstrapRead(
+            token: token,
+            deviceId: deviceId,
+            engine: engine,
+        )
+    }
+
+    /// Ask for a host-only credential that may call `host.info` once.
+    ///
+    /// The response names the same room as a normal bootstrap credential, but
+    /// its desktop token is restricted to discovery and cannot read any agent
+    /// catalogue or session data.
+    public func bootstrapDiscover(
+        token: String,
+        deviceId: String,
+    ) async throws -> BootstrapReadConnection {
+        try await requestBootstrapRead(
+            token: token,
+            deviceId: deviceId,
+            engine: BootstrapReadConnection.discoveryEngine,
+        )
+    }
+
+    private func requestBootstrapRead(
+        token: String,
+        deviceId: String,
+        engine: String,
+    ) async throws -> BootstrapReadConnection {
+        struct Body: Encodable, Sendable {
+            let deviceId: String
+            let engine: String
+        }
+        let answer = try await post(
+            "bootstrap-read",
+            token: token,
+            body: Body(deviceId: deviceId, engine: engine),
+            as: BootstrapReadConnection.self,
+        )
+        guard answer.mode == "bootstrap-read",
+              answer.expiresInMs > 0,
+              answer.expiresInMs <= 300_000
+        else {
+            throw AccountError(
+                code: AccountErrorCode.malformedResponse,
+                status: 200,
+                message: "The relay did not confirm a short-lived read-only bootstrap credential.",
+            )
+        }
+        return answer
     }
 
     /// Sign this session out.

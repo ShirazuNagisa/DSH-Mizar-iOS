@@ -79,6 +79,11 @@ struct ComposerEffortStrip: View {
         return efforts.first { $0.id == inForceEffort }?.name ?? inForceEffort.capitalized
     }
 
+    private var canEdit: Bool {
+        if model.isLocalAgentMode { return model.isConnected }
+        return model.sessionSettingsCapability == .supported
+    }
+
     var body: some View {
         ComposerEffortStripBody(
             modelName: modelName,
@@ -87,7 +92,7 @@ struct ComposerEffortStrip: View {
             selectedIndex: selectedIndex,
             loading: model.modelCatalog == nil,
             failure: failure,
-            enabled: model.isConnected,
+            enabled: canEdit,
             onTitle: onOpenDrawer,
             onCommit: commit,
         )
@@ -96,7 +101,7 @@ struct ComposerEffortStrip: View {
     }
 
     private func commit(_ index: Int) {
-        guard let selection, efforts.indices.contains(index), !committing else { return }
+        guard canEdit, let selection, efforts.indices.contains(index), !committing else { return }
         let effort = efforts[index].id
         guard effort != inForceEffort else { return }
         pendingIndex = index

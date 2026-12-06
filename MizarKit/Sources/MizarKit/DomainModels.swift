@@ -121,12 +121,20 @@ public struct HostEngine: Codable, Sendable, Equatable, Identifiable {
     public let connected: Bool?
     /// Why it is not, when the host says.
     public let detail: String?
+    public let capabilities: SessionFeatureCapabilityDeclarations?
 
-    public init(id: String, label: String? = nil, connected: Bool? = nil, detail: String? = nil) {
+    public init(
+        id: String,
+        label: String? = nil,
+        connected: Bool? = nil,
+        detail: String? = nil,
+        capabilities: SessionFeatureCapabilityDeclarations? = nil,
+    ) {
         self.id = id
         self.label = label
         self.connected = connected
         self.detail = detail
+        self.capabilities = capabilities
     }
 }
 
@@ -676,7 +684,7 @@ public struct ModelSelection: Codable, Sendable, Equatable, Hashable {
 // MARK: - Model catalog
 
 /// The model catalog the picker renders.
-public struct ModelCatalog: Decodable, Sendable, Equatable {
+public struct ModelCatalog: Codable, Sendable, Equatable {
     /// The route a new session would use.
     public let defaultSelection: ModelSelection?
     public let providers: [ProviderGroup]
@@ -692,14 +700,14 @@ public struct ModelCatalog: Decodable, Sendable, Equatable {
 }
 
 /// One provider and its models.
-public struct ProviderGroup: Decodable, Sendable, Equatable, Identifiable {
+public struct ProviderGroup: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let name: String
     public let models: [ModelOption]
 }
 
 /// One selectable model.
-public struct ModelOption: Decodable, Sendable, Equatable, Identifiable {
+public struct ModelOption: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let name: String
     public let description: String?
@@ -714,14 +722,14 @@ public struct ModelOption: Decodable, Sendable, Equatable, Identifiable {
 }
 
 /// One reasoning level.
-public struct ReasoningEffortOption: Decodable, Sendable, Equatable, Identifiable {
+public struct ReasoningEffortOption: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let name: String
     public let description: String?
 }
 
 /// A provider that could not be listed.
-public struct CatalogFailure: Decodable, Sendable, Equatable, Identifiable {
+public struct CatalogFailure: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let name: String
     public let message: String
@@ -736,7 +744,7 @@ public struct SelectModelResult: Decodable, Sendable, Equatable {
 // MARK: - Permissions
 
 /// The permission presets this host currently offers.
-public struct PermissionCatalog: Decodable, Sendable, Equatable {
+public struct PermissionCatalog: Codable, Sendable, Equatable {
     /// Presets a session may be switched to.
     public let options: [PermissionOption]
     /// Presets offered for future sessions' default.
@@ -746,7 +754,7 @@ public struct PermissionCatalog: Decodable, Sendable, Equatable {
 }
 
 /// One selectable preset.
-public struct PermissionOption: Decodable, Sendable, Equatable, Identifiable {
+public struct PermissionOption: Codable, Sendable, Equatable, Identifiable {
     /// The preset id passed back when switching.
     public let value: String
     public let name: String

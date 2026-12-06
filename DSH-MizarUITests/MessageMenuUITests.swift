@@ -51,6 +51,11 @@ final class MessageMenuUITests: AppFlowTestBase {
             short.identifier == "conversation.userMessage",
             "the found element is not the user bubble (\(short.debugDescription))",
         )
+        // A bubble clipped by the top edge is scrolled into view by the system
+        // menu itself, which this assertion would then call a page move.
+        for _ in 0..<4 where short.frame.minY < 8 || short.frame.maxY > app.frame.maxY - 8 {
+            if short.frame.minY < 8 { app.swipeDown() } else { app.swipeUp() }
+        }
         let shortFrame = short.frame
 
         let copy = holdAndWaitForMenu(short, in: app, name: "short")
@@ -142,9 +147,12 @@ final class MessageMenuUITests: AppFlowTestBase {
             visible.isNull || visible.isEmpty,
             "no part of the tall bubble is on screen (bubble \(tallFrame), screen \(screen))",
         )
+        // The visible slice's middle can sit on the composer. The text the
+        // operator can hold is near the top of that slice, clear of the field.
+        let pressY = min(visible.maxY - 24, max(visible.minY + 36, screen.minY + 140))
         let tallPress = app.coordinate(withNormalizedOffset: CGVector(
             dx: (visible.midX - screen.minX) / screen.width,
-            dy: (visible.midY - screen.minY) / screen.height,
+            dy: (pressY - screen.minY) / screen.height,
         ))
         let tallCopy = holdAndWaitForMenu(at: tallPress, in: app, name: "tall")
         XCTAssertEqual(tallCopy.label, "复制")

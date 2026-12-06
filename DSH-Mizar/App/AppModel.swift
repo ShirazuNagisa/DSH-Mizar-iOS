@@ -206,6 +206,14 @@ final class AppModel {
     }
     private(set) var settingsRequest: SettingsRequest?
 
+    /// The on-device workspace sheet.
+    ///
+    /// Presented by the window root, not by the sidebar button that asks for
+    /// it. That button lives in the drawer's hosting controller, and a sheet
+    /// attached there does not come up: the tap sets this, and the root is
+    /// what actually presents the name field.
+    var localWorkspacePresented = false
+
     /// The machine whose pairing just completed and has not been named yet.
     ///
     /// Naming is offered once, right after pairing, when the operator knows
@@ -398,10 +406,10 @@ final class AppModel {
 
     /// The pairings that belong to the configured server.
     ///
-    /// A direct pairing has no server and belongs to both. A relayed one
-    /// records the relay it was made through, so a stored pairing from the
-    /// other server stays on disk (a switch back must find it) without being
-    /// dialled behind the operator's back.
+    /// Official includes its relayed and direct pairings. A self-hosted server
+    /// requires the pairing's relay origin to equal the selected normalized
+    /// origin exactly. A direct pairing has no origin to prove and therefore
+    /// stays off the self-hosted onboarding roster.
     ///
     /// The developer relay counts as "the configured server" while it is on.
     /// A pairing made against it records the experimental origin, and the move
@@ -409,12 +417,24 @@ final class AppModel {
     /// run in developer mode -- so without this exception the phone would
     /// decline to open, on its next launch, the pairing it had just made.
     var hostsOnCurrentServer: [PairedHost] {
-        hosts.filter { host in
+        if isSelfHosted {
+            guard let origin = selfHostedOrigin else { return [] }
+            return hosts.filter { host in
+                guard let baseURL = host.baseURL else { return false }
+                return RelayTier.canonicalOrigin(baseURL) == origin
+            }
+        }
+        return hosts.filter { host in
             guard let baseURL = host.baseURL else { return true }
-            if isSelfHosted { return RelayTier.isSelfHosted(baseURL) }
             return RelayTier.isPublicRelay(baseURL)
                 || DeveloperRelay.isDeveloperRelay(baseURL)
         }
+    }
+
+    /// The current server and directory readers for the onboarding coordinator
+    /// and its view.
+    func onboardingBootstrapEnvironment() -> OnboardingBootstrapEnvironment? {
+        OnboardingBootstrapEnvironment(model: self)
     }
 
     /// The computers that are online on the configured self-hosted relay.
@@ -613,6 +633,18 @@ final class AppModel {
     /// Whether `start()` has run. The login gate defers the first connect until
     /// somebody is signed in, and the view that does it may appear more than once.
     private var hasStarted = false
+
+    /// Whether this process has finished its one-time `-mizarFreshStart` wipe.
+    ///
+    /// Root waits for this before it reads the account or decides the guide.
+    /// The wipe used to live inside ``start()``, which only runs after the
+    /// guide is marked done, so the same flag deleted a completion it had
+    /// already let the operator finish.
+    private(set) var launchResetFinished = true
+
+    /// The one debug wipe for this process. `nil` when the launch is not a
+    /// fresh start. ``start()`` waits for it and does not run it again.
+    private var launchResetTask: Task<Void, Never>?
 
     /// The one first-connect task.
     ///
@@ -874,6 +906,7 @@ final class AppModel {
     var selectedSessionId: String? {
         didSet {
             guard selectedSessionId != oldValue else { return }
+            stopSessionQueuePump()
             selectionGeneration &+= 1
             // The window is part of what a launch should restore: iOS can end
             // a suspended app while it is in the background, and coming back
@@ -963,6 +996,12 @@ final class AppModel {
     ///   screen is about to start.
     /// - Returns: the accepted route, or `nil` when this phone has chosen nothing.
     func chosenModelSelection(for sessionId: String?) -> ModelSelection? {
+        if let sessionId,
+           let scope = sessionSettingsScope(for: sessionId),
+           sessionSettings.scope == scope,
+           let pending = sessionSettings.pendingConfiguration?.model {
+            return pending
+        }
         let choice: ModelChoice?
         if let sessionId {
             choice = modelChoice[sessionId]
@@ -982,13 +1021,585 @@ final class AppModel {
     /// Read once per connection and kept, so the machine it was read from is
     /// part of the value: switching computers used to draw the first computer's models in
     /// the second computer's picker, and the picker never asks again.
+    /// The scoped model/permission cache and durable pending settings for the
+    /// selected conversation.
+    @ObservationIgnored let sessionSettings = SessionSettingsController()
+    @ObservationIgnored private lazy var sessionQueueRunner = SessionQueueRunner(
+        controller: sessionSettings,
+    )
+    @ObservationIgnored private lazy var sessionCreateRecoveryRunner = SessionCreateRecoveryRunner(
+        controller: sessionSettings,
+    )
+    @ObservationIgnored private var sessionQueuePumpTask: Task<Void, Never>?
     private var modelCatalogState = HostScoped<ModelCatalog>()
     /// See ``modelCatalogState``.
-    var modelCatalog: ModelCatalog? { modelCatalogState.value(for: currentTag) }
+    var modelCatalog: ModelCatalog? {
+        sessionSettings.modelCatalog ?? modelCatalogState.value(for: currentTag)
+    }
     /// The permission presets this host offers, and which host said so.
     private var permissionCatalogState = HostScoped<PermissionCatalog>()
     /// See ``permissionCatalogState``.
-    var permissionCatalog: PermissionCatalog? { permissionCatalogState.value(for: currentTag) }
+    var permissionCatalog: PermissionCatalog? {
+        sessionSettings.permissionCatalog ?? permissionCatalogState.value(for: currentTag)
+    }
+
+    /// The current local settings intent, if the computer has not confirmed it.
+    var pendingSessionSettings: SessionTurnConfiguration? {
+        sessionSettings.pendingConfiguration
+    }
+
+    /// The last configuration confirmed by an authoritative settings response.
+    var confirmedSessionSettings: SessionTurnConfiguration? {
+        sessionSettings.confirmedConfiguration
+    }
+
+    /// The selected conversation's durable send operations.
+    var queuedComposerOperations: [SessionQueuedOperation] {
+        sessionSettings.queuedOperations
+    }
+
+    /// Stable turn ids proven by a completed queue receipt.
+    ///
+    /// A running or accepted response is absent here. Views call
+    /// ``consumeProvenTurnReceipt(for:)`` after applying one exactly once.
+    private(set) var provenTurnReceipts: [SessionOperationID: String] = [:]
+
+    func consumeProvenTurnReceipt(
+        for operationID: SessionOperationID,
+    ) -> String? {
+        provenTurnReceipts.removeValue(forKey: operationID)
+    }
+
+    /// The shared pending/confirmed/query state for the selected conversation.
+    var sessionSettingsPhase: SessionSettingsAuthorityPhase {
+        sessionSettings.phase
+    }
+
+    /// The cached host/agent capability for the selected session.
+    var sessionSettingsCapability: RemoteFeatureCapability {
+        sessionSettings.settingsCapability
+    }
+
+    /// The cached durable-queue capability for the selected session.
+    var sessionQueueCapability: RemoteFeatureCapability {
+        sessionSettings.queueCapability
+    }
+
+    /// Project `host.info` capability names into the selected scoped cache.
+    func updateSessionFeatureCapabilities(
+        settings: RemoteFeatureCapability,
+        queue: RemoteFeatureCapability,
+    ) async {
+        guard let sessionId = selectedSessionId,
+              let scope = sessionSettingsScope(for: sessionId) else {
+            return
+        }
+        await sessionSettings.updateCapabilities(
+            scope: scope,
+            capabilities: SessionFeatureCapabilities(
+                settings: settings,
+                queue: queue,
+            ),
+        )
+    }
+
+    /// Enqueue a remote composer send without transmitting it.
+    ///
+    /// Bytes are copied from the transient composer draft into an app-owned
+    /// durable file before the operation is written. Hypatia's composer should
+    /// treat a non-`nil` result as locally queued, not as a proven handoff.
+    func enqueueComposerMessage(
+        text: String,
+        attachments drafts: [AttachmentDraft],
+        sessionId: String,
+        mode: PromptMode = .queue,
+    ) async -> SessionQueuedMessage? {
+        guard !isLocalAgentMode,
+              let scope = sessionSettingsScope(for: sessionId) else {
+            return nil
+        }
+        switch sessionQueueCapability {
+        case .hostMissing:
+            lastError = String(localized: "Update AGI Mizar on the computer to use the durable send queue.")
+            return nil
+        case .agentUnsupported:
+            lastError = String(localized: "This agent does not support the durable send queue.")
+            return nil
+        case .supported, .unknown:
+            break
+        }
+        guard let configuration = sessionSettings.enqueueConfiguration,
+              let revision = sessionSettings.enqueueExpectedRevision else {
+            lastError = String(localized: "The computer has not provided the settings needed to queue this message.")
+            return nil
+        }
+        guard !text.isEmpty || !drafts.isEmpty else { return nil }
+
+        var storedURLs: [URL] = []
+        do {
+            let attachments = try drafts.map { draft in
+                let attachment = try persistQueuedAttachment(draft)
+                storedURLs.append(URL(fileURLWithPath: attachment.localReference))
+                return attachment
+            }
+            let message = try await sessionSettings.enqueueMessage(
+                scope: scope,
+                text: text,
+                expectedRevision: revision,
+                expectedTurnConfig: configuration,
+                attachments: attachments,
+                mode: mode,
+            )
+            startSessionQueuePump()
+            return message
+        } catch {
+            for url in storedURLs {
+                try? FileManager.default.removeItem(at: url)
+            }
+            lastError = String(localized: "The message could not be queued durably.")
+            log.add(.request, "composer enqueue failed: \(String(describing: error))")
+            return nil
+        }
+    }
+
+    /// Cancel a locally queued send and keep its editable draft.
+    func cancelQueuedComposerMessage(
+        _ operationID: SessionOperationID,
+        sessionId: String,
+    ) async -> Bool {
+        guard !isLocalAgentMode,
+              let scope = sessionSettingsScope(for: sessionId) else {
+            return false
+        }
+        do {
+            _ = try await sessionSettings.cancelQueuedMessage(
+                scope: scope,
+                operationID: operationID,
+            )
+            return true
+        } catch {
+            lastError = String(localized: "The queued message could not be cancelled.")
+            return false
+        }
+    }
+
+    /// Resume a queue item that is waiting only for explicit confirmation.
+    func resumeQueuedComposerMessage(
+        _ operationID: SessionOperationID,
+        sessionId: String,
+    ) async -> Bool {
+        guard !isLocalAgentMode,
+              let scope = sessionSettingsScope(for: sessionId) else {
+            return false
+        }
+        do {
+            _ = try await sessionSettings.resumeQueuedMessage(
+                scope: scope,
+                operationID: operationID,
+            )
+            return true
+        } catch {
+            lastError = String(localized: "The queued message is waiting for another decision.")
+            return false
+        }
+    }
+
+    /// Read the current settings authority for a conflict without changing the
+    /// queued operation. Hypatia presents this value before asking for a choice.
+    func revalidateSessionPermission(
+        operationID: SessionOperationID,
+        sessionId: String,
+    ) async -> SessionObservedSettings? {
+        guard !isLocalAgentMode,
+              let connection,
+              let scope = sessionSettingsScope(for: sessionId) else {
+            return nil
+        }
+        let rpc = SessionSettingsRPC { method, payload in
+            try await connection.request(method, payload: payload)
+        }
+        return await sessionSettings.observePendingPermission(
+            scope: scope,
+            operationID: operationID,
+            rpc: rpc,
+        )?.observed
+    }
+
+    /// Build the explicit permission review shown by Hypatia's UI.
+    func reviewQueuedPermission(
+        operationID: SessionOperationID,
+        sessionId: String,
+    ) async -> SessionPermissionReviewProjection? {
+        guard let scope = sessionSettingsScope(for: sessionId),
+              let operation = await sessionSettings.operation(
+                  scope: scope,
+                  operationID: operationID,
+              ),
+              let observed = await revalidateSessionPermission(
+                  operationID: operationID,
+                  sessionId: sessionId,
+              ) else {
+            return nil
+        }
+
+        let localConfiguration: SessionTurnConfiguration
+        let canRetryLocal: Bool
+        switch operation.kind {
+        case .updateSettings(let configuration, _):
+            localConfiguration = configuration
+            if case .paused(.permissionVerificationRequired) = operation.state {
+                canRetryLocal = true
+            } else {
+                canRetryLocal = false
+            }
+        case .sendMessage(_, let snapshot, _, _, _, _):
+            localConfiguration = snapshot
+            canRetryLocal = false
+        case .createSession, .stopRun:
+            return nil
+        }
+
+        switch operation.state {
+        case .paused(.permissionVerificationRequired), .conflict:
+            break
+        case .paused:
+            // A downgrade is not a revalidation conflict. The UI must offer
+            // "send under current permission" or "cancel" explicitly.
+            break
+        default:
+            return nil
+        }
+        return SessionPermissionReviewProjection(
+            operationID: operationID,
+            localConfiguration: localConfiguration,
+            observed: observed,
+            canAdoptObserved: true,
+            canRetryLocalAtObservedRevision: canRetryLocal,
+            canCancel: true,
+        )
+    }
+
+    /// Apply the person's explicit permission decision and restart the pump.
+    func resolveSessionPermission(
+        operationID: SessionOperationID,
+        sessionId: String,
+        action: SessionPermissionResolutionAction,
+    ) async -> Bool {
+        guard !isLocalAgentMode,
+              let scope = sessionSettingsScope(for: sessionId) else {
+            return false
+        }
+        let rpc: SessionSettingsRPC?
+        if case .cancel = action {
+            rpc = nil
+        } else {
+            guard let connection else { return false }
+            rpc = SessionSettingsRPC { method, payload in
+                try await connection.request(method, payload: payload)
+            }
+        }
+        do {
+            _ = try await sessionSettings.resolvePermissionAction(
+                scope: scope,
+                operationID: operationID,
+                action: action,
+                rpc: rpc,
+            )
+            startSessionQueuePump()
+            return true
+        } catch {
+            lastError = String(localized: "The permission decision could not be saved.")
+            return false
+        }
+    }
+
+    /// Upload one attachment and persist the host's verified reference.
+    ///
+    /// This does not dispatch the prompt. The queue remains unsubmittable until
+    /// every attachment has an uploaded state.
+    func uploadQueuedAttachment(
+        operationID: SessionOperationID,
+        attachmentID: String,
+        sessionId: String,
+        progress: (@Sendable (Double) -> Void)? = nil,
+    ) async -> Bool {
+        guard !isLocalAgentMode,
+              let scope = sessionSettingsScope(for: sessionId),
+              let operation = queuedComposerOperations.first(where: {
+                  $0.id == operationID && $0.scope == scope
+              }),
+              case .sendMessage(_, _, _, _, let attachments, _) = operation.kind,
+              let attachment = attachments.first(where: {
+                  $0.id == attachmentID
+              }) else {
+            return false
+        }
+        guard let fileURL = queuedAttachmentURL(attachment),
+              let data = try? Data(contentsOf: fileURL) else {
+            lastError = String(localized: "That queued attachment is no longer available.")
+            return false
+        }
+        do {
+            try await sessionSettings.markQueuedAttachmentUploading(
+                scope: scope,
+                operationID: operationID,
+                attachmentID: attachmentID,
+            )
+            let ref = try await uploadAttachment(
+                data: data,
+                kind: attachment.kind,
+                name: attachment.name,
+                mediaType: attachment.mediaType,
+                sessionId: sessionId,
+                progress: progress,
+            )
+            try await sessionSettings.recordQueuedAttachmentUploaded(
+                scope: scope,
+                operationID: operationID,
+                attachmentID: attachmentID,
+                ref: ref,
+            )
+            return true
+        } catch {
+            let code = (error as? MizarError)?.code ?? "UPLOAD_FAILED"
+            try? await sessionSettings.recordQueuedAttachmentUploadFailure(
+                scope: scope,
+                operationID: operationID,
+                attachmentID: attachmentID,
+                code: code,
+            )
+            lastError = String(localized: "That attachment could not be uploaded.")
+            return false
+        }
+    }
+
+    /// Write `submitting` before the queue worker invokes the host.
+    ///
+    /// The caller must not call `session.prompt` or enqueue a second attempt if
+    /// this returns `nil`.
+    func prepareQueuedComposerMessage(
+        _ operationID: SessionOperationID,
+        sessionId: String,
+    ) async -> SessionQueuedOperation? {
+        guard !isLocalAgentMode,
+              let scope = sessionSettingsScope(for: sessionId) else {
+            return nil
+        }
+        do {
+            return try await sessionSettings.prepareQueuedMessage(
+                scope: scope,
+                operationID: operationID,
+            )
+        } catch {
+            lastError = String(localized: "The queued message is waiting for another decision.")
+            return nil
+        }
+    }
+
+    /// Persist the host receipt after the queue worker gets an authoritative
+    /// accepted, query-only or rejected result.
+    func recordQueuedComposerResult(
+        _ result: SessionHostResult,
+        operationID: SessionOperationID,
+        sessionId: String,
+    ) async -> Bool {
+        guard !isLocalAgentMode,
+              let scope = sessionSettingsScope(for: sessionId) else {
+            return false
+        }
+        do {
+            try await sessionSettings.recordQueuedMessageResult(
+                scope: scope,
+                operationID: operationID,
+                result: result,
+            )
+            return true
+        } catch {
+            lastError = String(localized: "The queued message result could not be saved.")
+            return false
+        }
+    }
+
+    /// Build the exact pre-session/post-session operation-status payload.
+    ///
+    /// A self-host-auth request without a session must name the authenticated
+    /// engine. The caller uses the engine identity, never the surface-qualified
+    /// cache agent id.
+    func sessionOperationStatusPayload(
+        operationID: SessionOperationID,
+        sessionId: String?,
+    ) -> JSONValue? {
+        SessionSettingsController.operationStatusPayload(
+            operationID: operationID,
+            sessionId: sessionId,
+            engineId: engineScope?.rawValue ?? host?.engine,
+        )
+    }
+
+    /// Advance the selected conversation's durable queue by one serial step.
+    func runSessionQueuePump() async -> SessionQueueRunOutcome {
+        guard !isLocalAgentMode else { return .noWork }
+        // A cold launch can select the restored conversation before the account
+        // session or host.info exists. Stopping here drops a message that was
+        // saved offline. Wait and try again once those facts arrive.
+        guard let connection,
+              let sessionId = selectedSessionId,
+              let scope = sessionSettingsScope(for: sessionId) else {
+            return .deferred
+        }
+        if sessionQueueCapability == .unknown {
+            _ = await loadSessionFeatureCapabilities()
+        }
+        if sessionQueueCapability == .unknown {
+            return .deferred
+        }
+        let outcome = await sessionQueueRunner.run(
+            scope: scope,
+            rpc: MizarConnectionSessionQueueRPC(connection: connection),
+            settingsCapability: sessionSettingsCapability,
+            queueCapability: sessionQueueCapability,
+        )
+        if case .accepted(let operationID, let turnID?) = outcome {
+            provenTurnReceipts[operationID] = turnID
+        }
+        return outcome
+    }
+
+    /// Resume a create submitted by an earlier process and bind its draft once.
+    @discardableResult
+    func recoverSubmittedSessionCreates() async -> Bool {
+        guard !isLocalAgentMode,
+              let connection,
+              let agent = sessionSettingsScope(for: "__new__")?.agent,
+              let engineId = engineScope?.rawValue ?? host?.engine else {
+            return false
+        }
+        let outcome = await sessionCreateRecoveryRunner.run(
+            agent: agent,
+            engineId: engineId,
+            rpc: MizarConnectionSessionQueueRPC(connection: connection),
+        )
+        guard case .recovered(let draft, let target) = outcome else {
+            return false
+        }
+        await sessionSettings.focus(scope: target)
+        if sessionSettings.queuedOperations.isEmpty {
+            let settingsRPC = SessionSettingsRPC { method, payload in
+                try await connection.request(method, payload: payload)
+            }
+            _ = await sessionSettings.refreshFromAuthority(
+                scope: target,
+                rpc: settingsRPC,
+                supportsSettingsV1: sessionSettingsCapability != .hostMissing
+                    && sessionSettingsCapability != .agentUnsupported,
+            )
+            if let revision = sessionSettings.confirmedRevision,
+               let expected = sessionSettings.confirmedConfiguration
+                ?? sessionSettings.pendingConfiguration {
+                _ = try? await sessionSettings.enqueueMessage(
+                    scope: target,
+                    text: draft.text,
+                    expectedRevision: revision,
+                    expectedTurnConfig: expected,
+                )
+            }
+        }
+        let cwd = draft.workspacePath
+            ?? sessions.first(where: { $0.sessionId == target.sessionId })?.cwd
+            ?? ""
+        adoptCreatedSession(
+            target.sessionId,
+            cwd: cwd,
+            keeping: hostSessions,
+            workspaces: workspaces,
+        )
+        pendingFirstPrompt[target.sessionId] = draft.text
+        selectedSessionId = target.sessionId
+        startSessionQueuePump()
+        return true
+    }
+
+    /// Keep one serial pump alive while the selected conversation has work.
+    func startSessionQueuePump() {
+        guard sessionQueuePumpTask == nil else { return }
+        sessionQueuePumpTask = Task { [weak self] in
+            guard let self else { return }
+            defer { sessionQueuePumpTask = nil }
+            while !Task.isCancelled {
+                let outcome = await runSessionQueuePump()
+                switch outcome {
+                case .noWork, .unsupported, .rejected:
+                    return
+                case .accepted:
+                    continue
+                case .waiting, .queryOnly, .deferred:
+                    do {
+                        try await Task.sleep(for: .seconds(1))
+                    } catch {
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    func stopSessionQueuePump() {
+        sessionQueuePumpTask?.cancel()
+        sessionQueuePumpTask = nil
+    }
+
+    /// Decode one operation receipt. Only a completed receipt exposes a
+    /// confirmed turn id.
+    nonisolated static func decodeSessionOperationReceipt(
+        _ value: JSONValue,
+    ) -> SessionOperationReceipt? {
+        try? value.decoded(as: SessionOperationReceipt.self)
+    }
+
+    private func persistQueuedAttachment(
+        _ draft: AttachmentDraft,
+    ) throws -> SessionQueuedAttachment {
+        let base = FileManager.default.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+        ).first ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        let directory = base.appendingPathComponent(
+            "MizarQueuedAttachments",
+            isDirectory: true,
+        )
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+        )
+        let id = UUID().uuidString.lowercased()
+        let file = directory.appendingPathComponent(id)
+        try draft.data.write(to: file, options: .atomic)
+        return SessionQueuedAttachment(
+            id: id,
+            localReference: file.path,
+            kind: draft.kind,
+            name: draft.name,
+            mediaType: draft.mediaType,
+        )
+    }
+
+    private func queuedAttachmentURL(
+        _ attachment: SessionQueuedAttachment,
+    ) -> URL? {
+        let base = FileManager.default.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+        ).first ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        let directory = base.appendingPathComponent(
+            "MizarQueuedAttachments",
+            isDirectory: true,
+        ).standardizedFileURL
+        let target = URL(
+            fileURLWithPath: attachment.localReference,
+        ).standardizedFileURL
+        guard target.path.hasPrefix(directory.path + "/") else { return nil }
+        return target
+    }
 
     // MARK: - Skills the computer's agents have
 
@@ -1546,6 +2157,294 @@ final class AppModel {
         return HostTag(hostId: hostId, epoch: connectionEpoch)
     }
 
+    /// The complete identity required by durable session settings.
+    ///
+    /// This deliberately remains available while the socket is down: a local
+    /// choice made offline must still be filed under the machine, account,
+    /// server and agent to which it belongs.
+    private func sessionSettingsScope(
+        for sessionId: String,
+    ) -> RemoteSessionScope? {
+        let cleanSession = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSession.isEmpty else { return nil }
+
+        let serverMode: RemoteServerMode
+        let canonicalOrigin: String
+        let accountId: String?
+        if isLocalAgentMode {
+            serverMode = .local
+            canonicalOrigin = RemoteServerScope.localOrigin
+            accountId = nil
+        } else {
+            switch serverSelection.mode {
+            case .official:
+                serverMode = .official
+                canonicalOrigin = RemoteServerScope.officialOrigin
+                guard let id = account.session?.profile.id else { return nil }
+                accountId = id
+            case .selfHosted:
+                serverMode = .selfHosted
+                guard let origin = selfHostedOrigin else { return nil }
+                canonicalOrigin = origin
+                accountId = nil
+            }
+        }
+
+        let welcomeHostId = welcome?.hostId
+        let pairedHostId = host?.hostId
+        var canonicalPairedHostId = serverMode == .official ? nil : pairedHostId
+        if serverMode == .official,
+           let directoryDeviceId = host?.deviceId,
+           let accountId {
+            let binding = OnboardingCanonicalHostMap.canonicalHostId(
+                accountId: accountId,
+                directoryDeviceId: directoryDeviceId,
+            ) ?? host.flatMap {
+                LiveActivityHostIdentityStore.shared.binding(for: $0)?.canonicalHostId
+            }
+            if let welcomeHostId, let binding, welcomeHostId != binding {
+                return nil
+            }
+            if let binding { canonicalPairedHostId = binding }
+        }
+        if let welcomeHostId,
+           let canonicalPairedHostId,
+           welcomeHostId != canonicalPairedHostId {
+            return nil
+        }
+        guard let hostId = welcomeHostId ?? canonicalPairedHostId
+                ?? (isLocalAgentMode ? Self.localHostId : nil) else {
+            return nil
+        }
+        let sessionRow = hostSessions.first(where: { $0.sessionId == cleanSession })
+            ?? sessions.first(where: { $0.sessionId == cleanSession })
+        // A session id with no agent prefix belongs to a host that fronts one
+        // agent. This app's single-agent computers, including the older plugin
+        // and the UI fixture, are DSH. A prefixed id (`codex:…`, `claude:…`)
+        // still names its own agent and is not rewritten here.
+        let agentId = sessionRow?.namedEngine
+            ?? host?.engine
+            ?? engineScope?.rawValue
+            ?? AgentEngine.dsh.rawValue
+        guard let agent = RemoteAgentScope(
+            serverMode: serverMode,
+            canonicalOrigin: canonicalOrigin,
+            accountId: accountId,
+            hostId: hostId,
+            agentId: agentId,
+        ) else {
+            return nil
+        }
+        return RemoteSessionScope(agent: agent, sessionId: cleanSession)
+    }
+
+    private func conversationCache(
+        for sessionId: String,
+    ) -> (any ConversationCache)? {
+        if let agent = sessionSettingsScope(for: sessionId)?.agent,
+           let server = agent.serverScope,
+           let scope = RemoteStorageScope(
+               server: server,
+               hostId: agent.hostId,
+               agentId: agent.agentId,
+           ) {
+            return ScopedConversationCache(
+                base: conversations,
+                scope: scope,
+                legacyIndexStore: isLocalAgentMode ? nil : indexStore,
+                legacyBindings: isLocalAgentMode ? [] : legacyHostBindingsForStorage(),
+                currentHostEngine: agent.agentId,
+            )
+        }
+        // A direct pairing has a computer and no account. Its history is this
+        // phone's own copy, filed by session id. A signed-in account uses the
+        // scoped store above and does not reach this fallback.
+        guard directPairingStoresUnscoped else { return nil }
+        return conversations
+    }
+
+    private func conversationCacheForCurrentAgent() -> (any ConversationCache)? {
+        if let agent = sessionSettingsScope(for: "__scope__")?.agent,
+           let server = agent.serverScope,
+           let scope = RemoteStorageScope(
+               server: server,
+               hostId: agent.hostId,
+               agentId: agent.agentId,
+           ) {
+            return ScopedConversationCache(
+                base: conversations,
+                scope: scope,
+                legacyIndexStore: isLocalAgentMode ? nil : indexStore,
+                legacyBindings: isLocalAgentMode ? [] : legacyHostBindingsForStorage(),
+                currentHostEngine: agent.agentId,
+            )
+        }
+        guard directPairingStoresUnscoped else { return nil }
+        return conversations
+    }
+
+    /// Whether this paired computer has no remote storage scope to use.
+    ///
+    /// A verified official computer and a self-hosted origin both build a scope
+    /// before this is asked. A pairing code does not: the phone has the computer
+    /// and nowhere else to keep its history. A canonical id that disagrees with
+    /// the computer is a refusal, so this does not open another computer's files.
+    private var directPairingStoresUnscoped: Bool {
+        guard !isLocalAgentMode,
+              serverSelection.mode == .official,
+              let host
+        else { return false }
+        guard let accountId = account.session?.profile.id else { return true }
+        let bound = [host.hostId, host.deviceId].contains { directoryId in
+            OnboardingCanonicalHostMap.canonicalHostId(
+                accountId: accountId,
+                directoryDeviceId: directoryId,
+            ) != nil
+        }
+        return !bound
+    }
+
+    /// Every known pairing, read as evidence for unscoped-cache migration.
+    ///
+    /// Official aliases come only from the exact signed-in account's verified
+    /// map. Passing another account's map, or guessing an origin from a direct
+    /// address, would make the proof weaker rather than stronger.
+    private func legacyHostBindingsForStorage() -> [LegacyHostBinding] {
+        let accountId = account.session?.profile.id
+        var canonicalHostIds: [String: String] = [:]
+        if let accountId {
+            for paired in hosts {
+                for directoryId in [paired.hostId, paired.deviceId] {
+                    guard let canonical = OnboardingCanonicalHostMap.canonicalHostId(
+                        accountId: accountId,
+                        directoryDeviceId: directoryId,
+                    ) else { continue }
+                    canonicalHostIds[directoryId] = canonical
+                }
+            }
+        }
+        return ScopedRemoteLegacyEvidence.hostBindings(
+            pairedHosts: hosts,
+            officialAccountId: accountId,
+            officialCanonicalHostIds: canonicalHostIds,
+        )
+    }
+
+    /// The stored last-opened id, only when it names exactly one host on the
+    /// exact current server.
+    ///
+    /// An ambiguous or absent value is left exactly as stored: overwriting it
+    /// with the fallback machine would turn "I cannot tell which one this was"
+    /// into a false memory.
+    private func uniquelyScopedLastOpenedHostId() -> String? {
+        guard let stored = LastOpenedHostStore.stored() else { return nil }
+        let accountId = isSelfHosted ? nil : account.session?.profile.id
+        let matches = hostsOnCurrentServer.filter { paired in
+            if paired.hostId == stored { return true }
+            guard let accountId else { return false }
+            return OnboardingCanonicalHostMap.canonicalHostId(
+                accountId: accountId,
+                directoryDeviceId: paired.deviceId,
+            ) == stored
+        }
+        return matches.count == 1 ? matches[0].hostId : nil
+    }
+
+    private func sessionIndexStore(
+        for hostId: String,
+    ) -> (any SessionIndexStore)? {
+        let server: RemoteServerScope?
+        if isLocalAgentMode {
+            server = RemoteServerScope(
+                serverMode: .local,
+                canonicalOrigin: RemoteServerScope.localOrigin,
+            )
+        } else {
+            switch serverSelection.mode {
+            case .official:
+                if let accountId = account.session?.profile.id {
+                    server = RemoteServerScope(
+                        serverMode: .official,
+                        canonicalOrigin: RemoteServerScope.officialOrigin,
+                        accountId: accountId,
+                    )
+                } else {
+                    server = nil
+                }
+            case .selfHosted:
+                server = selfHostedOrigin.flatMap {
+                    RemoteServerScope(
+                        serverMode: .selfHosted,
+                        canonicalOrigin: $0,
+                    )
+                }
+            }
+        }
+        if let server,
+           let agentId = engineScope?.rawValue ?? host?.engine,
+           let scope = RemoteStorageScope(
+               server: server,
+               hostId: hostId,
+               agentId: agentId,
+           ) {
+            return ScopedSessionIndexStore(
+                base: indexStore,
+                scope: scope,
+                provenLegacyHostId: isLocalAgentMode ? Self.localHostId : nil,
+                legacyBindings: isLocalAgentMode ? [] : legacyHostBindingsForStorage(),
+            )
+        }
+        // Same direct pairing as the conversation fallback. The index is still
+        // filed under the computer's own id, which is what a relaunch reads.
+        guard directPairingStoresUnscoped, host?.hostId == hostId else { return nil }
+        return indexStore
+    }
+
+    private func loadScopedConversation(
+        _ sessionId: String,
+    ) async -> CachedConversation? {
+        guard let cache = conversationCache(for: sessionId) else { return nil }
+        return await cache.load(sessionId: sessionId)
+    }
+
+    private func updateScopedConversation(
+        _ sessionId: String,
+        _ transform: @Sendable (CachedConversation?) -> CachedConversation,
+    ) async -> CachedConversation {
+        guard let cache = conversationCache(for: sessionId) else {
+            return transform(nil)
+        }
+        return await cache.update(sessionId: sessionId, transform)
+    }
+
+    /// Bind the account directory row to the canonical host id after this
+    /// directory-minted token has completed a handshake.
+    private func rememberVerifiedCanonicalHost(
+        _ host: PairedHost,
+        welcome: WelcomeFrame,
+    ) {
+        guard !isLocalAgentMode,
+              serverSelection.mode == .official,
+              let accountId = account.session?.profile.id,
+              account.desktops.contains(where: {
+                  $0.deviceId == host.deviceId
+              }) else {
+            return
+        }
+        guard OnboardingCanonicalHostMap.remember(
+            accountId: accountId,
+            directoryDeviceId: host.deviceId,
+            canonicalHostId: welcome.hostId,
+        ) else {
+            log.add(
+                .connection,
+                "canonical host binding conflicts for \(host.deviceId)",
+            )
+            return
+        }
+        focusSessionInfo()
+    }
+
     /// The id host-scoped caches are filed under while the on-device agent is
     /// connected. Never sent anywhere; it only has to be stable and not collide
     /// with a pairing.
@@ -1574,6 +2473,12 @@ final class AppModel {
         let subscription = SubscriptionController(store: subscriptionStore)
         self.account = account
         self.subscription = subscription
+        #if DEBUG
+        // Before the Live Activity controller. A system relaunch has no
+        // arguments, and it only keeps this process's login skip if the flag
+        // is already on disk when that process starts.
+        RootView.flushDebugLaunchFlags()
+        #endif
         self.liveActivity = LiveActivityController(settings: settings, log: log)
         // The Live Activity's token, as the controller obtains and forgets it.
         // `queue: .main` is the delivery this observer needs -- the notification is
@@ -1653,6 +2558,87 @@ final class AppModel {
         // a socket to an official relay first.
         serverSelection = settings.values.serverSelection
         Self.applyCustomOrigin(settings.values.serverSelection)
+        if Self.launchResetsCache {
+            // Synchronous defaults first: Root's `@AppStorage` reads them as
+            // the view appears, which is after this initializer returns and
+            // before the guide can write a new completion. The durable queue
+            // is removed here too, before its actor restores the journal.
+            launchResetFinished = false
+            Self.clearLaunchResetDefaults()
+            Self.clearDurableSessionJournal()
+            serverSelection = .official
+            launchResetTask = Task { [conversations, indexStore, credentials] in
+                await conversations.clear()
+                await indexStore.clear()
+                // Pairings are stored data too. A fresh start that left the
+                // keychain in place would reopen the previous run's computer
+                // beside the one this launch pairs, and the list would draw
+                // the same host id twice.
+                try? await credentials.clear()
+                self.launchResetFinished = true
+                self.log.add(
+                    .cache,
+                    "starting from nothing: stored conversations and index cleared",
+                )
+            }
+        }
+    }
+
+    /// Wait until the one-time debug wipe has finished, if this launch has one.
+    func waitForLaunchReset() async {
+        await launchResetTask?.value
+    }
+
+    /// Drop the stored guide, drafts and server choice once per fresh start.
+    ///
+    /// The conversation stores are cleared by the task started in `init`. This
+    /// method is the part that has to be true before Root decides whether the
+    /// guide is already complete.
+    private static func clearLaunchResetDefaults() {
+        for key in UserDefaults.standard.dictionaryRepresentation().keys
+        where key.hasPrefix("lastSession.")
+            || key.hasPrefix("mizar.draft.")
+            || key.hasPrefix("mizar.onboarding.canonicalHost.") {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        for key in [
+            "mizar.onboarding.done",
+            "mizar.onboarding.started",
+            "mizar.onboarding.version",
+            "mizar.onboarding.location",
+            "mizar.permissionsAsked",
+        ] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+    }
+
+    /// Drop the durable send journal before any screen can restore it.
+    ///
+    /// A fresh start already throws away conversations. A queued message for
+    /// one of those conversations is the same store: leaving it makes the next
+    /// launch offer a send the operator no longer has a conversation for.
+    private static func clearDurableSessionJournal() {
+        guard let base = FileManager.default.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+        ).first else { return }
+        var paths = [
+            base.appendingPathComponent("MizarSessionOutbox", isDirectory: true),
+            base.appendingPathComponent("MizarQueuedAttachments", isDirectory: true),
+        ]
+        // The on-device agent's folders live in Documents, outside the defaults
+        // wipe. A fresh start that left them would reopen a workspace named in
+        // whatever language created it, and the next launch would treat that
+        // folder as the operator's work.
+        if let documents = FileManager.default.urls(
+            for: .documentDirectory,
+            in: .userDomainMask,
+        ).first {
+            paths.append(documents.appendingPathComponent("LocalAgent", isDirectory: true))
+        }
+        for url in paths {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     /// Read what this phone already knows and make the island match it.
@@ -2108,7 +3094,12 @@ final class AppModel {
             log.add(.cache, "index: read for \(hostId) abandoned, that machine is no longer open")
             return
         }
-        guard let stored = await indexStore.load(hostId: hostId) else {
+        guard let indexes = sessionIndexStore(for: hostId) else {
+            hasStoredIndex = false
+            log.add(.cache, "index: no exact server scope for \(hostId)")
+            return
+        }
+        guard let stored = await indexes.load(hostId: hostId) else {
             hasStoredIndex = false
             log.add(.cache, "index: nothing stored for this machine yet")
             return
@@ -2159,6 +3150,7 @@ final class AppModel {
     /// mixture of that and something this app inferred.
     private func persistIndex() async {
         guard let hostId = host?.hostId else { return }
+        guard let indexes = sessionIndexStore(for: hostId) else { return }
         // Overlay titles are inferred from a letter. They stay on screen, and
         // they stay out of the index: the next launch must not treat them as
         // something the host said.
@@ -2169,7 +3161,7 @@ final class AppModel {
             "index: wrote \(hostSessions.count) sessions, \(hostTitles.count) titles"
                 + (workspaces.map { ", \($0.count) workspaces" } ?? ", no workspace list"),
         )
-        await indexStore.save(
+        await indexes.save(
             SessionIndex(
                 hostId: hostId,
                 sessions: hostSessions,
@@ -2261,8 +3253,8 @@ final class AppModel {
                 kept.append(host)
                 continue
             }
-            try? await credentials.remove(hostId: host.hostId)
-            await indexStore.remove(hostId: host.hostId)
+            try? await credentials.remove(host)
+            await sessionIndexStore(for: host.hostId)?.remove(hostId: host.hostId)
             agentSkillStore.delete(hostId: host.hostId)
             UserDefaults.standard.removeObject(forKey: "lastSession.\(host.hostId)")
             UserDefaults.standard.removeObject(forKey: Self.usageCacheKey(host.hostId))
@@ -2330,6 +3322,7 @@ final class AppModel {
     func start() async {
         guard !hasStarted else { return }
         hasStarted = true
+        await waitForLaunchReset()
         #if DEBUG
         // A shared phone, or a reviewer account with a pairing left over from
         // somebody else's account, cannot reach Settings to unpair: the shell
@@ -2363,40 +3356,25 @@ final class AppModel {
                     : "off: \(suppressed.map(\.rawValue).sorted().joined(separator: ", "))")
                 + "; live activity \(settings.values.liveActivitiesEnabled ? "on" : "off")",
         )
-        if Self.launchResetsCache {
-            // Before the first read, not after: everything below loads what is
-            // stored, so this is the only place where "start empty" can be true.
-            //
-            // Both stores, because "start from nothing" is a claim about the
-            // whole app: leaving the index behind would show a fixture's session
-            // list under a fresh install's pairing.
-            await conversations.clear()
-            await indexStore.clear()
-            // The remembered window is app state too. A "start from nothing"
-            // launch that kept it would reopen the previous test's session and
-            // measure a conversation where the test asked for the home page.
-            for key in UserDefaults.standard.dictionaryRepresentation().keys
-            where key.hasPrefix("lastSession.") || key.hasPrefix("mizar.draft.") {
-                UserDefaults.standard.removeObject(forKey: key)
+        if let adopted = host, phase == .ready {
+            // The guide already projected this computer from its saved first
+            // screen. A later launch preference must not replace it with the
+            // most recently paired machine, and a failed dial must not take
+            // the cached screen down.
+            log.add(.cache, "onboarding: keeping projected first screen \(adopted.hostId)")
+            if connection == nil, !adopted.deviceToken.isEmpty {
+                do {
+                    try await connect(using: adopted)
+                } catch {
+                    host = adopted
+                    phase = .ready
+                    log.add(
+                        .connection,
+                        "onboarding: dial failed; cached first screen stays \(adopted.hostId)",
+                    )
+                }
             }
-            // The guide's own state, and the flag that says the phone asked
-            // for its permissions. A "start from nothing" launch that kept
-            // them would be a phone that has been here before, and the guide
-            // would let a signed-out person walk past the account step.
-            for key in [
-                "mizar.onboarding.done",
-                "mizar.onboarding.started",
-                "mizar.onboarding.version",
-                "mizar.permissionsAsked",
-            ] {
-                UserDefaults.standard.removeObject(forKey: key)
-            }
-            // The server choice is app state too, and it outlives a reinstall
-            // on a simulator because the data container does. A fresh-start
-            // launch that kept a self-hosted relay would run every following
-            // test against a server that is not there.
-            serverSelection = .official
-            log.add(.cache, "starting from nothing: stored conversations and index cleared")
+            return
         }
         if !Self.launchPairingURIs.isEmpty {
             // Every URI, in order, not just the first. A phone that manages two
@@ -2436,9 +3414,12 @@ final class AppModel {
             // dialled. The others stay on disk for a switch back, but opening
             // one here would put this phone on a relay the operator did not
             // choose.
+            let currentHosts = hostsOnCurrentServer
+            let storedLastOpenedId = LastOpenedHostStore.stored()
+            let migratedLastOpenedId = uniquelyScopedLastOpenedHostId()
             guard let stored = HostSelection.preferred(
-                in: hostsOnCurrentServer,
-                lastOpenedId: LastOpenedHostStore.stored(),
+                in: currentHosts,
+                lastOpenedId: migratedLastOpenedId,
             ) else {
                 phase = .unpaired
                 return
@@ -2446,7 +3427,9 @@ final class AppModel {
             host = stored
             // Written back so an install from before this rule starts keeping
             // the memory from the machine it is opening now.
-            LastOpenedHostStore.store(stored.hostId)
+            if storedLastOpenedId == nil || migratedLastOpenedId != nil {
+                LastOpenedHostStore.store(stored.hostId)
+            }
             // The stash pull starts *beside* the dial, not after it. Waiting for
             // the connection would mean waiting for the very thing the pull is
             // there to replace: a computer that is not answering costs a leash
@@ -2667,7 +3650,9 @@ final class AppModel {
     ///
     /// - Parameter hostId: the machine to open.
     func open(hostId: String) async {
-        guard let next = hosts.first(where: { $0.hostId == hostId }) else { return }
+        guard let next = hostsOnCurrentServer.first(where: {
+            $0.hostId == hostId
+        }) ?? hosts.first(where: { $0.hostId == hostId }) else { return }
         // An explicit open supersedes every reconnect decided for the host
         // selection that came before it, including a switch away and back to
         // the same id while an old handshake is still suspended.
@@ -2771,7 +3756,12 @@ final class AppModel {
     ///   - label: the name, or `nil` to fall back to the host's own.
     ///   - hostId: the machine to rename.
     func rename(hostId: String, to label: String?) async {
-        guard let index = hosts.firstIndex(where: { $0.hostId == hostId }) else { return }
+        guard let current = hostsOnCurrentServer.first(where: { $0.hostId == hostId })
+                ?? hosts.first(where: { $0.hostId == hostId }),
+              let index = hosts.firstIndex(where: {
+                  $0.credentialStorageIdentity == current.credentialStorageIdentity
+              })
+        else { return }
         let trimmed = label?.trimmingCharacters(in: .whitespacesAndNewlines)
         let renamed = hosts[index].renamed(to: (trimmed?.isEmpty ?? true) ? nil : trimmed)
         hosts[index] = renamed
@@ -2783,12 +3773,16 @@ final class AppModel {
     /// Forget one machine, leaving the others paired.
     /// - Parameter hostId: the machine to forget.
     func forget(hostId: String) async {
-        guard let forgottenHost = hosts.first(where: { $0.hostId == hostId }) else { return }
+        guard let forgottenHost = hostsOnCurrentServer.first(where: {
+            $0.hostId == hostId
+        }) ?? hosts.first(where: { $0.hostId == hostId }) else { return }
         revokeLiveActivityAuthorization(for: [hostId])
-        hosts.removeAll { $0.hostId == hostId }
+        hosts.removeAll {
+            $0.credentialStorageIdentity == forgottenHost.credentialStorageIdentity
+        }
         let state = multiHostLiveActivity.forget(hostId: hostId)
         aggregateLiveActivityState = state
-        try? await credentials.remove(hostId: hostId)
+        try? await credentials.remove(forgottenHost)
         if !isLocalAgentMode, settings.values.liveActivitiesEnabled {
             await liveActivity.refresh(state: state)
         }
@@ -2806,7 +3800,7 @@ final class AppModel {
         // The machine is gone, so what this phone remembers of it is gone too.
         // Leaving it would show one computer's sessions under another's name the next
         // time somebody paired a machine that reused the id.
-        await indexStore.remove(hostId: hostId)
+        await sessionIndexStore(for: hostId)?.remove(hostId: hostId)
         agentSkillStore.delete(hostId: hostId)
         // Letters pulled for this machine describe turns of a pairing that no
         // longer exists; the next host to reuse the id must not inherit them.
@@ -2917,7 +3911,10 @@ final class AppModel {
         } else {
             UserDefaults.standard.set(trimmed, forKey: accountLabelKey(deviceId))
         }
-        if let index = hosts.firstIndex(where: { $0.hostId == deviceId }) {
+        if let index = hosts.firstIndex(where: {
+            $0.hostId == deviceId && $0.baseURL.flatMap(RelayTier.canonicalOrigin)
+                .map({ RelayTier.isPublicRelay($0) }) == true
+        }) {
             let updated = hosts[index].renamed(to: trimmed.isEmpty ? nil : trimmed)
             hosts[index] = updated
             if host?.hostId == deviceId { host = updated }
@@ -2964,12 +3961,14 @@ final class AppModel {
             unpairAtStart: unpairAtStart,
         ) else {
             if forgottenLiveActivityHosts.contains(paired.hostId) {
-                try? await credentials.remove(hostId: paired.hostId)
+                try? await credentials.remove(paired)
             }
             return
         }
         authorizeLiveActivityHost(paired.hostId)
-        if let index = hosts.firstIndex(where: { $0.hostId == paired.hostId }) {
+        if let index = hosts.firstIndex(where: {
+            $0.credentialStorageIdentity == paired.credentialStorageIdentity
+        }) {
             hosts[index] = paired
         } else {
             hosts.append(paired)
@@ -2977,8 +3976,104 @@ final class AppModel {
         await open(hostId: paired.hostId)
     }
 
+    /// Open the first durable onboarding snapshot without requiring a socket.
+    ///
+    /// The snapshot has already passed the readiness writer's capability,
+    /// persistence and read-back checks. This method only projects the verified
+    /// data into the existing home cache and host selection. A disconnected
+    /// computer therefore still opens its first screen.
+    @discardableResult
+    func applyOnboardingFirstScreen(
+        _ snapshot: FirstScreenSnapshot,
+        host: PairedHost,
+        fromVerifiedEntry: Bool = false,
+    ) async -> Bool {
+        let identityMatches: Bool
+        switch snapshot.scope.serverMode {
+        case .official:
+            let accountId = snapshot.scope.accountId ?? ""
+            let directoryIds = [host.hostId, host.deviceId]
+            identityMatches = directoryIds.contains(snapshot.scope.hostId)
+                || directoryIds.contains { directoryId in
+                    OnboardingCanonicalHostMap.canonicalHostId(
+                        accountId: accountId,
+                        directoryDeviceId: directoryId,
+                    ) == snapshot.scope.hostId
+                }
+        case .selfHosted:
+            identityMatches = snapshot.scope.hostId == host.hostId
+                || snapshot.scope.hostId == host.deviceId
+        case .local:
+            identityMatches = false
+        }
+        // The typed entry is the row the coordinator already verified. Project
+        // its stored snapshot even when the writable token is empty or a later
+        // read-only check cannot be repeated. An unverified caller still has
+        // to match the snapshot's host.
+        guard !host.hostId.isEmpty else { return false }
+        guard identityMatches || fromVerifiedEntry else { return false }
+
+        if isLocalAgentMode { await leaveLocalAgent() }
+        let changedHost = self.host?.hostId != host.hostId
+        if changedHost {
+            disconnectCurrent(preserveSelection: true)
+        }
+        if let index = hosts.firstIndex(where: { $0.hostId == host.hostId }) {
+            hosts[index] = host
+        } else {
+            hosts.append(host)
+        }
+        if !host.deviceToken.isEmpty {
+            try? await credentials.save(host)
+        }
+        authorizeLiveActivityHost(host.hostId)
+
+        self.host = host
+        mode = .remote
+        // The cached first screen is already the page. A later connect must not
+        // cover it with the first-pairing download.
+        firstLoad = false
+        if changedHost || connection == nil {
+            welcome = nil
+            activeEndpoint = nil
+        }
+        engineScope = AgentEngine(rawValue: snapshot.scope.agentId)
+        surfaceScope = Self.storedSurface(for: host.hostId, engine: engineScope)
+        connectionError = nil
+        linkFailure = nil
+        phase = .ready
+        LastOpenedHostStore.store(host.hostId)
+
+        var index = snapshot.sessionIndex
+        index.hostId = host.hostId
+        await sessionIndexStore(for: host.hostId)?.save(index)
+        hasStoredIndex = !index.sessions.isEmpty
+        sessionsAreKnown = true
+        hostSessions = Self.scoped(index.sessions, to: engineScope)
+        titles.merge(index.titles) { _, stored in stored }
+        workspaces = index.workspaces.map { Self.scoped($0, to: engineScope) }
+        stashOverlayEntries = await stashOverlay.load(hostId: host.hostId)
+        publishMergedSessions()
+
+        if case .supported(let overview) = snapshot.usage {
+            saveCachedUsage(overview, hostId: host.hostId)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.usageCacheKey(host.hostId))
+            usageOverview = nil
+            usageCacheHostId = nil
+            usageCachedAt = nil
+        }
+        log.add(
+            .cache,
+            "onboarding: opened \(host.hostId) from \(index.sessions.count) cached sessions while "
+                + (connection == nil ? "offline" : "online"),
+        )
+        return true
+    }
+
     /// Tear the live connection down without touching what is stored.
     private func disconnectCurrent(preserveSelection: Bool = false) {
+        stopSessionQueuePump()
         if !preserveSelection { historySyncInvalidation &+= 1 }
         if connection != nil { log.add(.connection, "closing the connection") }
         // Every path that drops a connection drops the mode with it: a pairing,
@@ -3641,14 +4736,117 @@ final class AppModel {
             if let read = try? await loggedCall("model.catalog", on: connection, as: ModelCatalog.self) {
                 guard tag == currentTag else { return }
                 modelCatalogState.publish(read, for: tag)
+                if let sessionId = selectedSessionId,
+                   let scope = sessionSettingsScope(for: sessionId) {
+                    await sessionSettings.updateCatalogs(
+                        scope: scope,
+                        modelCatalog: read,
+                    )
+                }
             }
         }
         if permissionCatalog == nil {
             if let read = try? await loggedCall("permissions.catalog", on: connection, as: PermissionCatalog.self) {
                 guard tag == currentTag else { return }
                 permissionCatalogState.publish(read, for: tag)
+                if let sessionId = selectedSessionId,
+                   let scope = sessionSettingsScope(for: sessionId) {
+                    await sessionSettings.updateCatalogs(
+                        scope: scope,
+                        permissionCatalog: read,
+                    )
+                }
             }
         }
+        await refreshOpenSessionAuthority()
+    }
+
+    /// Read capability declarations from `host.info` and cache them under the
+    /// selected session's exact scope.
+    ///
+    /// The engine row has to be `scope.agent.agentId`. Another engine's
+    /// declaration is not evidence for this conversation.
+    @discardableResult
+    private func loadSessionFeatureCapabilities() async -> Bool {
+        guard !isLocalAgentMode,
+              let connection,
+              let tag = currentTag,
+              let sessionId = selectedSessionId,
+              let info = try? await loggedCall(
+                  "host.info",
+                  on: connection,
+                  as: HostInfo.self,
+              ),
+              tag == currentTag,
+              selectedSessionId == sessionId else {
+            return false
+        }
+        let scope = sessionSettingsScope(for: sessionId)
+        let agentId = scope?.agent.agentId
+            ?? engineScope?.rawValue
+            ?? host?.engine
+            ?? AgentEngine.dsh.rawValue
+        if let engines = info.engines, !engines.contains(where: { $0.id == agentId }) {
+            return false
+        }
+        if info.engines == nil, let advertised = info.engine, advertised != agentId {
+            return false
+        }
+        let pluginCapabilities = Set(info.plugin?.capabilities ?? [])
+        let hostSettings = pluginCapabilities.contains("session.settings.v1")
+        let hostQueue = pluginCapabilities.contains("session.queue.v1")
+        let engine = info.engines?.first { $0.id == agentId }
+        let settings = RemoteFeatureCapability.resolve(
+            hostAdvertises: hostSettings,
+            engineSupport: engine?.capabilities?.settings?.supported,
+        )
+        let queue = RemoteFeatureCapability.resolve(
+            hostAdvertises: hostQueue,
+            engineSupport: engine?.capabilities?.queue?.supported,
+        )
+        let capabilities = SessionFeatureCapabilities(settings: settings, queue: queue)
+        sessionSettings.adoptLiveCapabilities(capabilities)
+        if let scope {
+            await sessionSettings.updateCapabilities(scope: scope, capabilities: capabilities)
+        }
+        return true
+    }
+
+    /// Ask the open conversation's computer for its settings revision again.
+    ///
+    /// Session appearance, pull to refresh and "Check again" all come through
+    /// here. A missing socket or an unnamed scope leaves the cached projection
+    /// in place.
+    func refreshSelectedSessionAuthority() async {
+        await refreshOpenSessionAuthority()
+        startSessionQueuePump()
+    }
+
+    /// Read `session.settings.get` for the open conversation and keep the revision.
+    ///
+    /// Called when a session is entered, when the socket is restored, and when
+    /// catalogs are checked again. It does not wait for the queue to already
+    /// hold work. A failed read leaves the cached snapshot and the local
+    /// selection in place. There is no older settings method to fall back to.
+    private func refreshOpenSessionAuthority() async {
+        guard let sessionId = selectedSessionId,
+              await loadSessionFeatureCapabilities(),
+              let scope = sessionSettingsScope(for: sessionId) else {
+            return
+        }
+        guard sessionSettings.settingsCapability == .supported
+            || sessionSettings.settingsCapability == .unknown else {
+            return
+        }
+        guard let connection else { return }
+        let rpc = SessionSettingsRPC { method, payload in
+            try await connection.request(method, payload: payload)
+        }
+        _ = await sessionSettings.refreshFromAuthority(
+            scope: scope,
+            rpc: rpc,
+            supportsSettingsV1: true,
+        )
     }
 
     /// Forget the cached catalogues and read them again.
@@ -4474,7 +5672,9 @@ final class AppModel {
         guard current.knownEngines != engines else { return }
         current = current.remembering(engines: engines)
         host = current
-        if let index = hosts.firstIndex(where: { $0.hostId == current.hostId }) {
+        if let index = hosts.firstIndex(where: {
+            $0.credentialStorageIdentity == current.credentialStorageIdentity
+        }) {
             hosts[index] = current
         }
         try? await credentials.save(current)
@@ -4504,7 +5704,9 @@ final class AppModel {
         guard current.engine != wire else { return }
         current = current.opened(on: wire)
         host = current
-        if let index = hosts.firstIndex(where: { $0.hostId == current.hostId }) {
+        if let index = hosts.firstIndex(where: {
+            $0.credentialStorageIdentity == current.credentialStorageIdentity
+        }) {
             hosts[index] = current
         }
         try? await credentials.save(current)
@@ -4541,7 +5743,9 @@ final class AppModel {
     ///   - hostId: the computer. Defaults to the open one.
     func chooseEngine(_ engine: AgentEngine?, for hostId: String? = nil) async {
         guard let hostId = hostId ?? host?.hostId else { return }
-        guard let current = hosts.first(where: { $0.hostId == hostId }) else { return }
+        guard let current = hostsOnCurrentServer.first(where: {
+            $0.hostId == hostId
+        }) ?? hosts.first(where: { $0.hostId == hostId }) else { return }
         // Tapping the agent that is already on screen is not a reason to drop a
         // working socket. Compared against the effective scope rather than the
         // record, because those differ for a connection the relay scoped -- and
@@ -4550,7 +5754,9 @@ final class AppModel {
         if host?.hostId == hostId, engine == engineScope { return }
         if engine != engineScope { surfaceScope = nil }
         let updated = current.opened(on: engine?.rawValue)
-        if let index = hosts.firstIndex(where: { $0.hostId == hostId }) { hosts[index] = updated }
+        if let index = hosts.firstIndex(where: {
+            $0.credentialStorageIdentity == current.credentialStorageIdentity
+        }) { hosts[index] = updated }
         if host?.hostId == hostId { host = updated }
         try? await credentials.save(updated)
         // Asked for a computer while another is open: storing the choice is the
@@ -4568,7 +5774,8 @@ final class AppModel {
     /// this phone by host id. If either is absent, the first destination the
     /// computer actually serves is used, which is DSH on an account desktop.
     func preferredAgent(for hostId: String) -> AgentTarget {
-        let record = hosts.first { $0.hostId == hostId }
+        let record = hostsOnCurrentServer.first { $0.hostId == hostId }
+            ?? hosts.first { $0.hostId == hostId }
         let engine = record?.engine.flatMap(AgentEngine.init(rawValue:))
         let served = record?.engineChoices.compactMap(AgentEngine.init(rawValue:)) ?? []
         let candidates = served.isEmpty
@@ -4685,7 +5892,9 @@ final class AppModel {
         guard let host, host.netEndpointId != endpointId else { return }
         let updated = host.remembering(netEndpointId: endpointId)
         self.host = updated
-        if let index = hosts.firstIndex(where: { $0.hostId == updated.hostId }) { hosts[index] = updated }
+        if let index = hosts.firstIndex(where: {
+            $0.credentialStorageIdentity == updated.credentialStorageIdentity
+        }) { hosts[index] = updated }
         try? await credentials.save(updated)
         log.add(.connection, "direct path: this computer can be punched")
     }
@@ -4697,7 +5906,9 @@ final class AppModel {
         guard let host, host.desktop != desktop else { return }
         let updated = host.remembering(desktop: desktop)
         self.host = updated
-        if let index = hosts.firstIndex(where: { $0.hostId == updated.hostId }) { hosts[index] = updated }
+        if let index = hosts.firstIndex(where: {
+            $0.credentialStorageIdentity == updated.credentialStorageIdentity
+        }) { hosts[index] = updated }
         try? await credentials.save(updated)
         log.add(.connection, "desktop: this computer is \(desktop.os) · \(desktop.client)")
     }
@@ -4713,9 +5924,25 @@ final class AppModel {
             return
         }
         guard let host, host.baseURL != baseURL else { return }
-        let moved = host.moved(toRelay: baseURL)
+        let previous = host
+        let moved = previous.moved(toRelay: baseURL)
         self.host = moved
-        if let index = hosts.firstIndex(where: { $0.hostId == moved.hostId }) { hosts[index] = moved }
+        // Learning the relay address is the same pairing, not a second
+        // computer. The storage identity includes the origin, so saving the
+        // moved record without removing the direct one draws the host twice.
+        if previous.credentialStorageIdentity != moved.credentialStorageIdentity {
+            hosts.removeAll {
+                $0.credentialStorageIdentity == previous.credentialStorageIdentity
+            }
+            try? await credentials.remove(previous)
+        }
+        if let index = hosts.firstIndex(where: {
+            $0.credentialStorageIdentity == moved.credentialStorageIdentity
+        }) {
+            hosts[index] = moved
+        } else {
+            hosts.append(moved)
+        }
         try? await credentials.save(moved)
     }
 
@@ -4874,6 +6101,9 @@ final class AppModel {
     /// - Returns: the new session's id, or `nil` when the host refused either.
     @discardableResult
     func startSession(cwd: String, prompt: String) async -> String? {
+        if !isLocalAgentMode {
+            return await startRemoteSessionDurably(cwd: cwd, prompt: prompt)
+        }
         guard let sessionId = await createSession(cwd: cwd, select: false) else { return nil }
         // The model chosen on the home screen, applied to the session it was
         // chosen for. The host creates a session on its own default and only
@@ -4898,6 +6128,129 @@ final class AppModel {
         pendingFirstPrompt[sessionId] = prompt
         selectedSessionId = sessionId
         return sessionId
+    }
+
+    private func startRemoteSessionDurably(
+        cwd: String,
+        prompt: String,
+    ) async -> String? {
+        guard let connection,
+              let agent = sessionSettingsScope(for: "__new__")?.agent else {
+            return nil
+        }
+        let configuration = SessionTurnConfiguration(
+            model: chosenModelSelection(for: nil),
+            permissionPreset: nil,
+        )
+        let draft: SessionDraft
+        do {
+            draft = try await sessionSettings.beginSessionDraft(
+                agent: agent,
+                text: prompt,
+                configuration: configuration,
+                workspacePath: cwd,
+            )
+        } catch {
+            lastError = String(localized: "The new session draft could not be saved.")
+            return nil
+        }
+        guard let createID = draft.createOperationID else { return nil }
+        do {
+            _ = try await sessionSettings.prepareCreateOperation(
+                draftScope: draft.scope,
+                operationID: createID,
+            )
+            let value = try await loggedCall(
+                "session.create",
+                payload: .object([
+                    "cwd": .string(cwd),
+                    "operationId": .string(createID.rawValue),
+                    "engineId": .string(agent.agentId),
+                ]),
+                on: connection,
+                as: JSONValue.self,
+            )
+            guard var receipt = AppModel.decodeSessionOperationReceipt(value) else {
+                return nil
+            }
+            if receipt.effectiveStatus == "running" || receipt.effectiveStatus == "accepted" {
+                try await sessionSettings.recordCreateResult(
+                    scope: draft.scope,
+                    operationID: createID,
+                    result: .accepted,
+                )
+                for _ in 0..<20 where receipt.sessionId == nil {
+                    try await Task.sleep(for: .milliseconds(250))
+                    guard let payload = sessionOperationStatusPayload(
+                        operationID: createID,
+                        sessionId: nil,
+                    ) else {
+                        return nil
+                    }
+                    if let value = try? await connection.request(
+                        "session.operation.status",
+                        payload: payload,
+                    ) {
+                        receipt = AppModel.decodeSessionOperationReceipt(value) ?? receipt
+                    }
+                }
+            }
+            guard receipt.effectiveStatus == "completed",
+                  let sessionId = receipt.sessionId else {
+                return nil
+            }
+            let target = RemoteSessionScope(agent: agent, sessionId: sessionId)
+            _ = try await sessionSettings.bindSessionDraft(draft.id, to: target)
+            try await sessionSettings.recordCreateResult(
+                scope: target,
+                operationID: createID,
+                result: .accepted,
+            )
+            try await sessionSettings.recordCreateResult(
+                scope: target,
+                operationID: createID,
+                result: .completed,
+            )
+            await sessionSettings.focus(scope: target)
+
+            let settingsRPC = SessionSettingsRPC { method, payload in
+                try await connection.request(method, payload: payload)
+            }
+            _ = await sessionSettings.refreshFromAuthority(
+                scope: target,
+                rpc: settingsRPC,
+                supportsSettingsV1: sessionSettingsCapability != .hostMissing
+                    && sessionSettingsCapability != .agentUnsupported,
+            )
+            guard let revision = sessionSettings.confirmedRevision,
+                  let expected = sessionSettings.confirmedConfiguration
+                    ?? sessionSettings.pendingConfiguration else {
+                return nil
+            }
+            _ = try await sessionSettings.enqueueMessage(
+                scope: target,
+                text: prompt,
+                expectedRevision: revision,
+                expectedTurnConfig: expected,
+            )
+            startSessionQueuePump()
+            adoptCreatedSession(
+                sessionId,
+                cwd: cwd,
+                keeping: hostSessions,
+                workspaces: workspaces,
+            )
+            pendingFirstPrompt[sessionId] = prompt
+            selectedSessionId = sessionId
+            return sessionId
+        } catch {
+            lastError = String(localized: "The new session could not be created.")
+            log.add(
+                .request,
+                "durable session.create failed: \(String(describing: error))",
+            )
+            return nil
+        }
     }
 
     /// Create a workspace folder under the on-device agent's root.
@@ -5168,6 +6521,44 @@ final class AppModel {
     ///   sheet close over a switch that never happened.
     @discardableResult
     func setModel(provider: String, model: String, effort: String?, sessionId: String) async -> Bool {
+        let route = SessionSettingsSetterRoute(
+            isLocalAgentMode: isLocalAgentMode,
+            scope: sessionSettingsScope(for: sessionId),
+        )
+        if route == .unavailableRemote {
+            lastError = String(
+                localized: "The computer identity or session settings capability is not confirmed.",
+            )
+            return false
+        }
+        if case .remote(let scope) = route {
+            let selection = ModelSelection(
+                provider: provider,
+                model: model,
+                reasoningEffort: effort,
+            )
+            do {
+                try await sessionSettings.recordModelSelection(
+                    scope: scope,
+                    selection: selection,
+                    expectedRevision: sessionSettings.pendingExpectedRevision
+                        ?? sessionSettings.confirmedRevision,
+                )
+                modelChoice[sessionId] = ModelChoice(
+                    provider: provider,
+                    model: model,
+                    effort: effort,
+                )
+            } catch {
+                lastError = String(localized: "Could not switch model")
+                return false
+            }
+            return true
+        }
+        guard route == .localLegacy else { return false }
+
+        // Local-agent compatibility path only. A remote session can never
+        // reach this legacy setter.
         // Remembered before the call, not after. The host has no "what is this
         // session using" read on the phone's side of the protocol, so this is
         // what lets the picker show a checkmark when it is reopened -- without
@@ -5237,7 +6628,16 @@ final class AppModel {
     /// - Returns: a preset the host accepted here and has not yet confirmed,
     ///   else the host's own answer.
     func permissionPreset(for sessionId: String, reported: String?) -> String? {
-        appliedPermissions[sessionId] ?? reported
+        if let scope = sessionSettingsScope(for: sessionId),
+           sessionSettings.scope == scope {
+            if let pending = sessionSettings.pendingConfiguration?.permissionPreset {
+                return pending
+            }
+            if let confirmed = sessionSettings.confirmedConfiguration?.permissionPreset {
+                return confirmed
+            }
+        }
+        return appliedPermissions[sessionId] ?? reported
     }
 
     /// Switch the session's permission preset.
@@ -5251,6 +6651,41 @@ final class AppModel {
     ///   - sessionId: the session to change.
     /// - Returns: the host's report, or `nil` when it could not be reached.
     func setPermission(_ preset: String, sessionId: String) async -> SetPermissionResult? {
+        let route = SessionSettingsSetterRoute(
+            isLocalAgentMode: isLocalAgentMode,
+            scope: sessionSettingsScope(for: sessionId),
+        )
+        if route == .unavailableRemote {
+            lastError = String(
+                localized: "The computer identity or session settings capability is not confirmed.",
+            )
+            return nil
+        }
+        if case .remote(let scope) = route {
+            // Desktop does not publish permission comparability metadata yet.
+            // Leave a real change unclassified so the controller fails closed.
+            let permissionChange: SessionPermissionChange? = nil
+            do {
+                try await sessionSettings.recordPermissionSelection(
+                    scope: scope,
+                    permissionPreset: preset,
+                    expectedRevision: sessionSettings.pendingExpectedRevision
+                        ?? sessionSettings.confirmedRevision,
+                    permissionChange: permissionChange,
+                )
+            } catch {
+                lastError = String(localized: "The permission did not change. Try again.")
+                return nil
+            }
+            // The picker remains open until session.settings.v1 produces an
+            // authoritative receipt. Its current row already reads the durable
+            // pending intent from the accessor above.
+            return nil
+        }
+        guard route == .localLegacy else { return nil }
+
+        // Local-agent compatibility path only. A remote session can never reach
+        // the legacy permission setter.
         guard let connection else { return nil }
         let payload = JSONValue.object([
             "sessionId": .string(sessionId),
@@ -5385,7 +6820,7 @@ final class AppModel {
         // array, so "start over" left every stored session list on disk.
         try? await credentials.clear()
         for forgotten in forgetting {
-            await indexStore.remove(hostId: forgotten)
+            await sessionIndexStore(for: forgotten)?.remove(hostId: forgotten)
             // The pairing is gone, so the skills read through it are gone too.
             // An id paired again later must start from the host's answer, not
             // from this phone's memory of a previous pairing.
@@ -6195,7 +7630,9 @@ final class AppModel {
         welcome = candidateWelcome
         activeEndpoint = .direct(authority: authority)
         self.host = moved
-        if let index = hosts.firstIndex(where: { $0.hostId == moved.hostId }) {
+        if let index = hosts.firstIndex(where: {
+            $0.credentialStorageIdentity == moved.credentialStorageIdentity
+        }) {
             hosts[index] = moved
         }
         eventListener?.cancel()
@@ -6761,11 +8198,13 @@ final class AppModel {
     func loadOlder(
         sessionId: String,
         force: Bool = false,
+        cache suppliedCache: (any ConversationCache)? = nil,
         historyValidity: (@MainActor () -> Bool)? = nil,
     ) async -> Int? {
         guard historyValidity?() ?? true else { return nil }
         guard connection != nil else { return nil }
-        guard let cached = await conversations.load(sessionId: sessionId),
+        guard let cache = suppliedCache ?? conversationCache(for: sessionId),
+              let cached = await cache.load(sessionId: sessionId),
               let before = cached.historyCursor ?? cached.oldestSeq
         else { return nil }
         guard historyValidity?() ?? true else { return nil }
@@ -6792,13 +8231,18 @@ final class AppModel {
             // The visible cursor is deliberately not used here. A page can
             // project to no visible item while still moving the raw cursor
             // backwards; that is progress, not the end of history.
-            let reached = result.oldestRawSeq
+            // The host's own cursor when it sent one; otherwise the oldest
+            // event on the page. A fixture (and an older plugin) omits
+            // `oldestRawSeq` while the records still carry `seq`. Treating
+            // that omission as "nothing older" dropped the page, so the next
+            // session never showed the history the host had just returned.
+            let reached = result.oldestRawSeq ?? result.oldestSeq
             if reached == nil || reached == before { return 0 }
 
             // Folded in as one step, so a reload landing at the same moment
             // cannot have its write undone by this one.
             guard historyValidity?() ?? true else { return nil }
-            let stored = await conversations.update(sessionId: sessionId) { current in
+            let stored = await cache.update(sessionId: sessionId) { current in
                 // `current` rather than the `cached` read before the request:
                 // that one is several round trips old by now, and anything the
                 // time it took fetched would be thrown away.
@@ -6835,7 +8279,8 @@ final class AppModel {
     /// - Returns: whether the cache changed.
     @discardableResult
     func refreshCompactionHistory(for sessionId: String) async -> Bool {
-        guard let cached = await conversations.load(sessionId: sessionId),
+        guard let cache = conversationCache(for: sessionId),
+              let cached = await cache.load(sessionId: sessionId),
               !cached.items.contains(where: { item in
                   if case .notice(_, let text, _) = item {
                       return text.lowercased().contains("compacted")
@@ -6846,7 +8291,11 @@ final class AppModel {
               let before = cached.historyCursor ?? cached.oldestSeq,
               before > 0
         else { return false }
-        guard let changed = await loadOlder(sessionId: sessionId, force: true) else { return false }
+        guard let changed = await loadOlder(
+            sessionId: sessionId,
+            force: true,
+            cache: cache,
+        ) else { return false }
         return changed > 0
     }
 
@@ -6881,7 +8330,7 @@ final class AppModel {
             hasMore: page.hasMore,
             turns: mergeTurns(cached: known.turns ?? [], fresh: page.conversationTurns()),
             oldestSeq: [known.oldestSeq, page.oldestSeq].compactMap { $0 }.min(),
-            historyCursor: [known.historyCursor, page.oldestRawSeq]
+            historyCursor: [known.historyCursor, page.oldestRawSeq ?? page.oldestSeq]
                 .compactMap { $0 }
                 .min(),
             stats: statsFrame(carrying: page.context, over: known.stats),
@@ -6919,7 +8368,7 @@ final class AppModel {
     /// - Parameter sessionId: the session.
     /// - Returns: the cached conversation, or `nil` when none is stored.
     func cachedConversation(for sessionId: String) async -> CachedConversation? {
-        await conversations.load(sessionId: sessionId)
+        await loadScopedConversation(sessionId)
     }
 
     /// How many conversation pages a history sync may have in flight.
@@ -6957,6 +8406,7 @@ final class AppModel {
     /// freshness of one screen, which is the lesson the two-megabyte page
     /// taught.
     func syncAllConversations() async {
+        let scopedConversations = conversationCacheForCurrentAgent()
         let operations = ConversationSyncCoordinator.Operations(
             identity: { [weak self] in self?.currentHistorySyncIdentity },
             initialTotal: { [weak self] in self?.sessions.count ?? 0 },
@@ -6975,9 +8425,9 @@ final class AppModel {
                 }
                 return .ready(self.sessions)
             },
-            load: { [weak self] sessionId in
-                guard let self, !Task.isCancelled else { return nil }
-                return await self.conversations.load(sessionId: sessionId)
+            load: { sessionId in
+                guard !Task.isCancelled else { return nil }
+                return await scopedConversations?.load(sessionId: sessionId)
             },
             nextCursor: Self.nextCursor(for:),
             batch: { [weak self] identity, entries in
@@ -7181,9 +8631,10 @@ final class AppModel {
         historyValidity: (@MainActor () -> Bool)? = nil,
     ) async -> Bool {
         guard historyValidity?() ?? true else { return false }
-        guard let stored = await conversations.load(sessionId: sessionId) else { return false }
+        guard let cache = conversationCache(for: sessionId),
+              let stored = await cache.load(sessionId: sessionId) else { return false }
         guard historyValidity?() ?? true else { return false }
-        await conversations.update(sessionId: sessionId) { current in
+        await cache.update(sessionId: sessionId) { current in
             let base = current ?? stored
             return CachedConversation(
                 sessionId: base.sessionId,
@@ -7219,14 +8670,19 @@ final class AppModel {
         maxPages: Int = 16,
         historyValidity: (@MainActor () -> Bool)? = nil,
     ) async -> Int {
+        guard let cache = conversationCache(for: sessionId) else { return 0 }
         var added = 0
         for _ in 0..<maxPages {
             guard historyValidity?() ?? true else { break }
-            guard let cached = await conversations.load(sessionId: sessionId), cached.hasMore else {
+            guard let cached = await cache.load(sessionId: sessionId), cached.hasMore else {
                 break
             }
             guard historyValidity?() ?? true else { break }
-            guard let count = await loadOlder(sessionId: sessionId, historyValidity: historyValidity), count > 0 else { break }
+            guard let count = await loadOlder(
+                sessionId: sessionId,
+                cache: cache,
+                historyValidity: historyValidity,
+            ), count > 0 else { break }
             guard historyValidity?() ?? true else { break }
             added += count
         }
@@ -7245,6 +8701,9 @@ final class AppModel {
         delta: Bool? = nil,
         historyValidity: (@MainActor () -> Bool)? = nil,
     ) async -> SyncedConversation {
+        guard let cache = conversationCache(for: sessionId) else {
+            return SyncedConversation(items: [], stats: nil, succeeded: false)
+        }
         // The page's own read is the other publish point: every refresh of the
         // conversation folds the page's context figure into the frame (see
         // `statsFrame(carrying:over:)`), and that fresher context must reach the
@@ -7265,7 +8724,7 @@ final class AppModel {
                 // used to download the whole tail every time -- the phone already
                 // had every record and paid for them again on every pull,
                 // reconnect and poll.
-                let known = await conversations.load(sessionId: sessionId)
+                let known = await cache.load(sessionId: sessionId)
                 guard historyValidity?() ?? true else { throw CancellationError() }
                 let cursor = Self.nextCursor(for: known)
                 isDelta = cursor.isDelta
@@ -7281,7 +8740,7 @@ final class AppModel {
             // two overlapping read-modify-writes of one file lose one of them,
             // and what is lost is a page somebody just asked for.
             guard historyValidity?() ?? true else { throw CancellationError() }
-            let stored = await conversations.update(sessionId: sessionId) { cached in
+            let stored = await cache.update(sessionId: sessionId) { cached in
                 CachedConversation(
                     sessionId: sessionId,
                     items: mergeConversations(cached: cached?.items ?? [], fresh: fresh),
@@ -7355,7 +8814,7 @@ final class AppModel {
             // return what is on disk now rather than the page before the repair,
             // so "what is on screen and what is stored" stay the same answer.
             let refreshed = backfilled > 0 || repaired
-                ? await conversations.load(sessionId: sessionId)
+                ? await cache.load(sessionId: sessionId)
                 : nil
             guard historyValidity?() ?? true else { throw CancellationError() }
             return SyncedConversation(
@@ -7385,7 +8844,7 @@ final class AppModel {
                 ? "The computer did not answer. Pull down to try again."
                 : message
             return SyncedConversation(
-                items: await conversations.load(sessionId: sessionId)?.items ?? [],
+                items: await cache.load(sessionId: sessionId)?.items ?? [],
                 stats: nil,
                 succeeded: false,
             )
@@ -7451,10 +8910,11 @@ final class AppModel {
         for sessionId: String,
         historyValidity: (@MainActor () -> Bool)? = nil,
     ) async -> Bool {
+        guard let cache = conversationCache(for: sessionId) else { return false }
         var changed = false
         for _ in 0..<Self.staleRunRepairRounds {
             guard historyValidity?() ?? true else { return changed }
-            guard let cached = await conversations.load(sessionId: sessionId),
+            guard let cached = await cache.load(sessionId: sessionId),
                   let stale = staleRunningTurn(in: cached.turns ?? [])
             else { return changed }
             guard historyValidity?() ?? true else { return changed }
@@ -7486,7 +8946,7 @@ final class AppModel {
                               oldest < ceiling
                         else { break }
                         guard historyValidity?() ?? true else { return changed }
-                        let stored = await conversations.update(sessionId: sessionId) { existing in
+                        let stored = await cache.update(sessionId: sessionId) { existing in
                             let known = existing ?? CachedConversation(
                                 sessionId: sessionId,
                                 items: [],
@@ -7530,7 +8990,11 @@ final class AppModel {
             // logged as a decision nobody made would be the same mistake in the
             // log. The draw-time rule still settles it on screen.
             if Task.isCancelled || !(historyValidity?() ?? true) { return changed }
-            await settleStaleRunningTurns(for: sessionId, historyValidity: historyValidity)
+            await settleStaleRunningTurns(
+                for: sessionId,
+                cache: cache,
+                historyValidity: historyValidity,
+            )
             guard historyValidity?() ?? true else { return changed }
             log.add(
                 .cache,
@@ -7542,10 +9006,14 @@ final class AppModel {
         // lost more endings than the rounds allow. Settle what is left rather
         // than leave the screen counting it.
         if !Task.isCancelled, historyValidity?() ?? true,
-           let cached = await conversations.load(sessionId: sessionId),
+           let cached = await cache.load(sessionId: sessionId),
            staleRunningTurn(in: cached.turns ?? []) != nil {
             guard historyValidity?() ?? true else { return changed }
-            await settleStaleRunningTurns(for: sessionId, historyValidity: historyValidity)
+            await settleStaleRunningTurns(
+                for: sessionId,
+                cache: cache,
+                historyValidity: historyValidity,
+            )
             guard historyValidity?() ?? true else { return changed }
             log.add(
                 .cache,
@@ -7562,14 +9030,17 @@ final class AppModel {
     /// - Parameter sessionId: the session to settle.
     private func settleStaleRunningTurns(
         for sessionId: String,
+        cache: (any ConversationCache)? = nil,
         historyValidity: (@MainActor () -> Bool)? = nil,
     ) async {
+        let cache = cache ?? conversationCache(for: sessionId)
         // Nothing to settle into a cache that no longer exists: the update would
         // write an empty conversation back, which is the opposite of what the
         // operator asked for when the cache went away.
-        guard await conversations.load(sessionId: sessionId) != nil,
+        guard let cache,
+              await cache.load(sessionId: sessionId) != nil,
               historyValidity?() ?? true else { return }
-        await conversations.update(sessionId: sessionId) { known in
+        await cache.update(sessionId: sessionId) { known in
             CachedConversation(
                 sessionId: sessionId,
                 items: known?.items ?? [],
@@ -7588,7 +9059,7 @@ final class AppModel {
     /// - Parameter sessionId: the session.
     /// - Returns: the frame, or `nil` when nothing is stored.
     func cachedStats(for sessionId: String) async -> SessionStatsFrame? {
-        await conversations.load(sessionId: sessionId)?.stats
+        await loadScopedConversation(sessionId)?.stats
     }
 
     /// Keep a usage frame beside the session's conversation.
@@ -7602,7 +9073,7 @@ final class AppModel {
     private func storeStats(_ frame: SessionStatsFrame, for sessionId: String) async {
         // One step, for the same reason: this runs from the usage read while a
         // page may be being folded in beside it, and the file holds both.
-        await conversations.update(sessionId: sessionId) { existing in
+        _ = await updateScopedConversation(sessionId) { existing in
             CachedConversation(
                 sessionId: sessionId,
                 items: existing?.items ?? [],
@@ -7614,6 +9085,9 @@ final class AppModel {
                 stats: frame,
                 deliveredSeq: existing?.deliveredSeq,
             )
+        }
+        if let scope = sessionSettingsScope(for: sessionId) {
+            await sessionSettings.updateStats(scope: scope, stats: frame)
         }
     }
 
@@ -7797,14 +9271,29 @@ final class AppModel {
     private func focusSessionInfo() {
         guard let host, let sessionId = selectedSessionId, !sessionId.isEmpty else {
             sessionInfo.focus(nil)
+            Task { [weak self] in
+                await self?.sessionSettings.focus(scope: nil)
+            }
             return
         }
+        let settingsScope = sessionSettingsScope(for: sessionId)
+        let catalogTag = currentTag
+        let knownModelCatalog = modelCatalogState.value(for: catalogTag)
+        let knownPermissionCatalog = permissionCatalogState.value(for: catalogTag)
         let identity = SessionInfoIdentity(hostId: host.hostId, sessionId: sessionId)
         sessionInfo.focus(identity)
         let ticket = sessionInfo.ticket()
         Task { [weak self] in
             guard let self else { return }
             let frame = await cachedStats(for: sessionId)
+            await sessionSettings.focus(
+                scope: settingsScope,
+                stats: frame,
+                modelCatalog: knownModelCatalog,
+                permissionCatalog: knownPermissionCatalog,
+            )
+            await self.refreshOpenSessionAuthority()
+            self.startSessionQueuePump()
             // The frame came off disk after a focus: publish only if the screen
             // is still the one it was read for.
             sessionInfo.publish(frame, for: ticket)
@@ -7909,14 +9398,22 @@ final class AppModel {
     /// - Parameter sessionId: the session to read.
     /// - Returns: the frame, or `nil` when it could not be read.
     func fetchGoalPlan(for sessionId: String) async -> SessionGoalPlanFrame? {
-        guard connection != nil else {
+        guard let connection else {
             goalPlanError = "Not connected to the computer."
             return nil
         }
         do {
-            let frame = try await call(
+            // `loggedCall`, not `call`. This read is optional: an older computer
+            // answers `NOT_IMPLEMENTED`, and a body this build cannot decode is
+            // the same news — there is no goal to draw. `call` treats a decode
+            // failure as a broken socket and opens another one, so opening a
+            // conversation rebuilt the connection before the operator did
+            // anything. A dropped socket comes back as `nil`; the next refresh
+            // asks again.
+            let frame = try await loggedCall(
                 "session.goalPlan",
                 payload: .object(["sessionId": .string(sessionId)]),
+                on: connection,
                 as: SessionGoalPlanFrame.self,
             )
             // An answer about another session is not this session's goal. The
@@ -8315,60 +9812,16 @@ final class AppModel {
         // then does nothing when tapped. Clearing the request dismisses it; the
         // new machine asks for its own name after it has connected.
         pendingNameHostId = nil
-        // The handshake may go through the developer relay, but the record that
-        // gets stored keeps the address the code carried. Developer mode is a
-        // detour, and a pairing made while it is on must still find the online
-        // relay when it is switched off.
-        let dialTarget = DeveloperRelay.rewriting(target)
-        log.add(.connection, "pairing with \(dialTarget.authority ?? dialTarget.baseURL ?? "unknown address") as \(deviceName)")
         do {
-            // The identity headers, so a pair through a relay is attributed to
-            // this install rather than to an anonymous hash of the room. Signed
-            // out this is only the client id, which is exactly right: the
-            // pairing request creates the device, there is no account behind it
-            // yet. The client attaches them to relay attempts only -- a direct
-            // pairing goes to the operator's own computer, which meters nothing
-            // and has no use for an account hash.
-            //
-            // One transport per route, because the route carries the timeout:
-            // the direct attempt gets a short leash, which is what makes falling
-            // through to the relay a fallback rather than a second wait.
-            let client = PairingClient(
-                makeTransport: { URLSessionHTTPTransport(timeout: $0.timeout) },
-                headers: pairingHeaders,
-            )
-            let outcome = try await client.pair(
-                target: dialTarget,
+            guard let prepared = try await preparePairing(
+                target: target,
                 deviceName: deviceName,
-                deviceModel: Self.deviceModel,
-            )
-            // The route above recorded the developer relay; put the code's own
-            // relay back before it reaches the Keychain.
-            let paired = outcome.host.recordingRoutes(
-                authority: target.authority,
-                baseURL: target.baseURL,
-            )
-            guard pairingStillAuthorized(
-                hostId: paired.hostId,
-                authorizationAtStart: authorizationAtStart,
-                unpairAtStart: unpairAtStart,
-            ) else { return nil }
-            try await credentials.save(paired)
-            guard pairingStillAuthorized(
-                hostId: paired.hostId,
                 authorizationAtStart: authorizationAtStart,
                 unpairAtStart: unpairAtStart,
             ) else {
-                try? await credentials.remove(hostId: paired.hostId)
                 return nil
             }
-            authorizeLiveActivityHost(paired.hostId)
-            log.add(
-                .connection,
-                "paired with \(paired.hostName) (\(paired.hostId)) over "
-                    + Self.routeName(outcome.route.endpoint),
-            )
-            log.add(.connection, "pairing saved: token \(paired.deviceToken.count) chars")
+            let paired = prepared.host
             let storedHosts = try await credentials.loadAll()
             guard !isUnpairing,
                   liveActivityUnpairRevision == unpairAtStart,
@@ -8411,7 +9864,7 @@ final class AppModel {
             // asked for over a working screen rather than a spinner, and over the
             // route that just paired so a working pairing does not spend the
             // other route's timeout before using the one that answered.
-            try await connect(using: paired, preferring: outcome.route.endpoint)
+            try await connect(using: paired, preferring: prepared.endpoint)
             // The history comes down before anything else, and this time it is
             // the whole screen.
             //
@@ -8479,6 +9932,96 @@ final class AppModel {
             phase = .failed(message)
             return nil
         }
+    }
+
+    /// Authorize and persist a self-hosted pairing without adopting it as the
+    /// current connection or starting its history download.
+    ///
+    /// The existing ``pair(with:deviceName:)`` keeps its default behavior. This
+    /// entry is for onboarding preparation, where a row must be verified before
+    /// the operator chooses which ready computer opens first.
+    func prepareOnboardingPairing(
+        with target: PairingTarget,
+        deviceName: String,
+    ) async -> PairedHost? {
+        guard !isUnpairing else { return nil }
+        let authorizationAtStart = liveActivityAuthorizationRevision
+        let unpairAtStart = liveActivityUnpairRevision
+        do {
+            guard let prepared = try await preparePairing(
+                target: target,
+                deviceName: deviceName,
+                authorizationAtStart: authorizationAtStart,
+                unpairAtStart: unpairAtStart,
+            ) else { return nil }
+            let stored = try await credentials.loadAll()
+            guard !isUnpairing,
+                  liveActivityUnpairRevision == unpairAtStart,
+                  !forgottenLiveActivityHosts.contains(prepared.host.hostId)
+            else { return nil }
+            hosts = stored.sorted { $0.pairedAt < $1.pairedAt }
+            return prepared.host
+        } catch {
+            log.add(.connection, "onboarding pairing failed: \(Self.describe(error))")
+            return nil
+        }
+    }
+
+    private struct PreparedPairing {
+        let host: PairedHost
+        let endpoint: PairedHost.Endpoint
+    }
+
+    /// Perform the pairing handshake and persist its credential. Adoption and
+    /// first-load side effects stay with the caller.
+    private func preparePairing(
+        target: PairingTarget,
+        deviceName: String,
+        authorizationAtStart: UInt64,
+        unpairAtStart: UInt64,
+    ) async throws -> PreparedPairing? {
+        // The handshake may go through the developer relay, but the stored record
+        // keeps the route the code carried.
+        let dialTarget = DeveloperRelay.rewriting(target)
+        log.add(
+            .connection,
+            "pairing with \(dialTarget.authority ?? dialTarget.baseURL ?? "unknown address") as \(deviceName)",
+        )
+        let client = PairingClient(
+            makeTransport: { URLSessionHTTPTransport(timeout: $0.timeout) },
+            headers: pairingHeaders,
+        )
+        let outcome = try await client.pair(
+            target: dialTarget,
+            deviceName: deviceName,
+            deviceModel: Self.deviceModel,
+        )
+        let paired = outcome.host.recordingRoutes(
+            authority: target.authority,
+            baseURL: target.baseURL,
+        )
+        guard pairingStillAuthorized(
+            hostId: paired.hostId,
+            authorizationAtStart: authorizationAtStart,
+            unpairAtStart: unpairAtStart,
+        ) else { return nil }
+        try await credentials.save(paired)
+        guard pairingStillAuthorized(
+            hostId: paired.hostId,
+            authorizationAtStart: authorizationAtStart,
+            unpairAtStart: unpairAtStart,
+        ) else {
+            try? await credentials.remove(paired)
+            return nil
+        }
+        authorizeLiveActivityHost(paired.hostId)
+        log.add(
+            .connection,
+            "paired with \(paired.hostName) (\(paired.hostId)) over "
+                + Self.routeName(outcome.route.endpoint),
+        )
+        log.add(.connection, "pairing saved: token \(paired.deviceToken.count) chars")
+        return PreparedPairing(host: paired, endpoint: outcome.route.endpoint)
     }
 
     /// The identity headers a pairing attempt carries.
@@ -8712,6 +10255,7 @@ final class AppModel {
         // what says which socket that state belongs to.
         installConnection(answer.connection)
         welcome = answer.welcome
+        rememberVerifiedCanonicalHost(host, welcome: answer.welcome)
         log.add(
             .connection,
             "connected to \(answer.welcome.hostName), protocol "
@@ -8801,6 +10345,8 @@ final class AppModel {
         if let requested = Self.launchSelectedSession {
             selectedSessionId = requested == "first" ? sessions.first?.sessionId : requested
         }
+        await recoverSubmittedSessionCreates()
+        await refreshOpenSessionAuthority()
         // The home page's figures are about the computer we just reached; load
         // them now rather than waiting for the home screen to appear.
         Task { await loadUsageOverview() }

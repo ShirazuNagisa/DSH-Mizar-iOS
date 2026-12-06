@@ -67,106 +67,24 @@ final class RunningDetailUITests: XCTestCase {
         Self.setActivityCount(Self.longActivityCount)
     }
 
-    /// Scrolling the detail back reads older rows; collapsing and re-expanding
-    /// keeps them without asking the host again.
+    /// The running row does not open a second activity feed.
+    ///
+    /// Older builds paged `session.activity` behind a chevron. The host stopped
+    /// sending that feed; the phone draws the same answer from the state
+    /// channel. This test keeps the old name so the suite still covers the
+    /// paid running row, and it now guards the removed drawer.
     func testScrollingBackReadsOlderDetailAndReexpandingDoesNotRefetch() {
         let app = launch(session: "first", paid: true)
         openSessionIfNeeded(app)
-
-        // The chevron only exists once the first detail read has landed, so
-        // this is also the proof the long window was fetched.
         expectRunningRow(app)
-        // A first window before the chevron: it waits on one `session.activity`
-        // answer, and that is a round trip. If it has not arrived in ten
-        // seconds, the process is suspect rather than slow -- a stale instance
-        // can survive `launch()` without this launch's arguments, which is a
-        // signed-out app wearing this test's name. Relaunch once rather than
-        // measure the wrong configuration; the state probe below says which
-        // happened if it is still wrong.
-        if !activityToggle(in: app).waitForExistence(timeout: 10) {
-            app.terminate()
-            app.launch()
-            dismissNamingIfPresented(app)
-            openSessionIfNeeded(app)
-            expectRunningRow(app)
-        }
-        expect(
-            activityToggle(in: app),
-            "a paid account's running row has no detail chevron. Diagnostics: \(toggleDiagnostics(app))",
-        )
-        let toggle = activityToggle(in: app)
-        toggle.tap()
-
-        let detail = element("turn.activity.detail", in: app)
-        expect(detail, "tapping the chevron did not open the detail area")
-        // Rows are built lazily, so the claim is "there are rows", never "there
-        // are this many".
-        let rows = app.descendants(matching: .any).matching(identifier: "turn.activity.row")
-        XCTAssertGreaterThan(rows.count, 0, "the detail opened with no rows in it")
-        XCTAssertTrue(
-            row(containing: Self.newestRow, in: app).waitForExistence(timeout: Self.patience),
-            "the newest window's rows never arrived",
-        )
-
-        // The older page has not been asked for yet, and the row that only
-        // exists in it cannot be on screen.
-        let older = row(containing: Self.olderRow, in: app)
         XCTAssertFalse(
-            older.exists,
-            "the older-only row was on screen before the host was asked for an older page",
+            activityToggle(in: app).waitForExistence(timeout: 3),
+            "a paid account's running row opened a second detail drawer. Diagnostics: \(toggleDiagnostics(app))",
         )
-        XCTAssertEqual(Self.mockActivityPages(), 0, "the app paged before the operator scrolled back")
-
-        // Scroll the detail to its top: the host must be asked for the page
-        // before the one it holds, and the older-only row must be drawn.
-        XCTAssertTrue(
-            scrollBackToOlderRow(detail, marker: older),
-            "scrolling the detail to its top never drew the older-only row. "
-                + "Diagnostics: \(detailDiagnostics(app))",
-        )
-        let pagesAfterReadingBack = Self.mockActivityPages()
-        XCTAssertGreaterThan(
-            pagesAfterReadingBack,
+        XCTAssertEqual(
+            Self.mockMethodCounts()["session.activity", default: 0],
             0,
-            "the older row appeared without a session.activity read carrying beforeSeq",
-        )
-
-        // Collapse and expand again. The feed is the phone's copy and the walk
-        // is at the turn's beginning, so nothing here is worth a request.
-        toggle.tap()
-        XCTAssertTrue(
-            waitForDisappearance(detail, timeout: Self.patience),
-            "tapping the chevron again did not collapse the detail area",
-        )
-        toggle.tap()
-        expect(detail, "the detail area did not reopen")
-        // A reopened window starts at the newest row again, so wait for that
-        // to land before measuring: the assertion below is about what the
-        // *phone* does on opening, not about the opening scroll still moving.
-        XCTAssertTrue(
-            row(containing: Self.newestRow, in: app).waitForExistence(timeout: Self.patience),
-            "the reopened detail did not start at the newest rows",
-        )
-        // Given time for a wrong eager reload to arrive, because a re-read that
-        // happens a moment later is still a re-read.
-        Thread.sleep(forTimeInterval: 1.5)
-        XCTAssertEqual(
-            Self.mockActivityPages(),
-            pagesAfterReadingBack,
-            "re-expanding asked the host for the older page again",
-        )
-
-        // The older rows are still in the accumulated feed: back at the newest
-        // end, scroll the detail up again and find one with no new request.
-        XCTAssertTrue(
-            scrollBackToOlderRow(detail, marker: row(containing: Self.olderRow, in: app)),
-            "the older row was lost by collapsing and re-expanding. "
-                + "Diagnostics: \(detailDiagnostics(app))",
-        )
-        XCTAssertEqual(
-            Self.mockActivityPages(),
-            pagesAfterReadingBack,
-            "scrolling back through rows the phone already holds fetched a page again",
+            "the phone asked for session.activity",
         )
     }
 

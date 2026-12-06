@@ -46,6 +46,7 @@ struct VerificationCodeSheet: View {
     /// Ask for another code; returns the new challenge, or `nil` on failure.
     let resend: () async -> RegistrationChallenge?
 
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @State private var code = ""
@@ -88,11 +89,11 @@ struct VerificationCodeSheet: View {
                     }
 
                 if let error {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.failed)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("verify.error")
+                    AccountInlineErrorView(
+                        message: error,
+                        diagnostic: model.account.lastDiagnostic,
+                    )
+                    .accessibilityIdentifier("verify.error")
                 }
 
                 Button {

@@ -119,6 +119,22 @@ public struct PairedHost: Codable, Sendable, Equatable {
         return hostName
     }
 
+    /// The physical identity used by credential storage.
+    ///
+    /// A host can report the same id through two exact self-hosted origins.
+    /// Those are different credentials and must not replace one another.
+    public var credentialStorageIdentity: String {
+        let scope: String
+        if let baseURL, let canonical = RelayTier.canonicalOrigin(baseURL) {
+            scope = "relay:\(canonical)"
+        } else if let authority, !authority.isEmpty {
+            scope = "direct:\(authority)"
+        } else {
+            scope = "legacy"
+        }
+        return "\(hostId.utf8.count):\(hostId)|\(deviceId.utf8.count):\(deviceId)|\(scope)"
+    }
+
     /// A copy that also records the other route the QR carried.
     ///
     /// A pairing attempt dials one route, but the code may carry two: the LAN
@@ -415,6 +431,10 @@ public protocol CredentialStore: Sendable {
     /// - Parameter host: the pairing to store.
     func save(_ host: PairedHost) async throws
 
+    /// Forget one exact pairing, without touching the same host id under a
+    /// different server.
+    func remove(_ host: PairedHost) async throws
+
     /// Forget one pairing.
     /// - Parameter hostId: the machine to forget.
     func remove(hostId: String) async throws
@@ -424,6 +444,12 @@ public protocol CredentialStore: Sendable {
 }
 
 extension CredentialStore {
+    /// The compatibility implementation for stores that only distinguish host
+    /// ids. Concrete stores override this where they can preserve exact scope.
+    public func remove(_ host: PairedHost) async throws {
+        try await remove(hostId: host.hostId)
+    }
+
     /// The most recently paired machine, which is the one to open on launch.
     /// - Returns: the pairing, or `nil` when there is none.
     public func load() async throws -> PairedHost? {
@@ -450,10 +476,18 @@ public actor InMemoryCredentialStore: CredentialStore {
     public func loadAll() async throws -> [PairedHost] { hosts }
 
     public func save(_ host: PairedHost) async throws {
-        if let index = hosts.firstIndex(where: { $0.hostId == host.hostId }) {
+        if let index = hosts.firstIndex(where: {
+            $0.credentialStorageIdentity == host.credentialStorageIdentity
+        }) {
             hosts[index] = host
         } else {
             hosts.append(host)
+        }
+    }
+
+    public func remove(_ host: PairedHost) async throws {
+        hosts.removeAll {
+            $0.credentialStorageIdentity == host.credentialStorageIdentity
         }
     }
 
@@ -531,12 +565,25 @@ public struct KeychainCredentialStore: CredentialStore {
 
     public func save(_ host: PairedHost) async throws {
         var hosts = try await loadAll()
-        if let index = hosts.firstIndex(where: { $0.hostId == host.hostId }) {
+        if let index = hosts.firstIndex(where: {
+            $0.credentialStorageIdentity == host.credentialStorageIdentity
+        }) {
             hosts[index] = host
         } else {
             hosts.append(host)
         }
         try await write(hosts)
+    }
+
+    public func remove(_ host: PairedHost) async throws {
+        let remaining = try await loadAll().filter {
+            $0.credentialStorageIdentity != host.credentialStorageIdentity
+        }
+        if remaining.isEmpty {
+            try await clear()
+            return
+        }
+        try await write(remaining)
     }
 
     public func remove(hostId: String) async throws {

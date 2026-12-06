@@ -87,6 +87,7 @@ final class OfflineDemoUITests: XCTestCase {
     private func launch(extraArguments: [String]) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
+            "-mizarRequireLoginGate",
             "-mizarFreshStart",
             "-mizarResetOnboarding",
             "-mizarSkipSplash",

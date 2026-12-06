@@ -702,6 +702,25 @@ struct SessionDetailView: View {
             launch(delivered.text)
             Task { await refreshAfterSend(delivered.text) }
         }
+        // A durable send becomes visible as a turn receipt only after the
+        // computer's completed operation names the turn. Consuming here makes
+        // the proof one-shot, including when the screen appears after the pump
+        // already received it.
+        .onChange(of: model.provenTurnReceipts, initial: true) { _, receipts in
+            for operationID in receipts.keys {
+                guard model.queuedComposerOperations.contains(where: {
+                    $0.id == operationID
+                        && $0.scope.sessionId == sessionId
+                }), let turnID = model.consumeProvenTurnReceipt(for: operationID),
+                      let receipt = ConfirmedComposerTurnReceipt(
+                          operationID: operationID,
+                          turnID: turnID,
+                      ) else {
+                    continue
+                }
+                showAnswerReceipt(receipt.receipt.text)
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else {
                 // Nothing on-device keeps running once the operator has left:
@@ -891,7 +910,16 @@ struct SessionDetailView: View {
         // to the bottom, each re-measure moved the page under the thumb, and a
         // scroll towards the newest message was pulled back again and again.
         .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(jumping || composerAnimating || userScrolling ? nil : .bottom, for: .sizeChanges)
+        .defaultScrollAnchor(
+            // Once the reader has moved the page, a row that finishes
+            // measuring must not pull it back to the newest message. The
+            // far-from-bottom flag only flips after most of a screen, so a
+            // shorter drag was snapped back before the next frame was read.
+            // A reader who never left the bottom still stays pinned.
+            jumping || composerAnimating || userScrolling || userHasScrolled
+                || chrome.distance > Self.pinnedDistance ? nil : .bottom,
+            for: .sizeChanges,
+        )
         .onScrollPhaseChange { _, phase in
             // Whatever the finger set going: a drag, the coast after it, and
             // the spring back from past either end. Not `.animating`, which
@@ -1385,21 +1413,22 @@ struct SessionDetailView: View {
     }
 
     /// The dock, the way back to the newest message, and the composer.
+    ///
+    /// Only as tall as those controls. A reader that filled the screen took
+    /// the drag that scrolls the conversation, so the page never moved.
     private func bottomStack(proxy: ScrollViewProxy) -> some View {
-        GeometryReader { container in
-            ZStack(alignment: .bottom) {
-                // While the thinking strip is out the field is blurred and out
-                // of reach; a tap anywhere else puts the strip away, so the
-                // composer is a surface with an exit rather than a mode.
-                if showingModelPicker {
-                    Color.clear
-                        .contentShape(.rect)
-                        .ignoresSafeArea()
-                        .onTapGesture { withMizarAnimation(.mizarMorphOut) { showingModelPicker = false } }
-                        .accessibilityHidden(true)
-                }
-                VStack(spacing: 8) {
-                    Spacer(minLength: 0)
+        ZStack(alignment: .bottom) {
+            // While the thinking strip is out the field is blurred and out
+            // of reach; a tap anywhere else puts the strip away, so the
+            // composer is a surface with an exit rather than a mode.
+            if showingModelPicker {
+                Color.clear
+                    .contentShape(.rect)
+                    .ignoresSafeArea()
+                    .onTapGesture { withMizarAnimation(.mizarMorphOut) { showingModelPicker = false } }
+                    .accessibilityHidden(true)
+            }
+            VStack(spacing: 8) {
                     // The way back is hidden while a jump plays -- the conversation
                     // is already on its way somewhere -- and while the composer is
                     // expanded or moving between its two sizes, when there is no
@@ -1421,7 +1450,7 @@ struct SessionDetailView: View {
                             InteractionsDock(
                                 composerFocused: composerFocused,
                                 onExpand: { composerFocused = false },
-                                maxHeight: max(160, container.size.height * 0.34),
+                                maxHeight: max(160, scrollViewportHeight * 0.34),
                                 onQuestionAnswered: { text in showAnswerReceipt(text) },
                             )
                         }
@@ -1445,6 +1474,32 @@ struct SessionDetailView: View {
                                 },
                                 onCancelGoalEdit: { cancelGoalEdit() },
                             )
+                            .transition(.fromBelow)
+                        }
+                        // Settings that belong to this exact session sit with
+                        // the composer because both the choice and the message
+                        // that depends on it leave from here. Cached values,
+                        // local intent, authority queries, and capability
+                        // failures stay separate states on this one surface.
+                        if !composerExpanded {
+                            ConversationSettingsProjectionView(
+                                stats: shownStats,
+                                running: model.sessions.first {
+                                    $0.sessionId == sessionId
+                                }?.running ?? false,
+                                onReviewModel: {
+                                    composerFocused = false
+                                    showingModelPicker = true
+                                },
+                                onReviewPermission: {
+                                    composerFocused = false
+                                    showingPermissionPicker = true
+                                },
+                                onRefresh: {
+                                    await reload()
+                                },
+                            )
+                            .padding(.bottom, 6)
                             .transition(.fromBelow)
                         }
                         // The message waiting for the running turn, directly above
@@ -1603,9 +1658,13 @@ struct SessionDetailView: View {
                     } action: { frame in
                         onComposerFrameChanged?(frame)
                     }
-                }
             }
         }
+        // Hug the controls. Accepting the overlay's full height left an
+        // invisible layer over the conversation, and a drag there never
+        // scrolled the page. The thinking strip is the exception: its dim
+        // has to cover the screen so a tap outside it can put it away.
+        .fixedSize(horizontal: false, vertical: !showingModelPicker && !composerExpanded)
     }
 
     /// Back to the newest message.
@@ -3322,6 +3381,10 @@ struct SessionDetailView: View {
         if let frame = await model.fetchGoalPlan(for: sessionId) {
             goalPlan.apply(frame)
         }
+        // History and the settings revision are different reads. "Check again"
+        // and a pull to refresh have to ask for the revision, or a session that
+        // opened before the computer answered stays on the unknown-support row.
+        await model.refreshSelectedSessionAuthority()
     }
 
     /// One pass over everything this screen draws.

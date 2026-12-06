@@ -421,25 +421,79 @@ struct AccountClientTests {
         }
     }
 
-    @Test("lists the account's computers")
+    @Test("Account Desktop directory lists stable desktop identity and revocation")
     func desktops() async throws {
         let transport = ScriptedHTTPTransport()
         await transport.on(
             "desktops",
-            body: #"{"desktops":[{"deviceId":"d1","name":"Mac mini","model":"Mac16,10","platform":"macos","online":true,"room":"ROOM1"}]}"#,
+            body: #"{"complete":true,"desktops":[{"deviceId":"d1","deviceKind":"desktop","name":"Mac mini","model":"Mac16,10","platform":"macos","online":true,"room":"ROOM1","revokedAt":1760000000000}]}"#,
+        )
+        await transport.on(
+            "desktops",
+            body: #"{"complete":true,"desktops":[{"deviceId":"d1","deviceKind":"desktop","name":"Mac mini","model":"Mac16,10","platform":"macos","online":true,"room":"ROOM1","revokedAt":1760000000000}]}"#,
         )
         let client = makeClient(transport)
 
+        let directory = try await client.desktopDirectory(token: "sess")
+        #expect(directory.complete)
+        #expect(directory.removedDesktopIds.isEmpty)
         let desktops = try await client.desktops(token: "sess")
         #expect(desktops.count == 1)
         #expect(desktops[0].id == "d1")
+        #expect(desktops[0].deviceKind == "desktop")
         #expect(desktops[0].online)
         #expect(desktops[0].room == "ROOM1")
+        #expect(desktops[0].revokedAt == Date(timeIntervalSince1970: 1_760_000_000))
 
-        let request = try #require(await transport.recorded().first)
+        let requests = await transport.recorded()
+        #expect(requests.count == 2)
+        let request = try #require(requests.first)
         #expect(request.httpMethod == "GET")
         #expect(request.url?.path.hasSuffix("/desktops") == true)
         #expect(request.value(forHTTPHeaderField: "authorization") == "Bearer sess")
+    }
+
+    @Test("Account Desktop directory rejects incomplete or absent completeness")
+    func rejectsIncompleteDirectory() async throws {
+        for body in [
+            #"{"desktops":[]}"#,
+            #"{"complete":false,"desktops":[]}"#,
+            #"{"complete":true}"#,
+        ] {
+            let transport = ScriptedHTTPTransport()
+            await transport.on("desktops", body: body)
+            let client = makeClient(transport)
+            do {
+                _ = try await client.desktopDirectory(token: "sess")
+                Issue.record("expected a malformed directory failure")
+            } catch let error as AccountError {
+                #expect(error.code == AccountErrorCode.malformedResponse)
+                #expect(!error.retryable)
+            }
+        }
+    }
+
+    @Test("Account Desktop directory excludes mobile rows with a desktop role")
+    func excludesMisidentifiedMobileRows() async throws {
+        let transport = ScriptedHTTPTransport()
+        await transport.on(
+            "desktops",
+            body: #"{"complete":true,"desktops":[{"deviceId":"android","deviceKind":"desktop","name":"Pixel","platform":"android","online":true,"room":"PHONE"},{"deviceId":"iphone","deviceKind":"desktop","name":"iPhone","platform":"ios","online":true,"room":"PHONE"},{"deviceId":"mac","deviceKind":"desktop","name":"Mac","platform":"macos","online":false,"room":null,"revokedAt":null}]}"#,
+        )
+        let client = makeClient(transport)
+        let directory = try await client.desktopDirectory(token: "sess")
+        #expect(directory.desktops.map(\.deviceId) == ["mac"])
+
+        let transportForCompatibility = ScriptedHTTPTransport()
+        await transportForCompatibility.on(
+            "desktops",
+            body: #"{"complete":true,"desktops":[{"deviceId":"android","deviceKind":"desktop","name":"Pixel","platform":"android","online":true,"room":"PHONE"},{"deviceId":"iphone","deviceKind":"desktop","name":"iPhone","platform":"ios","online":true,"room":"PHONE"},{"deviceId":"mac","deviceKind":"desktop","name":"Mac","platform":"macos","online":false,"room":null,"revokedAt":null}]}"#,
+        )
+        let compatibilityClient = makeClient(transportForCompatibility)
+        let desktops = try await compatibilityClient.desktops(token: "sess")
+        #expect(desktops.map(\.deviceId) == ["mac"])
+        #expect(!desktops[0].online)
+        #expect(desktops[0].revokedAt == nil)
     }
 
     @Test("asks a computer for a token and reads it back")
@@ -459,10 +513,82 @@ struct AccountClientTests {
         #expect(request.value(forHTTPHeaderField: "authorization") == "Bearer sess")
     }
 
+    @Test("Account bootstrap-read uses the dedicated read-only mode")
+    func bootstrapRead() async throws {
+        let transport = ScriptedHTTPTransport()
+        await transport.on(
+            "bootstrap-read",
+            body: #"{"room":"ROOM-READ","token":"mz_readonly","mode":"bootstrap-read","expiresInMs":120000}"#,
+        )
+        let client = makeClient(transport)
+        let connection = try await client.bootstrapRead(
+            token: "sess",
+            deviceId: "desktop-1",
+            engine: "dsh",
+        )
+        #expect(connection.room == "ROOM-READ")
+        #expect(connection.token == "mz_readonly")
+        #expect(connection.mode == "bootstrap-read")
+        #expect(connection.expiresInMs == 120_000)
+
+        let request = try #require(await transport.recorded().first)
+        let body = try jsonBody(of: request)
+        #expect(request.url?.path.hasSuffix("/bootstrap-read") == true)
+        #expect(body["deviceId"] as? String == "desktop-1")
+        #expect(body["engine"] as? String == "dsh")
+        #expect(body["mode"] == nil)
+        #expect(request.value(forHTTPHeaderField: "authorization") == "Bearer sess")
+    }
+
+    @Test("Account bootstrap-read rejects an old relay's normal token response")
+    func bootstrapReadRejectsLegacyResponse() async throws {
+        let transport = ScriptedHTTPTransport()
+        await transport.on(
+            "bootstrap-read",
+            body: #"{"room":"ROOM-WRITE","token":"ordinary-write-token"}"#,
+        )
+        let client = makeClient(transport)
+        do {
+            _ = try await client.bootstrapRead(
+                token: "sess",
+                deviceId: "desktop-1",
+                engine: "dsh",
+            )
+            Issue.record("expected the legacy response to be rejected")
+        } catch let error as AccountError {
+            #expect(error.code == AccountErrorCode.malformedResponse)
+        }
+        let request = try #require(await transport.recorded().first)
+        #expect(request.url?.path.hasSuffix("/bootstrap-read") == true)
+        #expect(request.url?.path.hasSuffix("/connect") == false)
+    }
+
+    @Test("Account bootstrap discovery uses the host-only discovery scope")
+    func bootstrapDiscover() async throws {
+        let transport = ScriptedHTTPTransport()
+        await transport.on(
+            "bootstrap-read",
+            body: #"{"room":"ROOM-DISCOVERY","token":"mz_discovery","mode":"bootstrap-read","expiresInMs":60000}"#,
+        )
+        let client = makeClient(transport)
+        let connection = try await client.bootstrapDiscover(
+            token: "sess",
+            deviceId: "desktop-1",
+        )
+        #expect(connection.room == "ROOM-DISCOVERY")
+        #expect(connection.mode == "bootstrap-read")
+
+        let request = try #require(await transport.recorded().first)
+        let body = try jsonBody(of: request)
+        #expect(request.url?.path.hasSuffix("/bootstrap-read") == true)
+        #expect(body["deviceId"] as? String == "desktop-1")
+        #expect(body["engine"] as? String == BootstrapReadConnection.discoveryEngine)
+    }
+
     @Test("sends this install's id so the computer can keep one token per phone")
     func clientIdHeader() async throws {
         let transport = ScriptedHTTPTransport()
-        await transport.on("desktops", body: #"{"desktops":[]}"#)
+        await transport.on("desktops", body: #"{"complete":true,"desktops":[]}"#)
         let client = AccountClient(baseURL: baseURL, transport: transport, clientId: "install-1")
         _ = try await client.desktops(token: "sess")
         let request = try #require(await transport.recorded().first)

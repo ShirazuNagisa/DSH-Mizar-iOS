@@ -31,8 +31,9 @@ public enum RoutePolicy {
     ///
     /// - Parameters:
     ///   - endpoint: the route.
-    ///   - localNetworkFirst: the 局域网优先 switch. Off forbids the direct route
-    ///     entirely -- not merely de-prioritises it.
+    ///   - localNetworkFirst: the 局域网优先 switch. Off forbids a real LAN
+    ///     address. A loopback address stays allowed: it is this device, not
+    ///     the local network.
     ///   - directConnection: the 直连 switch. Off forbids the punched route.
     /// - Returns: whether a reconnect may use this route.
     public static func allows(
@@ -41,7 +42,12 @@ public enum RoutePolicy {
         directConnection: Bool,
     ) -> Bool {
         switch endpoint {
-        case .direct: localNetworkFirst
+        // Loopback is not the local network. The simulator reaches the test
+        // fixture there, and a phone never pairs to itself. Forbidding it when
+        // 局域网优先 is off tore that socket down and left the switch with
+        // nothing to report. A real LAN address still requires the switch.
+        case .direct(let authority):
+            localNetworkFirst || LocalNetwork.isLoopback(authority: authority)
         case .p2p: directConnection
         case .relay: true
         }

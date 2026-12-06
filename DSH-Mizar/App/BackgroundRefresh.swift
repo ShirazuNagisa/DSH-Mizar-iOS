@@ -207,6 +207,9 @@ final class BackgroundRefresh {
     /// ``schedule()``'s question there would drop the one submission a runnable
     /// wake gets.
     private func submit() {
+        #if DEBUG
+        if LiveActivityController.suppressedForDebugLaunch { return }
+        #endif
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshIdentifier)
         let request = BGAppRefreshTaskRequest(identifier: Self.refreshIdentifier)
         request.earliestBeginDate = Date().addingTimeInterval(Self.earliestRefresh)

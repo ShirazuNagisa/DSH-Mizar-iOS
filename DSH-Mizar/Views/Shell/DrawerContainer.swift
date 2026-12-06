@@ -135,8 +135,12 @@ struct DrawerLook {
         towardsTrailing = trail > lead
         leadingShown = trail < lead
         trailingShown = lead < trail
-        sidebarShift = -(1 - lead) * Self.drawerTravel
-        planeShift = (1 - trail) * Self.drawerTravel
+        // At rest, closed, the drawer is entirely off the screen. A 44-point
+        // travel left it under the card but still inside the screen, so
+        // accessibility reported its buttons as hittable and a tap landed on
+        // the card instead. While it is opening it keeps the short travel.
+        sidebarShift = lead < 0.02 ? -leadingWidth : -(1 - lead) * Self.drawerTravel
+        planeShift = trail < 0.02 ? trailingWidth : (1 - trail) * Self.drawerTravel
         // The corner is the screen's own or it is nothing: two values, so the
         // mask changes at most once per gesture.
         corner = reveal > 0.001 ? Self.cardCorner : 0
@@ -496,15 +500,29 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
         add(rimView.layer, "opacity", looks.map { Float($0.reveal) })
         add(rimView.gradient, "startPoint", looks.map { NSValue(cgPoint: rimStart($0)) }, discrete: true)
         add(rimView.gradient, "endPoint", looks.map { NSValue(cgPoint: rimEnd($0)) }, discrete: true)
-        add(sidebarHost.view.layer, "transform.translation.x", looks.map { $0.sidebarShift })
-        add(planeHost.view.layer, "transform.translation.x", looks.map { $0.planeShift })
+        // The sidebar and the index are not animated on `transform`. A layer
+        // animation there fights the transform `apply` set on the view: when
+        // it ended, the open drawer was still 44 points to the left, which is
+        // the closed travel, and a tap on the accessibility frame missed the
+        // button. They take their final position from `apply` above. The card
+        // is what travels.
         add(sidebarHost.view.layer, "opacity", looks.map { Float($0.leadingShown ? 1 : 0) }, discrete: true)
         add(planeHost.view.layer, "opacity", looks.map { Float($0.trailingShown ? 1 : 0) }, discrete: true)
     }
 
     func stopPlaying() {
-        for (layer, key) in playingKeys { layer.removeAnimation(forKey: key) }
+        let playing = playingKeys
         playingKeys.removeAll()
+        for (layer, key) in playing { layer.removeAnimation(forKey: key) }
+        // The settle animates `transform` on top of the model. Removing that
+        // animation has to leave the model where the drawer actually is.
+        // A translation component left behind from the old key path sat the
+        // open sidebar 44 points off, which is the drawer's closed travel,
+        // and a tap aimed at the accessibility frame missed the button.
+        guard compact, isViewLoaded, view.bounds.width > 0 else { return }
+        withoutActions {
+            apply(look(at: progress))
+        }
     }
 
     // MARK: Drawing
@@ -635,6 +653,11 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
         if cardHidden != drawnCardHidden {
             drawnCardHidden = cardHidden
             cardView.accessibilityElementsHidden = cardHidden
+            // The card is above the sidebar. While it is pushed aside its
+            // bounds can still contain the list, and a tap there never reaches
+            // the button underneath. The dismiss surface, which sits above the
+            // card, is what closes the drawer.
+            cardView.isUserInteractionEnabled = !cardHidden
         }
         dismissView.frame = look.dismissFrame
         let dismissOpen = sidebarOpen || planeOpen

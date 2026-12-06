@@ -58,9 +58,18 @@ struct TurnResponseToolbar: View {
                             do {
                                 try await model.forkSession(sessionId: sessionId, atSeq: seq)
                             } catch let error as MizarError {
-                                failure = AppModel.displayMessage(for: error)
+                                failure = PublicErrorPresenter.message(
+                                    for: error,
+                                    preferred: AppModel.displayMessage(for: error),
+                                    fallback: String(localized: "The conversation was not branched. Try again."),
+                                    context: .branch,
+                                )
                             } catch {
-                                failure = error.localizedDescription
+                                failure = PublicErrorPresenter.message(
+                                    for: error,
+                                    fallback: String(localized: "The conversation was not branched. Try again."),
+                                    context: .branch,
+                                )
                             }
                         }
                     } label: {

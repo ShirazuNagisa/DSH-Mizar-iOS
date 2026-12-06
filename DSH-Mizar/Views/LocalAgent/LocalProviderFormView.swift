@@ -105,7 +105,11 @@ struct LocalProviderFormView: View {
                 .accessibilityIdentifier("localAgent.form.test")
 
                 if let errorMessage {
-                    Text(verbatim: errorMessage)
+                    Text(verbatim: PublicErrorPresenter.message(
+                        from: errorMessage,
+                        fallback: String(localized: "The model provider could not be saved. Try again."),
+                        context: .localAgent,
+                    ))
                         .font(.footnote)
                         .foregroundStyle(.red)
                 } else if probeFailed, let failure = failureText {

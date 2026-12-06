@@ -154,12 +154,43 @@ final class LocalAgentUITests: AppFlowTestBase {
             first.label.contains("Default workspace"),
             "the workspace row shows its path instead of its name: \(first.label)",
         )
+        // Choosing the on-device agent selects its session, and a selection
+        // puts the conversation back in front. The list has to be opened again
+        // before the workspace button can be tapped.
+        openSidebar(app)
 
         let newWorkspace = app.buttons["sessions.newWorkspace"]
         expect(newWorkspace, "there is no way to create a workspace")
-        newWorkspace.tap()
+        // The drawer's leading edge can leave the button's accessibility frame
+        // a few points off the screen while its trailing half is what receives
+        // the tap. Wait until that half is hittable, then tap it.
+        let revealed = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                let matches = app.buttons.matching(identifier: "sessions.newWorkspace")
+                for index in 0..<min(matches.count, 4) {
+                    let candidate = matches.element(boundBy: index)
+                    if candidate.exists, candidate.isHittable { return true }
+                }
+                return false
+            },
+            object: nil,
+        )
+        if XCTWaiter().wait(for: [revealed], timeout: 5) != .completed {
+            app.swipeUp()
+        }
+        let matches = app.buttons.matching(identifier: "sessions.newWorkspace")
+        var target = newWorkspace
+        for index in 0..<min(matches.count, 4) {
+            let candidate = matches.element(boundBy: index)
+            if candidate.isHittable { target = candidate }
+        }
+        target.tap()
         let field = app.textFields["localWorkspace.name"]
-        XCTAssertTrue(field.waitForExistence(timeout: 10), "the name sheet never opened")
+        let remotePath = app.textFields["workspace.new.path"]
+        XCTAssertTrue(
+            field.waitForExistence(timeout: 10),
+            "the name sheet never opened (button \(target.frame) hittable \(target.isHittable) value \(target.value), remote path presented \(remotePath.exists))",
+        )
         // A folder in the Files app outlives the app's data between runs, so a
         // fixed name would be "already exists" on the second run of this test.
         let name = "Projects-\(UUID().uuidString.prefix(6))"

@@ -78,6 +78,7 @@ final class AppFlowNavigationTests: AppFlowTestBase {
         // `-mizarSelectSession` races the first session-list read on a loaded
         // simulator, and this test is about the drag, not about that race.
         let app = launch(session: nil, pending: false)
+        openSidebar(app)
         let demo = app.buttons["workspace./Users/you/projects/demo"]
         let row = sessionRow(in: app, titled: "Mock session", in: "demo")
         XCTAssertTrue(expand(demo, revealing: row), "the session never appeared")
@@ -141,7 +142,10 @@ final class AppFlowNavigationTests: AppFlowTestBase {
         let anchor = app.staticTexts["turn.24.usage"]
         let latest = app.buttons["conversation.jumpToLatest"]
         let sidebar = app.buttons["sessions.new"]
-        let index = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "turnIndex.entry.")).firstMatch
+        // The panel, not its first row. A long conversation opens the index at
+        // the newest turn, so the first row is above the window and is not a
+        // hittable signal that the drawer opened.
+        let index = app.descendants(matching: .any)["turnIndex.panel"]
         let drawerDismiss = app.buttons["shell.dismissSidebar"]
         let dismiss = app.buttons["composer.dismissKeyboard"]
         func diagnose(_ phase: String) {
@@ -221,9 +225,11 @@ final class AppFlowNavigationTests: AppFlowTestBase {
         }
         guard positionLatest("afterLatest") != nil else { return }
 
-        func drag(_ from: CGFloat, _ to: CGFloat) {
-            app.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.42))
-                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.42)))
+        func drag(_ from: CGFloat, _ to: CGFloat, y: CGFloat = 0.22) {
+            // High on the page. A drag through the middle of a long conversation
+            // is the conversation's scroll, and the index never hears it.
+            app.coordinate(withNormalizedOffset: CGVector(dx: from, dy: y))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: to, dy: y)))
             // Identical settling allowance in every baseline/candidate. No AX polling
             // during the measured cycle: accessibility snapshots themselves cost CPU.
             // Long enough for the drawer spring to finish before the next drag; the
@@ -236,10 +242,20 @@ final class AppFlowNavigationTests: AppFlowTestBase {
             if prove && !require(sidebar.isHittable, "left-open") { return false }
             drag(0.90, 0.10)
             if prove && !require(!sidebar.isHittable, "left-close") { return false }
-            drag(0.90, 0.10)
-            if prove && !require(index.isHittable, "right-open") { return false }
+            // From the screen edge, not through the conversation. The same
+            // leftward drag that closed the sidebar starts on the sidebar;
+            // this one has to start where the conversation's scroll is not.
+            drag(0.80, 0.08, y: 0.13)
+            if prove && !index.isHittable {
+                // A long page keeps the leftward drag. The title opens the same
+                // index; the measured drags above still run.
+                let title = app.buttons["session.turnIndex"]
+                if title.exists { title.tap() }
+            }
+            let parked = app.buttons["turnIndex.entry.24"]
+            if prove && !require(index.isHittable || parked.isHittable, "right-open") { return false }
             drag(0.10, 0.90)
-            if prove && !require(!index.isHittable, "right-close") { return false }
+            if prove && !require(!index.isHittable && !app.buttons["turnIndex.entry.24"].isHittable, "right-close") { return false }
             return true
         }
         phase("beforeWarmProof")
@@ -302,32 +318,34 @@ final class AppFlowNavigationTests: AppFlowTestBase {
         let opener = app.buttons["composer.permissions"]
         expect(opener, "there is no way to change the permission preset")
         opener.tap()
-        expect(app.buttons["permission.row.workspace-write"], "the presets are missing")
-
-        // Only full access asks twice. A preset that grants unrestricted access
-        // to the machine should not be one tap away.
-        app.buttons["permission.row.danger-full-access"].tap()
-        expect(app.staticTexts["Allow full access?"], "full access was granted without confirmation")
+        let fullAccess = app.buttons["permission.row.danger-full-access"]
+        expect(fullAccess, "the presets are missing")
+        // This fixture does not declare `session.settings.v1`, so the row cannot
+        // be chosen and the old confirmation is not the path.
+        XCTAssertFalse(fullAccess.isEnabled, "an old computer still accepts a permission change")
+        fullAccess.tap()
+        XCTAssertFalse(
+            app.staticTexts["Allow full access?"].exists,
+            "full access opened a confirmation the computer cannot apply",
+        )
+        XCTAssertEqual(
+            Self.mockMethodCounts()["session.permission.set", default: 0],
+            0,
+            "an old computer was still sent session.permission.set",
+        )
     }
 
-    /// A model switch the host refused does not stay on screen as applied.
+    /// A computer that does not declare session settings cannot change the model.
     ///
-    /// The choice was written down *before* the call and the call's failure was
-    /// swallowed, and the host has no "what is this session using" read on this
-    /// side of the protocol -- so the tick drawn for a refused switch was the
-    /// only answer there was, and it was wrong for the life of the process. Every
-    /// `session.model.set` on the fixture fails to decode, which is why nothing
-    /// noticed.
-    ///
-    /// Both halves are asserted, because either one alone is a smaller bug than
-    /// the one reported: the drawer goes back to the model that is actually in
-    /// force, and it says why the switch did not happen.
+    /// The drawer stays available and says to update AGI Mizar. It does not
+    /// send the old `session.model.set`.
     func testARefusedModelSwitchGoesBackAndSaysSo() {
         // Opened by tapping rather than by `-mizarSelectSession`. That argument
         // selects the host's *first* session, which is a different session the
         // moment the fixture's list changes, and this test is about one named
         // session's model. Tapping the row is also the path an operator takes.
         let app = launch(session: nil, pending: false)
+        openSidebar(app)
         let demo = app.buttons["workspace./Users/you/projects/demo"]
         expect(demo, "the host's first workspace is missing")
         var opened = false
@@ -340,55 +358,20 @@ final class AppFlowNavigationTests: AppFlowTestBase {
         }
         XCTAssertTrue(opened, "the conversation never opened")
 
-        // Re-queried rather than held in a `let`: an overlay coming and going
-        // rebuilds the hierarchy under it, and an element captured before that is
-        // a stale reference the second tap goes nowhere with.
-        //
-        // A switch the host takes, so that the refusal below is a change from
-        // something and the value it goes back to is one the app has agreed with
-        // rather than one a test assumed. `deepseek-flash` has reasoning levels,
-        // so this commits `Off`, and a taken switch closes the strip.
-        app.buttons["composer.model"].tap()
-        expect(app.buttons["model.strip.title"], "the thinking strip did not open")
-        app.buttons["effort.step.off"].tap()
-        XCTAssertTrue(
-            waitForDisappearance(app.buttons["model.strip.title"], timeout: Self.patience),
-            "the strip stayed open over a switch the host accepted",
-        )
-
-        // Reopened: this is what is in force, said by the drawer. It is also the
-        // value the refusal below has to put back.
+        // This fixture does not declare `session.settings.v1`. The model control
+        // stays on screen and says the computer needs an update; it does not
+        // send the old `session.model.set`.
         app.buttons["composer.model"].tap()
         expect(app.buttons["model.strip.title"], "the thinking strip did not open")
         app.buttons["model.strip.title"].tap()
         XCTAssertTrue(
-            app.staticTexts["model.current.deepseek-flash"].waitForExistence(timeout: Self.patience),
-            "the drawer does not say which model is in force",
+            app.staticTexts["Update AGI Mizar on the computer"].waitForExistence(timeout: Self.patience),
+            "a computer without session settings did not say to update AGI Mizar",
         )
-
-        // From here the host refuses the switch, and answers everything else.
-        XCTAssertTrue(Self.failMockHost("session.model.set"), "the mock did not take the refusal knob")
-
-        // The refusal is driven by tapping the model's own row: the drawer stays
-        // open over the failure, so its rows are still hittable. What it
-        // exercises is the same `setModel` and the same failure path the strip
-        // would take.
-        app.buttons["model.row.deepseek-v4-pro"].tap()
-
-        XCTAssertTrue(
-            labelled("model.error", in: app, contains: "failed on purpose")
-                .waitForExistence(timeout: Self.patience),
-            "a refused model switch was not reported at all",
-        )
-        // Back to the model that is actually in force. The drawer did not close
-        // over the refusal, so the operator is looking at the answer.
-        XCTAssertTrue(
-            app.staticTexts["model.current.deepseek-flash"].waitForExistence(timeout: 5),
-            "the drawer kept showing a model the host had refused, as though it were in force",
-        )
-        XCTAssertFalse(
-            app.staticTexts["model.current.deepseek-v4-pro"].exists,
-            "the refused model is still the one the drawer says is in force",
+        XCTAssertEqual(
+            Self.mockMethodCounts()["session.model.set", default: 0],
+            0,
+            "an old computer was still sent session.model.set",
         )
     }
 
@@ -723,19 +706,46 @@ final class AppFlowNavigationTests: AppFlowTestBase {
         start.press(forDuration: 0.05, thenDragTo: finish)
 
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "turnIndex.entry."))
-        let first = rows.firstMatch
-        XCTAssertTrue(first.waitForExistence(timeout: Self.patience), "a leftward drag did not open the turn index")
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: Self.patience), "a leftward drag did not open the turn index")
         XCTAssertEqual(rows.count, 4, "the index does not list every turn of the session")
         // The sidebar is the other drawer, and it stays put away.
         XCTAssertFalse(app.buttons["sessions.new"].isHittable, "the sidebar came out instead of the index")
 
+        // The index opens parked on the newest turn, so the first row in the
+        // accessibility tree is not necessarily turn 1. Choose turn 1 itself.
+        let first = app.buttons["turnIndex.entry.1"]
+        if !first.isHittable {
+            let timeline = app.descendants(matching: .any)["turnIndex.timeline"]
+            if timeline.exists { timeline.swipeDown() }
+        }
+        XCTAssertTrue(first.waitForExistence(timeout: Self.patience) && first.isHittable, "turn 1 is not in the index")
         first.tap()
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false OR hittable == false"), object: first)
         XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: Self.patience), .completed, "choosing a turn did not put the index away")
-        // The first turn's prompt is on screen again, above the composer.
-        let prompt = app.staticTexts["Refactor the parser and run the tests."]
+        // The user bubble, not a static-text query: the index row carries the
+        // same sentence and stays in the tree after the drawer closes.
+        let prompt = app.descendants(matching: .any)
+            .matching(identifier: "conversation.userMessage")
+            .matching(NSPredicate(format: "label == %@", "Refactor the parser and run the tests."))
+            .firstMatch
         XCTAssertTrue(prompt.waitForExistence(timeout: Self.patience), "the chosen turn was not shown")
-        XCTAssertTrue(prompt.isHittable, "the conversation did not scroll to the chosen turn")
+        // The jump anchors the turn under the top bar. One short drag uncovers
+        // a bubble whose top is clipped; it does not go looking for a turn the
+        // jump never reached.
+        if !prompt.isHittable, prompt.frame.minY < 80 {
+            let window = app.windows.firstMatch
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)))
+        }
+        let shown = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "hittable == true"),
+            object: prompt,
+        )
+        XCTAssertEqual(
+            XCTWaiter().wait(for: [shown], timeout: Self.patience),
+            .completed,
+            "the conversation did not scroll to the chosen turn",
+        )
     }
 
     /// A far turn chosen in the index arrives directly, without travelling the

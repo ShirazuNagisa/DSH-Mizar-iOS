@@ -23,6 +23,30 @@ import MizarKit
 import Observation
 import UIKit
 
+/// The account operation a failure belongs to.
+enum AccountOperation: String, Equatable, Sendable {
+    case sessionRefresh = "session-refresh"
+    case login
+    case registrationStart = "registration-start"
+    case registrationComplete = "registration-complete"
+    case passwordResetStart = "password-reset-start"
+    case passwordResetComplete = "password-reset-complete"
+    case appleSignIn = "apple-sign-in"
+    case desktopDirectory = "desktop-directory"
+    case deviceRemoval = "device-removal"
+}
+
+/// The user-facing class of the latest account failure.
+enum AccountFailureKind: Equatable, Sendable {
+    case credentials
+    case network
+    case sessionExpired
+    case apple
+    case registration
+    case verification
+    case other
+}
+
 /// The account, and everything a screen needs to draw it.
 @MainActor
 @Observable
@@ -57,6 +81,10 @@ final class AccountController {
     /// section is a row, and a row that throws a modal at launch is a launch
     /// prompt by another name.
     private(set) var lastError: String?
+    /// The current failure chain's quotable identifier, when there is one.
+    private(set) var lastDiagnostic: ActivityDiagnostic?
+    /// What kind of failure the screen last received.
+    private(set) var lastFailureKind: AccountFailureKind?
     /// A ban the operator must be told about, out of band.
     ///
     /// A banned account is not a failed request: it is a state the whole app has
@@ -122,13 +150,19 @@ final class AccountController {
 
     private let store: any AccountStoring
     private let client: AccountClient
+    private let log: ActivityLog
 
     /// - Parameters:
     ///   - store: where the session is kept.
     ///   - client: the API; injected so a preview and a test can exist without a
     ///     relay. `nil` builds one against ``resolvedBaseURL``.
-    init(store: any AccountStoring = KeychainAccountStore(), client: AccountClient? = nil) {
+    init(
+        store: any AccountStoring = KeychainAccountStore(),
+        client: AccountClient? = nil,
+        log: ActivityLog = .shared,
+    ) {
         self.store = store
+        self.log = log
         // Read the install id once: it is the device id the account roster and
         // the relay's `x-mizar-client-id` both use, and the account API must
         // carry the same one. Without it `/connect` mints every phone of the
@@ -306,18 +340,21 @@ final class AccountController {
             let user = try await client.me(token: token)
             apply(user: user)
             phase = .ready
+            recordSuccess(.sessionRefresh)
             await loadDesktops()
         } catch let error as AccountError {
             noteBan(error)
             if error.requiresReauthentication {
-                signOutLocally(reason: message(for: error), notice: nil)
+                recordFailure(error, rawError: error, stage: .sessionRefresh)
+                signOutLocally(reason: lastError, notice: nil)
             } else {
                 phase = .unreachable
-                lastError = message(for: error)
+                recordFailure(error, rawError: error, stage: .sessionRefresh)
             }
         } catch {
             phase = .unreachable
-            lastError = message(for: AccountError.transport(error))
+            let accountError = AccountError.transport(error)
+            recordFailure(accountError, rawError: error, stage: .sessionRefresh)
         }
     }
 
@@ -334,6 +371,8 @@ final class AccountController {
     /// Clear the message and any notice, when the screen is done showing them.
     func clearFeedback() {
         lastError = nil
+        lastDiagnostic = nil
+        lastFailureKind = nil
         notice = nil
     }
 
@@ -353,18 +392,22 @@ final class AccountController {
     func beginRegistration(username: String, email: String, password: String) async -> RegistrationChallenge? {
         working = true
         lastError = nil
+        lastDiagnostic = nil
+        lastFailureKind = nil
         defer { working = false }
         do {
-            return try await client.registerStart(
+            let challenge = try await client.registerStart(
                 username: username.trimmingCharacters(in: .whitespacesAndNewlines),
                 email: email.trimmingCharacters(in: .whitespacesAndNewlines),
                 password: password,
                 device: device,
             )
+            recordSuccess(.registrationStart)
+            return challenge
         } catch {
             let accountError = AccountError.transport(error)
             noteBan(accountError)
-            lastError = message(for: accountError)
+            recordFailure(accountError, rawError: error, stage: .registrationStart)
             return nil
         }
     }
@@ -384,7 +427,7 @@ final class AccountController {
         password: String,
         code: String,
     ) async -> Bool {
-        await perform {
+        await perform(stage: .registrationComplete) {
             try await self.client.register(
                 username: username.trimmingCharacters(in: .whitespacesAndNewlines),
                 email: email.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -402,13 +445,19 @@ final class AccountController {
     func beginPasswordReset(email: String) async -> RegistrationChallenge? {
         working = true
         lastError = nil
+        lastDiagnostic = nil
+        lastFailureKind = nil
         defer { working = false }
         do {
-            return try await client.resetPasswordStart(email: email.trimmingCharacters(in: .whitespacesAndNewlines))
+            let challenge = try await client.resetPasswordStart(
+                email: email.trimmingCharacters(in: .whitespacesAndNewlines),
+            )
+            recordSuccess(.passwordResetStart)
+            return challenge
         } catch {
             let accountError = AccountError.transport(error)
             noteBan(accountError)
-            lastError = message(for: accountError)
+            recordFailure(accountError, rawError: error, stage: .passwordResetStart)
             return nil
         }
     }
@@ -422,7 +471,7 @@ final class AccountController {
     /// - Returns: whether the password was changed and the session stored.
     @discardableResult
     func completePasswordReset(email: String, code: String, password: String) async -> Bool {
-        await perform {
+        await perform(stage: .passwordResetComplete) {
             try await self.client.resetPassword(
                 email: email.trimmingCharacters(in: .whitespacesAndNewlines),
                 code: code,
@@ -454,7 +503,7 @@ final class AccountController {
     /// - Returns: whether the session was established and stored.
     @discardableResult
     func login(identifier: String, password: String) async -> Bool {
-        await perform {
+        await perform(stage: .login) {
             try await self.client.login(
                 identifier: identifier.trimmingCharacters(in: .whitespacesAndNewlines),
                 password: password,
@@ -472,7 +521,7 @@ final class AccountController {
     /// - Returns: whether the session was established and stored.
     @discardableResult
     func signInWithApple(identityToken: String, nonce: String, fullName: String?) async -> Bool {
-        await perform {
+        await perform(stage: .appleSignIn) {
             try await self.client.apple(
                 identityToken: identityToken,
                 nonce: nonce,
@@ -482,10 +531,24 @@ final class AccountController {
         }
     }
 
+    /// Keep a local Apple authorization failure in the same diagnostic chain as
+    /// server-side Apple failures. Apple cancellation never reaches this method.
+    func reportAppleAuthorizationFailure(_ error: any Error) {
+        let code = (error as NSError).code
+        let accountError = AccountError(
+            code: "APPLE_AUTHORIZATION_\(code)",
+            message: String(localized: "Apple sign-in failed. Try again."),
+            retryable: true,
+        )
+        recordFailure(accountError, rawError: error, stage: .appleSignIn)
+    }
+
     /// The shared tail of the three sign-ins.
-    private func perform(_ attempt: () async throws -> AccountAuth) async -> Bool {
+    private func perform(stage: AccountOperation, _ attempt: () async throws -> AccountAuth) async -> Bool {
         working = true
         lastError = nil
+        lastDiagnostic = nil
+        lastFailureKind = nil
         defer { working = false }
         do {
             let auth = try await attempt()
@@ -495,11 +558,16 @@ final class AccountController {
             do {
                 try store.save(session)
             } catch {
-                lastError = message(for: .init(
+                let storageError = AccountError(
                     code: "STORAGE",
                     message: String(localized: "The account could not be saved on this phone."),
                     retryable: true,
-                ))
+                )
+                recordFailure(
+                    storageError,
+                    rawError: error,
+                    stage: stage,
+                )
                 return false
             }
             self.session = session
@@ -511,11 +579,12 @@ final class AccountController {
             // The account's computers are part of what signing in means; the
             // screen draws them as soon as it has them.
             await loadDesktops()
+            recordSuccess(stage)
             return true
         } catch {
             let accountError = AccountError.transport(error)
             noteBan(accountError)
-            lastError = message(for: accountError)
+            recordFailure(accountError, rawError: error, stage: stage)
             return false
         }
     }
@@ -540,8 +609,11 @@ final class AccountController {
         do {
             desktops = try await client.desktops(token: session.token)
             desktopsError = nil
+            recordSuccess(.desktopDirectory)
         } catch {
-            desktopsError = (error as? AccountError).map(message(for:)) ?? error.localizedDescription
+            let accountError = AccountError.transport(error)
+            recordFailure(accountError, rawError: error, stage: .desktopDirectory)
+            desktopsError = lastError
         }
     }
 
@@ -593,7 +665,7 @@ final class AccountController {
         } catch {
             let accountError = AccountError.transport(error)
             noteBan(accountError)
-            lastError = message(for: accountError)
+            recordFailure(accountError, rawError: error, stage: .deviceRemoval)
             return false
         }
         await refresh()
@@ -681,6 +753,41 @@ final class AccountController {
         )
     }
 
+    /// Request the separate short-lived read-only onboarding credential.
+    func bootstrapRead(
+        to desktop: AccountDesktop,
+        engine: AgentEngine,
+    ) async throws -> BootstrapReadConnection {
+        guard let session, session.isUsable, !session.token.isEmpty else {
+            throw AccountError(
+                code: AccountErrorCode.unauthenticated,
+                message: "Sign in before bootstrapping a computer.",
+            )
+        }
+        return try await client.bootstrapRead(
+            token: session.token,
+            deviceId: desktop.deviceId,
+            engine: engine.wireName,
+        )
+    }
+
+    /// Request the host-only discovery credential used before choosing an
+    /// unfamiliar desktop's installed engine.
+    func bootstrapDiscover(
+        to desktop: AccountDesktop,
+    ) async throws -> BootstrapReadConnection {
+        guard let session, session.isUsable, !session.token.isEmpty else {
+            throw AccountError(
+                code: AccountErrorCode.unauthenticated,
+                message: "Sign in before discovering a computer's agents.",
+            )
+        }
+        return try await client.bootstrapDiscover(
+            token: session.token,
+            deviceId: desktop.deviceId,
+        )
+    }
+
     func signOut() async {
         working = true
         defer { working = false }
@@ -688,6 +795,8 @@ final class AccountController {
             session = nil
             notice = nil
             lastError = nil
+            lastDiagnostic = nil
+            lastFailureKind = nil
             phase = .ready
             onIdentityChange?()
         }
@@ -789,6 +898,79 @@ final class AccountController {
     }
 
     // MARK: - Internals
+
+    /// Present a failure at the place that caused it and start or continue the
+    /// matching diagnostic chain. Nothing identifying is put in the log; the
+    /// activity log scrubs the underlying platform messages again on write.
+    private func recordFailure(
+        _ error: AccountError,
+        rawError: any Error,
+        stage: AccountOperation,
+    ) {
+        lastError = message(for: error, stage: stage)
+        lastFailureKind = failureKind(for: error, stage: stage)
+        lastDiagnostic = log.beginDiagnostic(
+            stage: stage.rawValue,
+            code: error.code,
+            status: error.status,
+            retryable: error.retryable,
+            detail: Self.errorChain(rawError),
+        )
+    }
+
+    /// Close a previous diagnostic chain once the same operation succeeds.
+    private func recordSuccess(_ stage: AccountOperation) {
+        log.endDiagnostic(stage: stage.rawValue)
+        if lastDiagnostic?.stage == stage.rawValue {
+            lastDiagnostic = nil
+            lastFailureKind = nil
+        }
+    }
+
+    /// A bounded structural error chain. Free-form `localizedDescription` is
+    /// deliberately omitted: transport and host errors may echo a request body,
+    /// a prompt, an email address or a credential. Domain, numeric code and the
+    /// concrete error type are enough to correlate the chain safely.
+    private static func errorChain(_ error: any Error) -> String {
+        var components: [String] = []
+        var current: NSError? = error as NSError
+        var depth = 0
+        while let item = current, depth < 6 {
+            components.append(
+                "type=\(String(reflecting: type(of: error))) "
+                    + "domain=\(item.domain) code=\(item.code)",
+            )
+            current = item.userInfo[NSUnderlyingErrorKey] as? NSError
+            depth += 1
+        }
+        return components.isEmpty ? String(describing: error) : components.joined(separator: " <- ")
+    }
+
+    /// Classify a server failure for the screen's local error treatment.
+    private func failureKind(for error: AccountError, stage: AccountOperation) -> AccountFailureKind {
+        if stage == .login, error.requiresReauthentication {
+            return .credentials
+        }
+        if stage == .sessionRefresh, error.requiresReauthentication {
+            return .sessionExpired
+        }
+        if stage == .appleSignIn {
+            return .apple
+        }
+        if error.code == AccountErrorCode.network {
+            return .network
+        }
+        if error.code == AccountErrorCode.verificationInvalid
+            || error.code == AccountErrorCode.verificationExpired
+            || error.code == AccountErrorCode.verificationAttempts
+            || error.code == AccountErrorCode.emailVerificationRequired {
+            return .verification
+        }
+        if stage == .registrationStart || stage == .registrationComplete {
+            return .registration
+        }
+        return .other
+    }
 
     /// Replace the cached profile with a newer one.
     private func apply(user: AccountUser) {
@@ -894,7 +1076,18 @@ final class AccountController {
     /// - Parameter error: the failure.
     /// - Returns: the sentence to show.
     func message(for error: AccountError) -> String {
-        switch error.code {
+        message(for: error, stage: nil)
+    }
+
+    /// The localised sentence for an error in the operation that caused it.
+    func message(for error: AccountError, stage: AccountOperation?) -> String {
+        if stage == .login, error.requiresReauthentication {
+            return String(localized: "The username, email, or password is incorrect.")
+        }
+        if stage == .appleSignIn {
+            return String(localized: "Apple sign-in failed. Try again.")
+        }
+        return switch error.code {
         case AccountErrorCode.usernameTaken:
             String(localized: "That username is already taken.")
         case AccountErrorCode.emailTaken:
@@ -902,9 +1095,9 @@ final class AccountController {
         case AccountErrorCode.invalidInput:
             String(localized: "Those details were not accepted. Check them and try again.")
         case AccountErrorCode.unauthenticated:
-            String(localized: "Your sign-in has expired. Sign in again.")
+            String(localized: "Your session expired. Sign in again.")
         case AccountErrorCode.sessionRevoked:
-            String(localized: "This device was signed out. Sign in again.")
+            String(localized: "This device needs to sign in again.")
         case AccountErrorCode.accountDisabled:
             String(localized: "This account has been disabled.")
         case AccountErrorCode.rateLimited:
@@ -920,9 +1113,9 @@ final class AccountController {
         case AccountErrorCode.mailUnavailable:
             String(localized: "Email is unavailable right now. Try again shortly.")
         case AccountErrorCode.appleTokenInvalid:
-            String(localized: "Apple could not verify this sign-in. Try again.")
+            String(localized: "Apple sign-in failed. Try again.")
         case AccountErrorCode.appleUnavailable:
-            String(localized: "Sign in with Apple is unavailable right now. Try again later.")
+            String(localized: "Apple sign-in failed. Try again.")
         case AccountErrorCode.inviteInvalid:
             String(localized: "That invite code is not valid.")
         case AccountErrorCode.inviteExpired:
@@ -954,9 +1147,13 @@ final class AccountController {
         case AccountErrorCode.appStoreUnavailable:
             String(localized: "App Store verification is unavailable right now. Try again later.")
         case AccountErrorCode.network:
-            error.message.isEmpty
-                ? String(localized: "The account server could not be reached.")
-                : error.message
+            if stage == .login {
+                String(localized: "Cannot sign in right now. Check your connection and try again.")
+            } else {
+                error.message.isEmpty
+                    ? String(localized: "The account server could not be reached.")
+                    : error.message
+            }
         case AccountErrorCode.internalError:
             String(localized: "The account server had a problem. Try again shortly.")
         default:

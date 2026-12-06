@@ -6,12 +6,27 @@
 import SwiftUI
 import MizarKit
 
+enum PublicAppealContact {
+    static func contact(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty,
+              clean.count <= 320,
+              !clean.contains(where: \.isWhitespace),
+              clean.contains("@") || clean.hasPrefix("https://")
+        else { return nil }
+        return clean
+    }
+}
+
 /// Chooses between pairing and the main screen.
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(OnboardingKeys.done) private var onboardingDone = false
     @AppStorage(OnboardingKeys.started) private var onboardingStarted = false
+    @AppStorage(OnboardingKeys.location) private var onboardingLocation: OnboardingAgentLocation = .computer
+    @AppStorage(OnboardingKeys.replayRequested) private var replayRequested = false
     /// Whether this phone has been here before, so the guide is a walk-through.
     ///
     /// A phone that walks the guide again -- every phone that came from an
@@ -38,31 +53,81 @@ struct RootView: View {
         Group {
             // Nothing is decided until the stored session has been read: the
             // gate must not flash for somebody who is already signed in.
-            if model.account.phase == .idle || !onboardingDecided {
+            if !model.launchResetFinished
+                || model.account.phase == .idle
+                || !onboardingDecided {
                 LaunchingView()
             } else if !Self.skipOnboarding && !onboardingDone {
-                OnboardingView(isUpdate: onboardingIsUpdate, onShowDemo: { showingOfflineDemo = true })
+                OnboardingView(
+                    isUpdate: onboardingIsUpdate,
+                    onExit: {
+                        onboardingStarted = false
+                        onboardingDone = true
+                    },
+                    onShowDemo: { showingOfflineDemo = true },
+                )
             } else if requiresLogin {
                 WelcomeGateView(onShowDemo: { showingOfflineDemo = true })
             } else {
                 phaseContent
             }
         }
+        #if DEBUG
+        // Present only when this process was given the test's launch
+        // arguments. A Live Activity can open the app without them; that
+        // process still draws a shell from the stored session, and the
+        // welcome gate replaces it after the account refresh fails.
+        .overlay(alignment: .topLeading) {
+            Text(Self.skipLoginGate ? "Test launch" : "Restored launch")
+                .font(.system(size: 1))
+                .frame(width: 1, height: 1)
+                .accessibilityIdentifier(Self.skipLoginGate ? "launch.skipLogin" : "launch.restored")
+        }
+        #endif
         .fullScreenCover(isPresented: $showingOfflineDemo) {
             OfflineDemoView()
+        }
+        .fullScreenCover(isPresented: $replayRequested) {
+            OnboardingView(
+                isUpdate: true,
+                onExit: { replayRequested = false },
+                onShowDemo: { showingOfflineDemo = true },
+            )
+        }
+        // The name sheet for an on-device workspace. The button that opens it
+        // is inside the drawer's hosting controller, and a sheet attached to
+        // that controller does not present. A cover from this root does.
+        // The flag is read here, in the body, so a change made from the
+        // sidebar's own hosting controller still redraws this one.
+        .fullScreenCover(isPresented: Binding(
+            get: { model.localWorkspacePresented },
+            set: { model.localWorkspacePresented = $0 },
+        )) {
+            LocalWorkspaceView()
+                .environment(model)
         }
         .animation(.mizarSmooth, value: phaseKey)
         .animation(.mizarSmooth, value: requiresLogin)
         .animation(.mizarSmooth, value: onboardingDone)
+        .animation(.mizarSmooth, value: onboardingStarted)
+        .animation(.mizarSmooth, value: onboardingLocation)
         .animation(.mizarSmooth, value: onboardingDecided)
+        .onChange(of: onboardingDone) { wasDone, isDone in
+            if wasDone, !isDone, !Self.resetOnboarding, !Self.skipOnboarding {
+                onboardingIsUpdate = true
+            }
+        }
+        .onChange(of: onboardingDecided, initial: true) { _, decided in
+            guard decided else { return }
+            activateDebugReplayIfRequested()
+        }
         .onChange(of: model.account.phase, initial: true) { _, phase in
+            guard model.launchResetFinished else { return }
             decideOnboarding(for: phase)
         }
-        // Permissions are the guide's last two pages, not a launch surprise:
-        // wait until the guide is done (or was skipped) before asking.
-        .task(id: onboardingDone) {
-            guard onboardingDone else { return }
-            await model.requestFirstRunPermissions()
+        .onChange(of: model.launchResetFinished, initial: true) { _, finished in
+            guard finished else { return }
+            decideOnboarding(for: model.account.phase)
         }
         // One launch screen only: `LaunchingView` covers the wait, and the
         // shell is the page once the phase is an answer. The old turning-mark
@@ -70,15 +135,28 @@ struct RootView: View {
         // The first connect waits for a signed-in account. Connecting behind the
         // gate would put bytes on the relay as a `guest:` identity, which is the
         // one thing the gate exists to prevent.
+        .task {
+            #if DEBUG
+            if LiveActivityController.suppressedForDebugLaunch {
+                await LiveActivityController.suppressIfLaunchArgument()
+            }
+            #endif
+        }
         .task(id: startKey) {
+            guard onboardingDone || Self.skipOnboarding else { return }
             // A self-hosted server has no account to wait for: the guide is
             // where the computer gets paired, and the connection follows the
             // stored pairing exactly as it does for a signed-in official user.
-            if Self.skipLoginGate || model.account.isLoggedIn || model.isSelfHosted {
+            if onboardingLocation == .local {
+                await model.enterLocalAgent()
+            } else if Self.skipLoginGate || model.account.isLoggedIn || model.isSelfHosted {
                 model.scheduleStart()
             }
         }
         .task {
+            // The debug wipe has to finish before the account read, because
+            // that read is what lets the guide decision run.
+            await model.waitForLaunchReset()
             // Self-hosted reads the stored profile without asking the server;
             // the announcement socket stays closed and there is no Apple
             // subscription to report to a server that does not have accounts.
@@ -103,7 +181,7 @@ struct RootView: View {
         ) { _ in
             Button("OK", role: .cancel) { model.account.clearBanNotice() }
         } message: { notice in
-            if let contact = notice.contact {
+            if let contact = PublicAppealContact.contact(notice.contact) {
                 Text(String(
                     format: String(localized: "Contact %@ if you believe this is a mistake."),
                     contact,
@@ -234,10 +312,35 @@ struct RootView: View {
             }
         }
     }
+
+    #if DEBUG
+    /// Writes the login-skip flag before any view appears.
+    ///
+    /// A system relaunch has no arguments. It only skips the gate if this
+    /// process has already flushed the flag, and the view that normally
+    /// writes it may not have been drawn yet.
+    static func flushDebugLaunchFlags() {
+        _ = skipLoginGate
+    }
+    #endif
 }
 
 /// Which of the root's screens is up, as something an animation can watch.
 private extension RootView {
+    func activateDebugReplayIfRequested() {
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-mizarFreshStart"),
+           !arguments.contains("-mizarReplayOnboarding") {
+            replayRequested = false
+            return
+        }
+        if arguments.contains("-mizarReplayOnboarding") {
+            replayRequested = true
+        }
+        #endif
+    }
+
     /// Decide onboarding once per launch, after the stored account has answered.
     ///
     /// A fresh install is logged out and gets the guide. An install that is
@@ -250,6 +353,7 @@ private extension RootView {
         onboardingDecided = true
 
         if Self.skipOnboarding || Self.resetOnboarding {
+            onboardingIsUpdate = false
             onboardingDone = Self.skipOnboarding
             onboardingStarted = false
             return
@@ -265,25 +369,22 @@ private extension RootView {
         }
         #endif
 
-        // The guide this build wants walked. A phone that walked an older
-        // guide -- every phone that came from 0.9.8 or older -- walks this one
-        // again: the account and the settings it already has are kept, and
-        // the guide is where the session information is loaded again from the
-        // desktop, so what the phone shows afterwards is what the desktop
-        // says now.
-        let guideVersion = UserDefaults.standard.string(forKey: OnboardingKeys.version)
-        if OnboardingKeys.isComplete(storedVersion: guideVersion) {
+        // A completed guide, a proven legacy completion, or any evidence of
+        // actual prior use is already migrated. Version comparison only reads
+        // that record; it never forces a completed operator through setup again.
+        let legacyVersion = UserDefaults.standard.string(forKey: OnboardingKeys.version)
+        let priorUse = model.account.isLoggedIn
+            || model.isSelfHosted
+            || LastOpenedHostStore.stored() != nil
+        if onboardingDone
+            || OnboardingKeys.isComplete(storedVersion: legacyVersion)
+            || priorUse {
             onboardingDone = true
+            onboardingStarted = false
             return
         }
-        // The phone has been here before: it walked an older guide, or it
-        // has an account, or it asked for its permissions. Any of those means
-        // the guide is a walk-through -- the account and the settings it
-        // already has are kept -- and not a first run that asks for
-        // everything again.
-        onboardingIsUpdate = onboardingDone
-            || model.account.isLoggedIn
-            || UserDefaults.standard.bool(forKey: "mizar.permissionsAsked")
+
+        onboardingIsUpdate = false
         onboardingDone = false
         onboardingStarted = true
     }
@@ -331,12 +432,20 @@ private extension RootView {
         if Self.skipLoginGate { return false }
         #endif
         if model.isSelfHosted { return false }
+        if onboardingLocation == .local { return false }
         return !model.account.isLoggedIn
     }
 
     /// Changes when the first connect becomes allowed.
     var startKey: String {
-        "\(model.account.isLoggedIn)-\(model.isSelfHosted)-\(Self.skipLoginGate)"
+        [
+            model.account.isLoggedIn.description,
+            model.isSelfHosted.description,
+            Self.skipLoginGate.description,
+            onboardingLocation.rawValue,
+            onboardingDone.description,
+            onboardingStarted.description,
+        ].joined(separator: "-")
     }
 
     /// Whether a debug build was launched with the gate bypassed.
@@ -345,7 +454,34 @@ private extension RootView {
     /// with; the gate itself is covered by its own tests.
     static var skipLoginGate: Bool {
         #if DEBUG
-        ProcessInfo.processInfo.arguments.contains("-mizarSkipLoginGate")
+        let defaults = UserDefaults.standard
+        let key = "mizar.debug.skipLoginUntil"
+        // A test that is about the gate itself has to see it, even when an
+        // earlier test in the same install asked to skip.
+        if ProcessInfo.processInfo.arguments.contains("-mizarRequireLoginGate") {
+            if defaults.object(forKey: key) != nil {
+                defaults.removeObject(forKey: key)
+                defaults.synchronize()
+            }
+            return false
+        }
+        if ProcessInfo.processInfo.arguments.contains("-mizarSkipLoginGate") {
+            // Flushed once. The view reads this on every refresh, and a
+            // system relaunch only sees the flag if it has reached disk.
+            let now = Date().timeIntervalSince1970
+            if now - defaults.double(forKey: key) > 30 {
+                defaults.set(now, forKey: key)
+                defaults.synchronize()
+            }
+            return true
+        }
+        // A Live Activity or a system relaunch opens this app with no
+        // arguments. That process would otherwise draw a stored session and
+        // replace it with the welcome gate when the account refresh fails.
+        // The skip the test just asked for still applies for a short while,
+        // long enough for this suite's own relaunch to reach the settings.
+        let until = defaults.double(forKey: key)
+        return until > 0 && Date().timeIntervalSince1970 - until < 180
         #else
         false
         #endif
@@ -359,7 +495,11 @@ private extension RootView {
         case .unpaired:
             // Nothing paired at all: the only useful thing on screen is the
             // way to fix that.
-            UnpairedView()
+            if onboardingLocation == .local {
+                LaunchingView()
+            } else {
+                UnpairedView()
+            }
         case .connecting where model.host == nil:
             LaunchingView()
         case .ready, .connecting:
@@ -427,7 +567,11 @@ private struct UnreachableView: View {
         ContentUnavailableView {
             Label("Cannot reach the computer", systemImage: "exclamationmark.triangle")
         } description: {
-            Text(message)
+            Text(PublicErrorPresenter.message(
+                from: message,
+                fallback: String(localized: "The computer could not be reached. Saved data is kept."),
+                context: .connection,
+            ))
         } actions: {
             // Neither button forgets the pairing, and that is the fix for a bug
             // that cost people their setup: this screen used to offer "Pair

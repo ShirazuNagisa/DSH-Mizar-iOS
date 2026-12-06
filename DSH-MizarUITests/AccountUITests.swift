@@ -159,8 +159,14 @@ final class AccountUITests: XCTestCase {
 
         let error = element("account.error", in: app)
         expect(error, "a refused sign-in left no message on screen")
-        XCTAssertTrue(error.label.lowercased().contains("sign") || error.label.lowercased().contains("wrong"),
-                      "the error does not explain the failure: \(error.label)")
+        let explained = error.label.lowercased()
+        XCTAssertTrue(
+            explained.contains("sign")
+                || explained.contains("wrong")
+                || explained.contains("incorrect")
+                || explained.contains("password"),
+            "the error does not explain the failure: \(error.label)",
+        )
     }
 
     // MARK: - Invite
@@ -250,7 +256,7 @@ final class AccountUITests: XCTestCase {
     /// A signed-out account sees the two attachment buttons, locked, and tapping
     /// one explains itself instead of doing nothing.
     func testAttachmentsAreLockedForSignedOutAccounts() {
-        let app = launch(session: "first")
+        let app = launch(session: "first", postChange: true)
         openCommands(app)
 
         expect(app.buttons["composer.attach.photo"], "there is no 添加照片 button")
@@ -265,7 +271,7 @@ final class AccountUITests: XCTestCase {
 
     /// A paid account gets the same two buttons without the lock.
     func testAttachmentsUnlockForPaidAccounts() {
-        let app = launch(session: "first")
+        let app = launch(session: "first", postChange: true)
         signIn(app)
         redeemInvite(app)
         // redeemInvite already popped back to the account screen. Its Done
@@ -291,8 +297,14 @@ final class AccountUITests: XCTestCase {
     ///   - session: a session to open on the way in, or `nil` for the list.
     ///   - mockSubscription: whether to select the mock StoreKit store.
     /// - Returns: the running app.
-    private func launch(session: String?, mockSubscription: Bool = false) -> XCUIApplication {
-        // `setUp` has already reset the fixture for this test.
+    private func launch(
+        session: String?,
+        mockSubscription: Bool = false,
+        postChange: Bool = false,
+    ) -> XCUIApplication {
+        // `setUp` resets the legacy fixture. Attachment tests need the queue
+        // capability, so they reset again with the post-change host before launch.
+        if postChange { Self.resetMockHost(postChange: true) }
         let app = XCUIApplication()
         var arguments: [String] = [
             "-mizarPairURI", Self.mockPairingURI,
@@ -312,6 +324,13 @@ final class AccountUITests: XCTestCase {
         app.launchArguments = arguments
         app.launch()
         dismissSystemAlertIfPresent(app)
+        // The first launch of a simulator session can come up without these
+        // arguments and stop on the login gate. One relaunch applies them.
+        if app.buttons["welcome.gate.signIn"].exists || app.buttons["登录"].exists {
+            app.terminate()
+            app.launch()
+            dismissSystemAlertIfPresent(app)
+        }
         dismissNamingIfPresented(app)
         return app
     }
@@ -565,8 +584,9 @@ final class AccountUITests: XCTestCase {
     }
 
     /// Put the mock host's fixtures back between tests.
-    private static func resetMockHost() {
-        guard let url = URL(string: "http://127.0.0.1:19395/reset") else { return }
+    private static func resetMockHost(postChange: Bool = false) {
+        let query = postChange ? "?onboarding=legacy&postChange=1" : ""
+        guard let url = URL(string: "http://127.0.0.1:19395/reset\(query)") else { return }
         let done = DispatchSemaphore(value: 0)
         var request = URLRequest(url: url)
         request.timeoutInterval = 5

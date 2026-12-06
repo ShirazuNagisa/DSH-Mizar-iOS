@@ -104,15 +104,22 @@ final class LanPriorityUITests: XCTestCase {
         // that follow are what it buys: a refresh that does not probe.
         if settingState(Self.toggleIdentifier, in: app) == true {
             flip(control, in: app)
+            // The tap can move the list. The switch is still on the page; it
+            // has to be brought back before its new state can be read.
+            _ = revealInSettings(settingControl(Self.toggleIdentifier, in: app), in: app, attempts: 6)
             XCTAssertTrue(
                 settingChanges(Self.toggleIdentifier, in: app, from: true),
                 "the Local network first switch could not be turned off",
             )
         }
+        let settledOff = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in self.settingState(Self.toggleIdentifier, in: app) == false },
+            object: nil,
+        )
         XCTAssertEqual(
-            settingState(Self.toggleIdentifier, in: app),
-            false,
-            "the Local network first switch is not off by default",
+            XCTWaiter().wait(for: [settledOff], timeout: 5),
+            .completed,
+            "the Local network first switch is not off by default (\(String(describing: settingState(Self.toggleIdentifier, in: app))))",
         )
 
         // --- Off: a refresh must not probe the local network ------------------
@@ -216,7 +223,6 @@ final class LanPriorityUITests: XCTestCase {
     ///
     /// - Returns: the running application, paired with the fixture host.
     private func launchPaired() -> XCUIApplication {
-        let app = XCUIApplication()
         let arguments = [
             "-mizarPairURI", Self.mockPairingURI,
             "-mizarFreshStart",
@@ -224,26 +230,64 @@ final class LanPriorityUITests: XCTestCase {
             // The fixture answers on a direct address; the transport switches
             // default to off, and without this the app lands on "The transport
             // switches are off" instead of a conversation.
-            "-mizarDirectConnection", "-mizarSkipSplash",
+            "-mizarDirectConnection", "-mizarSkipSplash", "-mizarSuppressLiveActivity",
             "-mizarAccountFreshStart",
             "-mizarAccountURL", Self.mockBaseURL,
             "-AppleLanguages", "(en)",
             "-AppleLocale", "en_US",
         ]
-        for _ in 0..<4 {
-            app.terminate()
-            waitForTermination(app)
+        // A new application each attempt. Reusing one object across terminate
+        // and launch kept the process that had dropped `-mizarSkipLoginGate`,
+        // and the welcome gate replaced that shell about a minute later.
+        var last = XCUIApplication()
+        for _ in 0..<3 {
+            let app = XCUIApplication()
+            last = app
             let pairingsBefore = Self.mockPairings()
             app.launchArguments = arguments
             app.launch()
-            if Self.waitForPairing(above: pairingsBefore) {
-                dismissNamingIfPresented(app)
+            // Pairing is read from the host, not from the screen. A Live
+            // Activity left by an earlier run makes the system replace this
+            // process in the first moments after launch, and an accessibility
+            // query during that replacement does not come back false: the
+            // snapshot times out and the test fails. Wait the replacement out
+            // before looking at the screen.
+            let pairDeadline = Date().addingTimeInterval(8)
+            while Date() < pairDeadline, Self.mockPairings() <= pairingsBefore {
+                Thread.sleep(forTimeInterval: 0.25)
+            }
+            let paired = Self.mockPairings() > pairingsBefore
+            let settle = Date().addingTimeInterval(2)
+            while Date() < settle, app.state != .runningForeground {
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+            Thread.sleep(forTimeInterval: 1)
+            // The marker is set only when `-mizarSkipLoginGate` is actually on
+            // the process. A stored host reconnects to the mock too.
+            let marker = app.staticTexts["launch.skipLogin"]
+            let keptArguments = marker.waitForExistence(timeout: Self.launchPatience)
+            // One look, not a poll. A poll's snapshot is what times out when a
+            // second process is taking the place of this one.
+            if !keptArguments || !paired || app.buttons["welcome.gate.signIn"].waitForExistence(timeout: 1) {
+                app.terminate()
+                waitForTermination(app)
+                continue
+            }
+            dismissNamingIfPresented(app)
+            if Self.loginGateIsUp(app) {
+                app.terminate()
+                waitForTermination(app)
+                continue
+            }
+            if app.buttons["shell.sidebarToggle"].waitForExistence(timeout: 8)
+                || app.buttons["sessions.new"].exists {
                 return app
             }
             app.terminate()
+            waitForTermination(app)
         }
         XCTFail("the app never launched with this test's pairing arguments")
-        return app
+        return last
     }
 
     /// Relaunch the app on its stored pairing, which is what a person reopening
@@ -261,6 +305,27 @@ final class LanPriorityUITests: XCTestCase {
         return app
     }
 
+    /// Whether the login gate is the screen in front.
+    private static func loginGateIsUp(_ app: XCUIApplication) -> Bool {
+        app.buttons["welcome.gate.signIn"].exists || app.buttons["登录"].exists
+    }
+
+    /// Watch for a stored session that draws the shell and is then signed out.
+    ///
+    /// A launch that kept `-mizarSkipLoginGate` never shows the gate. One that
+    /// lost it can draw a stored shell first; this watch is long enough to see
+    /// that gate arrive before the test treats the shell as ready.
+    ///
+    /// - Returns: whether the gate replaced the shell.
+    private static func loginGateReplacesTheShell(_ app: XCUIApplication) -> Bool {
+        let deadline = Date().addingTimeInterval(8)
+        while Date() < deadline {
+            if loginGateIsUp(app) { return true }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        return loginGateIsUp(app)
+    }
+
     /// Wait until the app process is actually gone.
     ///
     /// `terminate()` returns before the process has necessarily finished dying,
@@ -273,7 +338,9 @@ final class LanPriorityUITests: XCTestCase {
         while Date() < deadline, app.state != .notRunning {
             Thread.sleep(forTimeInterval: 0.1)
         }
-        Thread.sleep(forTimeInterval: 0.4)
+        // Launching in the same moment the previous process finishes attaches
+        // to that process, which is the one that lost its arguments.
+        Thread.sleep(forTimeInterval: 1.5)
     }
 
     /// Skip the naming prompt, which pairing offers once.
@@ -304,8 +371,18 @@ final class LanPriorityUITests: XCTestCase {
     private func openSidebar(_ app: XCUIApplication) {
         let marker = app.buttons["sessions.new"]
         if marker.exists, marker.isHittable { return }
+        // A first pairing can still be showing the history sheet. That sheet
+        // is modal, so the shell toggle is not in the tree until it is put away.
+        let syncDone = app.buttons["sync.done"]
+        if syncDone.waitForExistence(timeout: 3), syncDone.isHittable { syncDone.tap() }
         let toggle = app.buttons["shell.sidebarToggle"]
-        expect(toggle, "there is no way to open the sidebar")
+        if !toggle.waitForExistence(timeout: Self.patience) {
+            let names = (0..<min(app.buttons.count, 8)).map { index in
+                let button = app.buttons.element(boundBy: index)
+                return button.identifier.isEmpty ? button.label : button.identifier
+            }.joined(separator: ", ")
+            XCTFail("there is no way to open the sidebar (buttons: \(names))")
+        }
         toggle.tap()
         let shown = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == true AND hittable == true"),
@@ -473,6 +550,8 @@ final class LanPriorityUITests: XCTestCase {
     ///   - app: the running app.
     private func flip(_ control: XCUIElement, in app: XCUIApplication) {
         _ = app
+        // The knob sits on the trailing edge. A tap in the middle hits the
+        // label, and a label tap does not change this switch.
         control.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
     }
 
@@ -498,10 +577,24 @@ final class LanPriorityUITests: XCTestCase {
     /// - Parameter element: the element to read.
     /// - Returns: whether it is on, or `nil` when it reports nothing.
     private static func onValue(_ element: XCUIElement) -> Bool? {
-        switch (element.value as? String)?.lowercased() {
-        case "1", "on", "true": true
-        case "0", "off", "false": false
-        default: nil
+        // A count or a frame on a nearby row is also a number. Only a switch
+        // reports 0/1 as its state; a label that happens to contain a digit
+        // must not be read as on or off.
+        let isControl = element.elementType == .switch || element.elementType == .toggle
+            || element.identifier == toggleIdentifier
+        let raw = element.value
+        if isControl, let number = raw as? NSNumber {
+            switch number.intValue {
+            case 0: return false
+            case 1: return true
+            default: break
+            }
+        }
+        guard isControl || element.identifier == toggleIdentifier else { return nil }
+        switch (raw as? String)?.lowercased() {
+        case "1", "on", "true": return true
+        case "0", "off", "false": return false
+        default: return nil
         }
     }
 

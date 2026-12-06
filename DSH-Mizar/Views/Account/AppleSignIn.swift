@@ -18,6 +18,7 @@
 
 import AuthenticationServices
 import CryptoKit
+import MizarKit
 import Security
 import SwiftUI
 
@@ -99,12 +100,17 @@ struct AppleSignInView: View {
                authorizationError.code == .canceled {
                 return
             }
-            onFailure(String(localized: "Sign in with Apple did not complete. Try again."))
+            model.account.reportAppleAuthorizationFailure(error)
+            onFailure(String(localized: "Apple sign-in failed. Try again."))
         case .success(let authorization):
             guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
                   let data = credential.identityToken,
                   let identityToken = String(data: data, encoding: .utf8) else {
-                onFailure(String(localized: "Apple did not return a usable identity. Try again."))
+                model.account.reportAppleAuthorizationFailure(AccountError(
+                    code: "APPLE_IDENTITY_MISSING",
+                    message: "Apple did not return an identity token.",
+                ))
+                onFailure(String(localized: "Apple sign-in failed. Try again."))
                 return
             }
             // `fullName` is only given on the very first authorization for an
@@ -117,7 +123,7 @@ struct AppleSignInView: View {
                 fullName: fullName,
             )
             if !signedIn {
-                onFailure(model.account.lastError ?? String(localized: "Sign in with Apple could not be completed."))
+                onFailure(model.account.lastError ?? String(localized: "Apple sign-in failed. Try again."))
             }
         }
     }

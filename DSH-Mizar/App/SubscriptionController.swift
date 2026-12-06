@@ -509,9 +509,10 @@ final class SubscriptionController {
 
     /// A failure as a sentence.
     private func describe(_ error: any Error) -> String {
-        if let localized = error as? LocalizedError, let description = localized.errorDescription {
-            return description
-        }
-        return error.localizedDescription
+        PublicErrorPresenter.message(
+            for: error,
+            fallback: String(localized: "The subscription request failed. Try again."),
+            context: .subscription,
+        )
     }
 }

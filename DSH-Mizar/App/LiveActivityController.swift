@@ -217,8 +217,21 @@ final class LiveActivityController {
         // object without a scene, and the activity it just created is the one
         // whose token has to reach the host. `activityUpdates` is the ActivityKit
         // API that reports cards created while the app is off screen.
+        // Subscribing to the push-to-start token is what makes iOS open this
+        // app again, and that second process has none of the test's arguments.
+        // A suppressed launch ends whatever card is already up and never
+        // subscribes, including a relaunch the system already started.
+        #if DEBUG
+        if Self.suppressedForDebugLaunch {
+            Task { await Self.suppressIfLaunchArgument() }
+        } else {
+            watchForRemoteStart()
+            watchForActivities()
+        }
+        #else
         watchForRemoteStart()
         watchForActivities()
+        #endif
     }
 
     // MARK: - What the app tells this object
@@ -248,6 +261,9 @@ final class LiveActivityController {
     /// ``ActivityCalls/pushToken`` this can be consumed from a task without
     /// handing an `Activity` across an isolation boundary.
     private func watchForRemoteStart() {
+        #if DEBUG
+        if Self.suppressedForDebugLaunch { return }
+        #endif
         guard startTokenWatch == nil else { return }
         startTokenWatch = Task { [weak self] in
             for await token in Activity<DSHMizarActivityAttributes>.pushToStartTokenUpdates {
@@ -271,6 +287,9 @@ final class LiveActivityController {
     /// Only the static scan is held on to -- no `Activity` leaves this method --
     /// so the same Swift 6 boundary as {@link ActivityCalls.pushToken} applies.
     private func watchForActivities() {
+        #if DEBUG
+        if Self.suppressedForDebugLaunch { return }
+        #endif
         guard activityWatch == nil else { return }
         _ = capturePushToken()
         activityWatch = Task { [weak self] in
@@ -342,6 +361,12 @@ final class LiveActivityController {
         approvals: [LiveActivityApproval] = [],
         now: Date = Date(),
     ) async {
+        #if DEBUG
+        if Self.suppressedForDebugLaunch {
+            await Self.suppressIfLaunchArgument()
+            return
+        }
+        #endif
         guard sessionsAreKnown else {
             // Nothing has been read yet: the list is empty because the app has
             // just started, not because the computer is idle, and the decision layer
@@ -372,6 +397,12 @@ final class LiveActivityController {
     /// Apply the complete set of authorized desktop snapshots, independently of
     /// whichever desktop or engine is currently open in the app.
     func refresh(state: LiveActivityState) async {
+        #if DEBUG
+        if Self.suppressedForDebugLaunch {
+            await Self.suppressIfLaunchArgument()
+            return
+        }
+        #endif
         let bounded = state.boundedForActivity()
         ActivityCalls.reconcileSelectedApproval(for: bounded)
         await apply(.init(phase: bounded, shouldDismiss: bounded.isFinished), runningRowCount: state.totalCount)
@@ -644,6 +675,49 @@ final class LiveActivityController {
     private var isOffScreen: Bool {
         UIApplication.shared.applicationState == .background
     }
+
+    #if DEBUG
+    /// UI tests pass `-mizarSuppressLiveActivity`. A card left up makes the
+    /// system open the app again with no arguments, and that process is not
+    /// the one the test launched.
+    ///
+    /// The flag is remembered for a few minutes. The replacement process has
+    /// no arguments, so a check that looked only at this process's arguments
+    /// would start another card and invite another replacement.
+    /// Not isolated to the main actor: the activity start path reads it from
+    /// off the actor, and the value is only process arguments plus a defaults
+    /// flag written once.
+    nonisolated static var suppressedForDebugLaunch: Bool { debugSuppressionActive }
+
+    nonisolated private static let debugSuppressionActive: Bool = resolveDebugSuppression()
+
+    nonisolated private static func resolveDebugSuppression() -> Bool {
+        let arguments = ProcessInfo.processInfo.arguments
+        let defaults = UserDefaults.standard
+        let key = "mizar.debug.suppressLiveActivityUntil"
+        if arguments.contains("-mizarSuppressLiveActivity") {
+            defaults.set(Date().timeIntervalSince1970, forKey: key)
+            defaults.synchronize()
+            return true
+        }
+        // A later test that launches with its own flags and does not ask to
+        // suppress must not inherit the previous test's window.
+        if arguments.contains(where: { $0.hasPrefix("-mizar") }) {
+            if defaults.object(forKey: key) != nil {
+                defaults.removeObject(forKey: key)
+                defaults.synchronize()
+            }
+            return false
+        }
+        let until = defaults.double(forKey: key)
+        return until > 0 && Date().timeIntervalSince1970 - until < 180
+    }
+
+    static func suppressIfLaunchArgument() async {
+        guard suppressedForDebugLaunch else { return }
+        _ = await ActivityCalls.endAll(with: LiveActivityState(), why: "launch argument")
+    }
+    #endif
 }
 
 // MARK: - The ActivityKit side
@@ -753,6 +827,12 @@ private enum ActivityCalls {
         appState: String,
         runningRowCount: Int,
     ) async -> String {
+        #if DEBUG
+        if LiveActivityController.suppressedForDebugLaunch {
+            _ = await endAll(with: LiveActivityState(), why: "launch argument")
+            return "not started: a test asked for no Live Activity"
+        }
+        #endif
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             // A different switch from the app's own: this one is iOS Settings >
             // DSH-Mizar > Live Activities. Nothing can be done about it here, and

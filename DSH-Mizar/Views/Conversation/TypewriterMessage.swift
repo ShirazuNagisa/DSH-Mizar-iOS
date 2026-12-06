@@ -184,12 +184,10 @@ struct TypewriterMessage: View {
     @ViewBuilder private var revealing: some View {
         if isMarkdown {
             MarkdownBlocksView(blocks: MarkdownReveal.blocks(blocks, visibleCharacters: revealed))
-                .textSelection(.enabled)
                 .modifier(AnswerAccessibility(text: text, blocks: blocks))
                 .accessibilityIdentifier("conversation.answer.typing")
         } else {
             Text(String(text.prefix(revealed)))
-                .textSelection(.enabled)
                 .accessibilityLabel(text)
                 .accessibilityIdentifier("conversation.answer.typing")
         }
@@ -198,15 +196,15 @@ struct TypewriterMessage: View {
     /// The finished message, drawn from the blocks already parsed above.
     ///
     /// Not `MarkdownMessage(text)`: that would parse the Markdown a second time
-    /// for the same frame, and this view already holds the parse.
+    /// for the same frame, and this view already holds the parse. System text
+    /// selection stays off: it took the drag that scrolls the page, and the
+    /// toolbar already copies the whole answer.
     @ViewBuilder private var whole: some View {
         if isMarkdown {
             MarkdownBlocksView(blocks: blocks)
-                .textSelection(.enabled)
                 .modifier(AnswerAccessibility(text: text, blocks: blocks))
         } else {
             Text(text)
-                .textSelection(.enabled)
                 .accessibilityLabel(text)
         }
     }

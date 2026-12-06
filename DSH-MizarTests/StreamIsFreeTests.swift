@@ -48,7 +48,10 @@ struct StreamIsFreeTests {
     @Test("attachments and file preview stay paid")
     func paidFeaturesStayPaid() throws {
         try AppSourceContract.expectFragments(
-            ["canAttach: model.advancedFeaturesUnlocked"],
+            [
+                "return advancedFeaturesUnlocked ? .available : .paidAccountRequired",
+                "var canAttach: Bool { self == .available }",
+            ],
             in: "DSH-Mizar/Views/ComposerBar.swift",
             describing: "the attachment gate",
         )

@@ -481,6 +481,10 @@ final class AppFlowLaunchTests: AppFlowTestBase {
     /// spinner in the toolbar and no idea how long the wait was.
     func testRefreshingShowsAProgressWindow() {
         let app = launch(session: nil)
+        // A phone opens on the home page with the sidebar closed. The refresh
+        // button is in that sidebar; tapping it while it is off screen hits
+        // nothing and the progress window never appears.
+        openSidebar(app)
         // The first download has to be finished first: the refresh button is
         // disabled while it runs, and a disabled button that does nothing would
         // fail this test for the wrong reason.
@@ -505,10 +509,18 @@ final class AppFlowLaunchTests: AppFlowTestBase {
             app.staticTexts["sync.counter"].waitForExistence(timeout: Self.patience),
             "the progress window showed no count",
         )
-        XCTAssertTrue(
-            app.staticTexts["sync.eta"].waitForExistence(timeout: Self.patience),
-            "the progress window showed no estimate",
-        )
+        // An estimate needs one session finished and another still waiting.
+        // A refresh of history this phone already stored finishes in one step,
+        // and the sheet then says the stored copy is complete instead of
+        // inventing a duration. Either sentence is the window doing its job;
+        // staying on "Syncing 0 of N" is not.
+        let estimate = app.staticTexts["sync.eta"]
+        if !estimate.waitForExistence(timeout: 3) {
+            XCTAssertTrue(
+                app.staticTexts["Up to date"].waitForExistence(timeout: Self.patience),
+                "the progress window neither estimated the remaining download nor said the stored history was up to date",
+            )
+        }
         app.buttons["sync.done"].tap()
         Self.stallMockHost(0)
     }

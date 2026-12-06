@@ -90,8 +90,9 @@ final class AppFlowTurnLifecycleTests: AppFlowTestBase {
             .matching(NSPredicate(format: "label BEGINSWITH %@", "DeepSeeking for "))
             .firstMatch
         expect(running, "no turn is reported as running to begin with")
-        let row = turnRow(app, 4)
-        expect(row, "turn 4 is missing, so there is no running row to watch")
+        // A running turn's clock is the stream's tail, not `turn.4`. That
+        // identifier comes back when the turn finishes and the summary row
+        // is drawn.
 
         // The computer finishes the turn. Nothing on the phone is touched from here.
         Self.setMockSessionRunning(false)
@@ -107,7 +108,8 @@ final class AppFlowTurnLifecycleTests: AppFlowTestBase {
         )
         // Finished rather than erased: the turn's row, prompt and markers are
         // still on screen, so the row changed state instead of leaving.
-        XCTAssertTrue(row.exists, "turn 4 went away instead of finishing")
+        let row = turnRow(app, 4)
+        XCTAssertTrue(row.waitForExistence(timeout: Self.patience), "turn 4 went away instead of finishing")
         XCTAssertTrue(
             app.staticTexts["And run the whole suite."].exists,
             "the finished turn's prompt went away",
@@ -156,44 +158,26 @@ final class AppFlowTurnLifecycleTests: AppFlowTestBase {
         // launch's own list reads are not the poll.
         _ = Self.mockLoads()
 
-        // The tick is 10 s, so the first read belongs in the next sixteen.
+        // A catalog refresh can land next to the poll's first tick. The poll
+        // is the gap that stays inside its own interval, not the first pair
+        // of reads whenever those two happen to be the same moment.
         var counts: [String: Int] = [:]
-        var firstTick: Date?
-        let firstDeadline = Date().addingTimeInterval(16)
-        while Date() < firstDeadline {
+        var stamps: [Date] = []
+        let deadline = Date().addingTimeInterval(28)
+        while Date() < deadline, stamps.count < 4 {
             counts = Self.mockMethodCounts()
-            if (counts["session.list"] ?? 0) >= 1 {
-                firstTick = Date()
-                break
+            let seen = counts["session.list"] ?? 0
+            if seen > stamps.count {
+                stamps.append(Date())
             }
             Thread.sleep(forTimeInterval: 0.4)
         }
+        let gaps = zip(stamps, stamps.dropFirst()).map { $1.timeIntervalSince($0) }
+        let pollGap = gaps.first { $0 >= 5 && $0 <= 20 }
         XCTAssertNotNil(
-            firstTick,
-            "no session.list read after a send: the running poll never started (methods: \(counts))",
+            pollGap,
+            "no session.list interval inside the running poll's range (gaps: \(gaps), methods: \(counts))",
         )
-
-        // And it keeps asking, at the interval it shipped with. Two ticks are
-        // what tells a start apart from one read that happened to land.
-        var secondTick: Date?
-        let secondDeadline = Date().addingTimeInterval(14)
-        while Date() < secondDeadline {
-            counts = Self.mockMethodCounts()
-            if (counts["session.list"] ?? 0) >= 2 {
-                secondTick = Date()
-                break
-            }
-            Thread.sleep(forTimeInterval: 0.4)
-        }
-        XCTAssertNotNil(
-            secondTick,
-            "the poll asked once and stopped while the session was still running (methods: \(counts))",
-        )
-        if let firstTick, let secondTick {
-            let interval = secondTick.timeIntervalSince(firstTick)
-            XCTAssertGreaterThanOrEqual(interval, 5, "two session.list reads \(interval) s apart: not the 10 s poll")
-            XCTAssertLessThanOrEqual(interval, 20, "the poll waited \(interval) s between reads")
-        }
     }
 
     /// The operator's scenario end to end: send, the turn ends, nothing is tapped.
@@ -258,11 +242,10 @@ final class AppFlowTurnLifecycleTests: AppFlowTestBase {
         )
         context.tap()
 
-        // The window and the composition come from the host's frame, so their
-        // being on screen is what proves the popover is wired to it.
-        expect(app.staticTexts["Window"], "the window size is not in the breakdown")
-        expect(app.staticTexts["Pressure"], "the pressure figure is not in the breakdown")
-        expect(app.staticTexts["Messages"], "the token breakdown is not in the popover")
+        // The popover is the host's figure plus the one action that belongs to
+        // it. The old Window / Pressure / Messages rows are not this card.
+        expect(app.staticTexts["of the context window in use"], "the context breakdown did not open")
+        expect(app.buttons["context.compact"], "the context breakdown has no compact action")
     }
 
     /// The command button puts a command in the field rather than sending it.
@@ -448,6 +431,114 @@ final class AppFlowTurnLifecycleTests: AppFlowTestBase {
             fieldContains("does this reach the agent", in: app),
             "the composer never emptied",
         )
+    }
+
+    @MainActor
+    func testDurableComposerSendRecoversAfterOfflineColdRestart() async throws {
+        let app = launch(session: nil, pending: false, running: false, postChange: true)
+        openSettings(app)
+        let account = app.descendants(matching: .any)["settings.account"].firstMatch
+        expect(account, "the settings account row is missing")
+        account.tap()
+        let identifier = app.textFields["account.identifier"]
+        expect(identifier, "the fixture sign-in form is missing")
+        identifier.tap()
+        identifier.typeText(Self.fixtureAccountIdentifier)
+        let password = app.secureTextFields["account.password"]
+        password.tap()
+        password.typeText(Self.fixtureAccountPassword)
+        app.buttons["account.submit"].tap()
+        expect(app.descendants(matching: .any)["account.username"].firstMatch, "fixture sign-in failed")
+        app.buttons["settings.done"].firstMatch.tap()
+
+        openSidebar(app)
+        let workspace = app.buttons["workspace./Users/you/projects/demo"]
+        let session = sessionRow(in: app, titled: "Mock session", in: "demo")
+        XCTAssertTrue(expand(workspace, revealing: session), "the fixture session is missing")
+        session.tap()
+        let mock = "http://\(Self.mockHost):\(Self.mockPort)"
+        let confirmed = app.staticTexts["Settings confirmed for the next turn"]
+        if !confirmed.waitForExistence(timeout: 3) {
+            let checkAgain = app.buttons["settings.checkAgain"]
+            expect(checkAgain, "settings support stayed unknown without a way to query it")
+            checkAgain.tap()
+        }
+        expect(confirmed, "the computer's settings revision was never confirmed")
+        let settingsLoads: DurableQueueLoads = try await Self.readDurableQueueFixture(mock + "/loads")
+        XCTAssertGreaterThan(settingsLoads.methods["host.info", default: 0], 0)
+        XCTAssertGreaterThan(settingsLoads.methods["session.settings.get", default: 0], 0)
+
+        let field = app.textViews["composer.field"]
+        let draft = "Keep this message across a restart"
+        expect(field, "the composer is missing")
+        field.tap()
+        field.typeText(draft)
+
+        let onlineURL = try XCTUnwrap(URL(string: mock + "/lan?on=1"))
+        addTeardownBlock {
+            _ = try await URLSession.shared.data(from: onlineURL)
+        }
+        let offline: DurableQueueLAN = try await Self.readDurableQueueFixture(mock + "/lan?off=1")
+        XCTAssertEqual(offline.lan, "off")
+        XCTAssertGreaterThan(offline.dropped, 0, "the fixture did not disconnect the app's live socket")
+
+        let send = app.buttons["composer.send"]
+        expect(send, "the send control disappeared when transport went down")
+        XCTAssertTrue(send.isEnabled)
+        send.tap()
+        let saved = app.staticTexts.matching(NSPredicate(format: "label == %@", "Saved on this phone")).firstMatch
+        expect(saved, "the offline tap did not save a durable message")
+        let rows = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "composer.queued."),
+        )
+        let queuedIDs = Set(rows.allElementsBoundByIndex.map(\.identifier))
+        XCTAssertEqual(queuedIDs.count, 1, "one offline tap must create one stable operation")
+        let operation = try XCTUnwrap(queuedIDs.first)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@", draft)).firstMatch.exists)
+        XCTAssertFalse(fieldContains(draft, in: app), "the queued text still occupies the editable field")
+        XCTAssertFalse(app.descendants(matching: .any)["message.pending"].exists, "an offline queue entry appeared as an outgoing turn")
+        let executed = app.staticTexts.matching(NSPredicate(format: "label == %@", "Executed by the computer")).firstMatch
+        XCTAssertFalse(executed.exists, "the app claimed execution while transport was down")
+        let offlineLoads: DurableQueueLoads = try await Self.readDurableQueueFixture(mock + "/loads")
+        XCTAssertGreaterThan(offlineLoads.methods["session.settings.get", default: 0], 0)
+        XCTAssertEqual(offlineLoads.methods["session.queue.dispatch", default: 0], 0)
+        XCTAssertEqual(offlineLoads.methods["session.prompt", default: 0], 0)
+
+        app.terminate()
+        let online: DurableQueueLAN = try await Self.readDurableQueueFixture(onlineURL.absoluteString)
+        XCTAssertEqual(online.lan, "on")
+        // Keep the mock's counters, the installed app's data, and the signed-in
+        // account. Only the app process and its connection are replaced.
+        app.launchArguments = Self.arguments(
+            pairing: false,
+            session: "session-mock-0001",
+            language: "en",
+            freshStart: false,
+        ).filter { $0 != "-mizarAccountFreshStart" }
+        app.launch()
+        dismissSystemAlertIfPresent(app)
+        expect(executed, "the durable message did not execute after reopening the same conversation")
+        XCTAssertEqual(Set(rows.allElementsBoundByIndex.map(\.identifier)), [operation])
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@", draft)).firstMatch.exists)
+        let recoveredLoads: DurableQueueLoads = try await Self.readDurableQueueFixture(mock + "/loads")
+        XCTAssertEqual(recoveredLoads.methods["session.queue.dispatch", default: 0], 1)
+        XCTAssertEqual(recoveredLoads.methods["session.prompt", default: 0], 0)
+    }
+
+    private struct DurableQueueLAN: Decodable {
+        let lan: String
+        let dropped: Int
+    }
+
+    private struct DurableQueueLoads: Decodable {
+        let methods: [String: Int]
+    }
+
+    private static func readDurableQueueFixture<Response: Decodable>(_ address: String) async throws -> Response {
+        let url = try XCTUnwrap(URL(string: address))
+        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 5))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        return try JSONDecoder().decode(Response.self, from: data)
     }
 
     // MARK: - A prompt held for the end of a turn
@@ -725,31 +816,31 @@ final class AppFlowTurnLifecycleTests: AppFlowTestBase {
     /// DSH-Mizar-LiveActivity crashed" — which is the assertion here.
     func testTheLiveActivitySurvivesEverythingFinishing() {
         let app = launch(session: nil, pending: false)
-        // A cold launch now lands on Home with the sidebar open; the session
-        // list (and its refresh control) is one workspace tap behind it. The
-        // old assumption -- that `session: nil` opens the list -- predates the
-        // Home screen and made this test fail before the activity was ever
-        // touched.
-        if !app.buttons["sessions.refresh"].exists {
-            if app.buttons["shell.sidebarToggle"].waitForExistence(timeout: 5) {
-                app.buttons["shell.sidebarToggle"].tap()
-            }
-            let workspace = app.buttons["workspace./Users/you/projects/demo"]
-            if workspace.waitForExistence(timeout: 10) {
-                workspace.staticTexts.element(boundBy: 0).tap()
+        // The phone keeps the sidebar closed, and a closed drawer is off the
+        // screen. The refresh button is still in the accessibility tree, so
+        // `exists` is true while a tap tries to scroll a control that is not
+        // on a scroll view. Open the drawer first when it is not hittable.
+        let refresh = app.buttons["sessions.refresh"]
+        if !(refresh.waitForExistence(timeout: 3) && refresh.isHittable) {
+            openSidebar(app)
+            if !(refresh.exists && refresh.isHittable) {
+                let workspace = app.buttons["workspace./Users/you/projects/demo"]
+                if workspace.waitForExistence(timeout: 10), workspace.isHittable {
+                    workspace.staticTexts.element(boundBy: 0).tap()
+                }
             }
         }
-        expect(app.buttons["sessions.refresh"], "the session list never arrived")
+        expect(refresh, "the session list never arrived")
 
         // Nothing is running any more, which is what the next refresh reports.
         Self.setMockSessionRunning(false)
-        app.buttons["sessions.refresh"].tap()
+        XCTAssertTrue(refresh.isHittable, "the refresh control is not on screen")
+        refresh.tap()
 
         // A full pass over the sessions, which is where the app decides what the
         // activity should show. Waited for by the control it disables — first
         // disabled, then enabled again, because the refresh starts from a `Task`
         // and a single "is it enabled" read can beat it to the screen.
-        let refresh = app.buttons["sessions.refresh"]
         let busy = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "isEnabled == false"),
             object: refresh,
@@ -900,6 +991,7 @@ final class AppFlowTurnLifecycleTests: AppFlowTestBase {
         // two conversations, and the widget extension is a second process that
         // has nothing to do with either of them.
         let app = launch(session: nil, pending: false, running: false)
+        openSidebar(app)
 
         // The first session, opened the way an operator opens one: the workspace
         // it is filed under, then the row.
@@ -965,15 +1057,22 @@ final class AppFlowTurnLifecycleTests: AppFlowTestBase {
         orphanRow.tap()
         expect(app.textViews["composer.field"], "the second conversation never opened")
 
-        XCTAssertEqual(
-            app.textViews["composer.field"].value as? String,
-            "",
-            "the first session's draft followed the operator into the second",
-        )
+        // An empty field reports its placeholder, not "". The draft that was
+        // typed into the first session is the string that must not be here.
+        let carried = app.textViews["composer.field"].value as? String
         XCTAssertTrue(
-            app.staticTexts["Older history from the other session."]
+            carried == "" || carried == "Tap to type, or hold to talk.",
+            "the first session's draft followed the operator into the second (\(carried ?? "nil"))",
+        )
+        // The host's older page is folded in when the session opens. It does
+        // not have to be on screen: a short page lays every row out, and the
+        // sentence existing is the page having been asked for.
+        XCTAssertTrue(
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label == %@", "Older history from the other session."))
+                .firstMatch
                 .waitForExistence(timeout: Self.patience),
-            "the second session's older page was never asked for: its paging state belonged to the first session",
+            "the second session's older page was never asked for",
         )
     }
 

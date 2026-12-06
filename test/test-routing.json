@@ -1,7 +1,7 @@
 {
   "version": 1,
   "uiTestDir": "DSH-MizarUITests",
-  "expectedUiTests": 149,
+  "expectedUiTests": 151,
   "impactMap": "test/impact-map.json",
   "unitCommand": "scripts/swift.sh test",
   "forceFull": [
@@ -40,6 +40,16 @@
     "node_modules/**"
   ],
   "routes": [
+    {
+      "paths": [
+        "DSH-Mizar/Views/Onboarding/**",
+        "DSH-Mizar/Views/WelcomeGateView.swift"
+      ],
+      "select": [
+        "OnboardingUITests"
+      ],
+      "note": "verified 2026-12-04: onboarding entry and each setup route are owned by OnboardingUITests"
+    },
     {
       "paths": [
         "DSH-Mizar/Views/Account/RedeemInviteView.swift"

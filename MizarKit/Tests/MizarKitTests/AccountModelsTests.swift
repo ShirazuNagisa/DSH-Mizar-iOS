@@ -192,4 +192,17 @@ struct AccountModelsTests {
         #expect(!device(platform: "macos").isMobile)
         #expect(!device(platform: "windows").isMobile)
     }
+
+    @Test("Account Desktop old cache defaults new directory fields")
+    func accountDesktopOldCache() throws {
+        let desktop = try AccountCoding.decoder().decode(
+            AccountDesktop.self,
+            from: Data(
+                #"{"deviceId":"d1","name":"Mac mini","model":"Mac16,10","platform":"macos","online":false,"room":null}"#.utf8,
+            ),
+        )
+        #expect(desktop.deviceKind == nil)
+        #expect(desktop.revokedAt == nil)
+        #expect(desktop.isDesktopMember)
+    }
 }

@@ -26,6 +26,7 @@ import MizarKit
 /// camera and a popover cannot (see ``PairingSheet``).
 struct HostListView: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(OnboardingKeys.location) private var onboardingLocation: OnboardingAgentLocation = .computer
     @State private var path: [HostRoute] = []
     /// The account computer whose local name is being edited.
     @State private var renamingAccount: AccountDesktop?
@@ -33,6 +34,8 @@ struct HostListView: View {
     @State private var pendingRemoval: AccountDesktop?
     /// Whether the computer list is being read again.
     @State private var refreshing = false
+    /// Pair another computer under the exact configured self-hosted server.
+    @State private var showingSelfHostedPairing = false
 
     /// One row of the account's computers.
     @ViewBuilder
@@ -80,6 +83,7 @@ struct HostListView: View {
 
     /// Open a paired computer on the agent last used there.
     private func openPaired(_ host: PairedHost) async {
+        onboardingLocation = .computer
         let target = model.preferredAgent(for: host.hostId)
         await model.chooseAgent(target, for: host.hostId)
         if model.host?.hostId != host.hostId {
@@ -97,6 +101,7 @@ struct HostListView: View {
         // server has neither the roster nor the endpoint, so a stale row must
         // not be able to send a request to it.
         guard !model.isSelfHosted else { return }
+        onboardingLocation = .computer
         do {
             let connection = try await model.account.connect(to: desktop, engine: target.engine)
             guard let origin = URL(string: RelayTier.paidBaseURL) else { return }
@@ -126,7 +131,14 @@ struct HostListView: View {
         } else if let message = model.account.lastError {
             // This screen has no account footer; a failed removal belongs on the
             // app's one banner, next to a failed connect.
-            model.reportAccountFailure(AccountError(code: "DEVICE_REMOVAL", message: message))
+            model.reportAccountFailure(AccountError(
+                code: "DEVICE_REMOVAL",
+                message: PublicErrorPresenter.message(
+                    from: message,
+                    fallback: String(localized: "The computer could not be removed. Try again."),
+                    context: .account,
+                ),
+            ))
         }
     }
 
@@ -142,6 +154,7 @@ struct HostListView: View {
                     // can reach: it is the one choice that needs no other device
                     // to be awake.
                     Button {
+                        onboardingLocation = .local
                         Task { await model.enterLocalAgent() }
                     } label: {
                         LocalAgentRow(
@@ -158,7 +171,7 @@ struct HostListView: View {
                     // Manual pairings are no longer an entrance. In a debug
                     // build launched with a pairing URI they are still drawn
                     // for the UI suite; the product shows the account's list.
-                    if AppModel.showsManualPairing {
+                    if model.isSelfHosted || AppModel.showsManualPairing {
                     ForEach(model.hosts, id: \.hostId) { host in
                         Button {
                             Task { await openPaired(host) }
@@ -172,6 +185,13 @@ struct HostListView: View {
                                 path.append(.rename(host.hostId))
                             } label: {
                                 Label("Rename…", systemImage: "pencil")
+                            }
+                            if model.isSelfHosted {
+                                Button(role: .destructive) {
+                                    Task { await model.forget(hostId: host.hostId) }
+                                } label: {
+                                    Label("Unpair Device…", systemImage: "trash")
+                                }
                             }
                         }
                     }
@@ -187,7 +207,9 @@ struct HostListView: View {
                         }
                     }
                     if model.account.session?.isUsable != true, model.hosts.isEmpty {
-                        Text("Your computers appear here after you sign in.")
+                        Text(model.isSelfHosted
+                            ? "Pair the first computer on this server."
+                            : "Your computers appear here after you sign in.")
                             .font(.caption)
                             .foregroundStyle(.tertiary)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -212,6 +234,17 @@ struct HostListView: View {
             .navigationTitle("Choose Device")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if model.isSelfHosted {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            showingSelfHostedPairing = true
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .accessibilityLabel(Text("Pair another computer"))
+                        .accessibilityIdentifier("hosts.selfHosted.pair")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         Task {
@@ -260,6 +293,9 @@ struct HostListView: View {
                     Task { await model.renameAccountComputer(deviceId: desktop.deviceId, to: name) }
                 }
             }
+            .sheet(isPresented: $showingSelfHostedPairing) {
+                SelfHostedPairingSheet()
+            }
             .alert(
                 "Delete Device?",
                 isPresented: Binding(
@@ -274,6 +310,147 @@ struct HostListView: View {
                 Button("Cancel", role: .cancel) {}
             } message: { _ in
                 Text("That device will be signed out immediately and will need to sign in again.")
+            }
+        }
+    }
+}
+
+/// Pair another computer under the exact self-hosted server in Settings.
+private struct SelfHostedPairingSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    private enum DirectoryState: Equatable {
+        case loading
+        case loaded([SelfHostedDesktop])
+        case failed(String)
+    }
+
+    @State private var directory: DirectoryState = .loading
+    @State private var selected: SelfHostedDesktop?
+    @State private var code = ""
+    @State private var pairing = false
+    @State private var failure: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                switch directory {
+                case .loading:
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Reading computers on this server…")
+                    }
+                case .failed(let message):
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label(message, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.red)
+                        Button("Try again") { Task { await load() } }
+                    }
+                case .loaded(let desktops):
+                    if desktops.isEmpty {
+                        ContentUnavailableView(
+                            "No computer is online",
+                            systemImage: "desktopcomputer.trianglebadge.exclamationmark",
+                            description: Text("Open AGI Mizar on the computer and connect it to this same server."),
+                        )
+                    } else {
+                        Section("Computers") {
+                            ForEach(desktops) { desktop in
+                                Button {
+                                    selected = desktop
+                                    failure = nil
+                                } label: {
+                                    LabeledContent(desktop.name) {
+                                        Image(systemName: selected?.id == desktop.id
+                                            ? "checkmark.circle.fill"
+                                            : "circle")
+                                    }
+                                }
+                                .accessibilityIdentifier("hosts.selfHosted.desktop.\(desktop.id)")
+                            }
+                        }
+                    }
+                }
+
+                if let selected {
+                    Section("Pair \(selected.name)") {
+                        TextField("Pairing code", text: $code)
+                            .textContentType(.oneTimeCode)
+                            .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("hosts.selfHosted.code")
+                        Button {
+                            Task { await pair(selected) }
+                        } label: {
+                            HStack {
+                                if pairing { ProgressView().controlSize(.small) }
+                                Text(pairing ? "Pairing…" : "Pair")
+                            }
+                        }
+                        .disabled(
+                            pairing
+                                || !AppModel.isPlausiblePairingCode(AppModel.normalizedPairingCode(code)),
+                        )
+                        .accessibilityIdentifier("hosts.selfHosted.submit")
+                    }
+                }
+
+                if let failure {
+                    Section {
+                        Text(failure).foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("Pair Computer")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        Task { await load() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .accessibilityLabel(Text("Refresh computers"))
+                }
+            }
+            .task { await load() }
+        }
+    }
+
+    private func load() async {
+        directory = .loading
+        switch await model.selfHostedDesktops() {
+        case .success(let desktops):
+            directory = .loaded(desktops)
+        case .failure(let error):
+            directory = .failed(OnboardingView.message(for: error))
+        }
+    }
+
+    private func pair(_ desktop: SelfHostedDesktop) async {
+        pairing = true
+        failure = nil
+        let result = await model.pairSelfHosted(desktop: desktop, code: code)
+        pairing = false
+        switch result {
+        case .success:
+            dismiss()
+        case .failure(let error):
+            switch error {
+            case .notConfigured:
+                failure = String(localized: "No self-hosted server is configured.")
+            case .invalidCode:
+                failure = String(localized: "That code is not six or more letters and digits.")
+            case .pairingFailed(let message):
+                failure = PublicErrorPresenter.message(
+                    from: message,
+                    fallback: String(localized: "The pairing could not be completed. Check the code and try again."),
+                    context: .connection,
+                )
             }
         }
     }
@@ -336,7 +513,11 @@ private struct LocalAgentRow: View {
                 if case .failed(let message) = state {
                     // The one state that must not be silent: a tap that did not
                     // work has to say why, in the row it happened in.
-                    Text(verbatim: message)
+                    Text(verbatim: PublicErrorPresenter.message(
+                        from: message,
+                        fallback: String(localized: "The on-device agent could not start. Try again."),
+                        context: .localAgent,
+                    ))
                         .font(.caption2)
                         .foregroundStyle(.red)
                         .lineLimit(2)
@@ -712,7 +893,11 @@ struct UnpairedView<Mark: View>: View {
                             .padding(.top, 18)
                             .padding(.horizontal, 12)
                         if let error = model?.lastError {
-                            Text(error)
+                            Text(PublicErrorPresenter.message(
+                                from: error,
+                                fallback: String(localized: "The computer list could not be loaded. Saved data is kept."),
+                                context: .account,
+                            ))
                                 .font(.footnote)
                                 .foregroundStyle(.red.opacity(0.9))
                                 .multilineTextAlignment(.center)
