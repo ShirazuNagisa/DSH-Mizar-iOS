@@ -561,6 +561,13 @@ final class AppModel {
     /// and CLI conversations are different destinations under one engine.
     private(set) var surfaceScope: AgentSurface?
 
+    /// What the computer last said about each agent's bridge.
+    ///
+    /// The lamp reads `engaged` from here, never from "is a turn running". The
+    /// dictionary is runtime state: a disconnected computer has no bridge, so
+    /// it is cleared with the socket rather than persisted into the pairing.
+    private(set) var enginePresence: [AgentEngine: HostEngine] = [:]
+
     /// The five-choice selection, or `nil` for "all agents".
     var agentTarget: AgentTarget? {
         guard let engineScope else { return nil }
@@ -1721,6 +1728,11 @@ final class AppModel {
         let token: UUID
         let task: Task<Void, Never>
     }
+
+    /// The payload of `ApiEvent::EngineStatus`.
+    private struct EngineStatusEvent: Decodable {
+        let status: HostEngine
+    }
     /// The task consuming host-pushed events.
     private var eventListener: Task<Void, Never>?
     /// One coalesced session-catalog refresh for a burst of `session.changed`.
@@ -2086,6 +2098,10 @@ final class AppModel {
         guard old !== next else { return }
         deepSeekBalance.configure(tag: nil)
         connectedSince = Date()
+        lastHostContactAt = Date()
+        connectionLostAt = nil
+        refreshHostLiveness()
+        startLivenessWatch()
         latencySamples = []
         forgetAgentSkillConnection()
     }
@@ -2107,6 +2123,11 @@ final class AppModel {
 
     private func resetConnectionScopedState() {
         connectedSince = nil
+        lastHostContactAt = nil
+        connectionLostAt = Date()
+        refreshHostLiveness()
+        startLivenessWatch()
+        enginePresence = [:]
         forgetAgentSkillConnection()
     }
 
@@ -2824,6 +2845,63 @@ final class AppModel {
 
     /// When the socket in use was opened, or `nil` while there is none.
     private(set) var connectedSince: Date?
+
+    /// Whether the computer behind the open session is still answering.
+    ///
+    /// Stored rather than computed from the contact clock: a request that
+    /// succeeds updates the clock every few seconds, and an observed computed
+    /// property would redraw the sidebar for a value that did not change.
+    private(set) var hostIsLive = false
+
+    /// The last time this host answered anything for the current connection.
+    ///
+    /// A socket can stay open while the computer behind it stops answering; the
+    /// session list and the running poll are the evidence that it is still
+    /// there. This is what lets the sidebar stop drawing a running ring when
+    /// the computer has gone quiet, instead of trusting a cached `running` bit.
+    @ObservationIgnored private var lastHostContactAt: Date?
+
+    /// When the connection was lost, for the same three-second grace the Live
+    /// Activity sweep uses.
+    @ObservationIgnored private var connectionLostAt: Date?
+
+    /// A five-second check that only writes `hostIsLive` when it changes.
+    @ObservationIgnored private var livenessWatch: Task<Void, Never>?
+
+    /// Whether one row's turn is running *and* the computer can confirm it.
+    func sessionIsRunning(_ session: SessionRow) -> Bool {
+        session.running && hostIsLive
+    }
+
+    /// Recompute the liveness flag, writing only on a real transition.
+    private func refreshHostLiveness(now: Date = Date()) {
+        let live: Bool
+        if isConnected, let lastHostContactAt {
+            live = now.timeIntervalSince(lastHostContactAt) < LiveActivityFreshness.staleAfter
+        } else if let connectionLostAt {
+            live = now.timeIntervalSince(connectionLostAt) < LiveActivityFreshness.disconnectGrace
+        } else {
+            live = false
+        }
+        if hostIsLive != live { hostIsLive = live }
+    }
+
+    /// Keep the liveness flag moving while a socket exists.
+    ///
+    /// The running poll already refreshes it on every successful read; this
+    /// watch covers the quiet case where a socket stays open but nothing asks
+    /// it anything, which is exactly when the stale window matters.
+    private func startLivenessWatch() {
+        livenessWatch?.cancel()
+        livenessWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard let self, !Task.isCancelled else { return }
+                self.refreshHostLiveness()
+                if !self.isConnected && !self.hostIsLive { return }
+            }
+        }
+    }
     /// Round trips to the host, in milliseconds, oldest first and at most
     /// ``latencyHistory`` of them -- measured with `ping` only while somebody
     /// is looking at them, so a phone in a pocket sends nothing.
@@ -4503,6 +4581,10 @@ final class AppModel {
                     await self.handleSessionChanged()
                     continue
                 }
+                if name == "engine_status" {
+                    self.applyEngineStatus(data)
+                    continue
+                }
                 // Any other event name is for a future build; ignoring it is not
                 // the same as failing on it.
                 guard Self.interactionEvents.contains(name) else { continue }
@@ -4617,6 +4699,8 @@ final class AppModel {
         // us anything" question is about *this* host, and a list that survived a
         // switch answers it with the previous computer's events.
         guard let tag = currentTag else { return }
+        lastHostContactAt = Date()
+        refreshHostLiveness()
         var events = recentHostEventState.value(for: tag) ?? []
         events.insert(HostSummary.Event(at: Date(), name: name), at: 0)
         if events.count > Self.recentHostEventLimit {
@@ -4624,6 +4708,13 @@ final class AppModel {
         }
         recentHostEventState.publish(events, for: tag)
         log.add(.host, "event \(name)")
+    }
+
+    /// Fold one `engine_status` event into the lamp state.
+    private func applyEngineStatus(_ data: JSONValue) {
+        guard let event = try? data.decoded(as: EngineStatusEvent.self),
+              let engine = AgentEngine(rawValue: event.status.id) else { return }
+        enginePresence[engine] = event.status
     }
 
     /// How many host events are kept for the log export.
@@ -5551,9 +5642,6 @@ final class AppModel {
         // has no tunnel, and asking it would read `host.info` for an answer it
         // does not have.
         guard !isLocalAgentMode else { return }
-        // A self-hosted relay is where it is because the operator configured
-        // it, not because a plan moved. There is no other tier to move to.
-        guard !isSelfHosted else { return }
         guard let connection, phase == .ready, let tag = currentTag else { return }
         // Captured before the round trip: the operator can switch computers
         // while it is in flight, and this answer is only about this socket.
@@ -5594,11 +5682,19 @@ final class AppModel {
         // label above, because a host upgraded mid-pairing can start serving
         // three agents without the phone being re-paired.
         if let engines = info.engines {
+            enginePresence = engines.reduce(into: [:]) { presence, engine in
+                guard let target = AgentEngine(rawValue: engine.id) else { return }
+                presence[target] = engine
+            }
             await rememberEngines(engines.map(\.id))
             guard relayTierIsCurrent(tag, validity: validity) else { return }
             await adoptEngineScope(info.engine.flatMap(AgentEngine.init(rawValue:)))
             guard relayTierIsCurrent(tag, validity: validity) else { return }
         }
+        // A self-hosted relay is where it is because the operator configured
+        // it, not because a plan moved. There is no other tier to move to. The
+        // engine presence above is still worth reading on this path.
+        guard !isSelfHosted else { return }
         guard let relay = info.relay else { return }
         // Developer mode is a dial-time detour, and the host this phone reached
         // through it is on an experimental relay on purpose. Asking that host
@@ -5796,14 +5892,32 @@ final class AppModel {
 
     /// Whether a picker row can be selected.
     ///
-    /// An account computer is brokered by the relay for any surface, even when
-    /// the last scoped token only reported the engine it was minted for. A
-    /// directly paired host can only offer what its hello listed; an older host
-    /// that listed nothing keeps the old permissive behaviour.
+    /// The lamp is the persistent bridge, not "a turn is running": DSH while its
+    /// plugin is attached, Codex while its app-server is alive, Claude while its
+    /// hooks and hook endpoint are in place. A host that predates `engaged`
+    /// falls back to the old membership rule so an older computer still has a
+    /// picker.
     func isAgentAvailable(_ target: AgentTarget) -> Bool {
-        guard let host else { return false }
-        if account.desktops.contains(where: { $0.deviceId == host.hostId }) { return true }
-        return engineChoices.isEmpty || engineChoices.contains(target.engine)
+        guard host != nil else { return false }
+        return Self.agentAvailable(
+            target,
+            presence: enginePresence[target.engine],
+            choices: engineChoices,
+        )
+    }
+
+    /// The picker's availability rule, separated from the model for tests.
+    static func agentAvailable(
+        _ target: AgentTarget,
+        presence: HostEngine?,
+        choices: [AgentEngine],
+    ) -> Bool {
+        if let presence {
+            if presence.available == false { return false }
+            if presence.configured == false { return false }
+            if let engaged = presence.engaged { return engaged }
+        }
+        return choices.isEmpty || choices.contains(target.engine)
     }
 
     /// Switch to one of the five visible destinations.
@@ -7953,6 +8067,10 @@ final class AppModel {
         let started = ContinuousClock.now
         do {
             let result = try await connection.call(method, payload: payload, as: type)
+            if self.connection === connection {
+                lastHostContactAt = Date()
+                refreshHostLiveness()
+            }
             logRequest(method, payload: payload, since: started, error: nil)
             return result
         } catch {
@@ -9558,6 +9676,7 @@ final class AppModel {
               !forgottenLiveActivityHosts.contains(host.hostId) else { return }
         guard !isLocalAgentMode else { return }
         guard !isSelfHosted else { return }
+        guard PushRegistration.isMobile else { return }
         guard let connection, let token = PushRegistration.storedToken else { return }
         let registrationHostId = host.hostId
         directPushRegistrations[registrationHostId, default: 0] += 1
@@ -9568,6 +9687,7 @@ final class AppModel {
             "liveActivityTokenObservedAt": .number(LiveActivityPushTokenStore.observedAt),
             "environment": .string(PushRegistration.environment),
             "locale": .string(PushRegistration.locale),
+            "deviceClass": .string(PushRegistration.deviceClass),
         ]
         // Read at the moment of sending rather than remembered from when the app
         // started: an activity's token can be issued or forgotten while this
@@ -9693,6 +9813,21 @@ final class AppModel {
             PushRegistration.storedToken = nil
             return
         }
+        guard PushRegistration.isMobile else {
+            // A Mac Catalyst / Designed-for-iPad / simulator build shares the
+            // Mac's notification centre. It must not register as a phone, and
+            // a registration left by an earlier build should be retired.
+            PushRegistration.storedToken = nil
+            if let connection {
+                _ = try? await loggedCall(
+                    "push.unregister",
+                    on: connection,
+                    as: PushUnregisterResult.self,
+                )
+            }
+            log.add(.push, "not a mobile install; no push registration kept")
+            return
+        }
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         guard settings.authorizationStatus == .authorized
             || settings.authorizationStatus == .provisional
@@ -9734,7 +9869,7 @@ final class AppModel {
         // The onboarding page is the place these are decided; only ask for what
         // the operator left switched on. A notification prompt for notifications
         // they just switched off is a prompt that trains them to dismiss prompts.
-        if !isSelfHosted, settings.values.notifications.suppressed.isEmpty {
+        if !isSelfHosted, PushRegistration.isMobile, settings.values.notifications.suppressed.isEmpty {
             await Permissions.requestNotifications()
             // Only if the answer was yes. Registering regardless gave a phone that
             // tapped "Don't Allow" a token anyway, which it then handed to the computer --
@@ -10052,6 +10187,10 @@ final class AppModel {
     ///   - authority: the address that was being dialled, when known.
     private func failConnection(_ error: any Error, authority: String? = nil) {
         scheduleLiveActivityDisconnectSweep()
+        if connection == nil {
+            connectionLostAt = Date()
+            refreshHostLiveness()
+        }
         let message = Self.describe(error, authority: authority)
         connectionError = message.isEmpty ? nil : message
         linkFailure = linkStatus(for: error, authority: authority)

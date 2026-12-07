@@ -120,7 +120,7 @@ struct WorkspaceSection: View {
                         .accessibilityIdentifier("workspace.engine.\(group.path)")
                 }
                 Spacer(minLength: 8)
-                if !isOpen, group.sessions.contains(where: \.running) {
+                if !isOpen, group.sessions.contains(where: model.sessionIsRunning) {
                     // Work is going on in here, said without opening it.
                     MizarRing(ink: 15, motion: .running)
                         .transition(.pop)
@@ -271,8 +271,16 @@ struct SessionRowButton: View {
     }
 
     @ViewBuilder private var indicator: some View {
-        if session.running {
+        if model.sessionIsRunning(session) {
             MizarRing(ink: 15, motion: .running)
+                .transition(.pop)
+        } else if session.running {
+            // The cached row still says running, but the computer is not
+            // answering. A hollow mark is the honest state; the moving ring
+            // would claim somebody is following a turn nobody can confirm.
+            Circle()
+                .strokeBorder(Color.secondary.opacity(0.65), lineWidth: 1.2)
+                .frame(width: 9, height: 9)
                 .transition(.pop)
         } else {
             Circle()

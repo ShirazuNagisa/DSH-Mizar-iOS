@@ -50,6 +50,8 @@ struct ConversationStreamView: View {
     let endedAt: Date?
     /// Whether the turn is still running, as the screen above believes.
     let running: Bool
+    /// Whether the computer behind this turn has stopped answering.
+    let offline: Bool
     /// Whether bodies should type themselves in.
     let typing: Bool
     /// Called before a reveal's first character.
@@ -80,6 +82,7 @@ struct ConversationStreamView: View {
         startedAt: Date?,
         endedAt: Date?,
         running: Bool,
+        offline: Bool = false,
         typing: Bool,
         onTypingStarted: @escaping () -> Void,
         onTypingStopped: @escaping () -> Void,
@@ -93,6 +96,7 @@ struct ConversationStreamView: View {
         self.startedAt = startedAt
         self.endedAt = endedAt
         self.running = running
+        self.offline = offline
         self.typing = typing
         self.onTypingStarted = onTypingStarted
         self.onTypingStopped = onTypingStopped
@@ -175,8 +179,8 @@ struct ConversationStreamView: View {
             // Once the link is gone the claim is false: the turn may still be
             // running on the computer, but this phone has stopped
             // seeing it, so the line says what is actually true.
-            if stream.disconnected {
-                StreamNote(text: String(localized: "The connection to the computer was lost."))
+            if offline || stream.disconnected {
+                StreamNote(text: String(localized: "Offline — the computer is not answering."))
                     .padding(.top, 12)
             } else {
                 StreamClock(startedAt: startedAt, now: now)

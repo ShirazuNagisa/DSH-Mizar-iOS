@@ -119,6 +119,16 @@ public struct HostEngine: Codable, Sendable, Equatable, Identifiable {
     public let label: String?
     /// Whether the agent is reachable right now.
     public let connected: Bool?
+    /// Whether the agent has a standing bridge to AGI Mizar.
+    ///
+    /// This is the lamp's answer: DSH while its plugin is attached, Codex while
+    /// its app-server is alive, Claude while its hooks and hook endpoint are in
+    /// place. It does not depend on a turn running. Absent on older hosts.
+    public let engaged: Bool?
+    /// Whether the agent is installed on this computer.
+    public let available: Bool?
+    /// Whether the operator enabled this agent in AGI Mizar's guide/settings.
+    public let configured: Bool?
     /// Why it is not, when the host says.
     public let detail: String?
     public let capabilities: SessionFeatureCapabilityDeclarations?
@@ -127,12 +137,18 @@ public struct HostEngine: Codable, Sendable, Equatable, Identifiable {
         id: String,
         label: String? = nil,
         connected: Bool? = nil,
+        engaged: Bool? = nil,
+        available: Bool? = nil,
+        configured: Bool? = nil,
         detail: String? = nil,
         capabilities: SessionFeatureCapabilityDeclarations? = nil,
     ) {
         self.id = id
         self.label = label
         self.connected = connected
+        self.engaged = engaged
+        self.available = available
+        self.configured = configured
         self.detail = detail
         self.capabilities = capabilities
     }

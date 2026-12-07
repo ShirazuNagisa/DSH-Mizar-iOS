@@ -334,4 +334,26 @@ enum PushRegistration {
     static var locale: String {
         Locale.preferredLanguages.first ?? "en"
     }
+
+    /// What kind of device this registration belongs to.
+    ///
+    /// The relay uses this to keep a Mac Catalyst / "Designed for iPad" build
+    /// from being treated as a phone: those builds run on the Mac, share its
+    /// `usernoted`, and used to leave a registration that rang the Mac for every
+    /// approval. A simulator is not a mobile device either.
+    static var deviceClass: String {
+        #if targetEnvironment(macCatalyst)
+        return "mac"
+        #elseif targetEnvironment(simulator)
+        return "simulator"
+        #else
+        if ProcessInfo.processInfo.isiOSAppOnMac { return "mac" }
+        return UIDevice.current.userInterfaceIdiom == .pad ? "pad" : "phone"
+        #endif
+    }
+
+    /// Whether this install is a phone or tablet that should receive alerts.
+    static var isMobile: Bool {
+        deviceClass == "phone" || deviceClass == "pad"
+    }
 }

@@ -842,7 +842,7 @@ private enum ActivityCalls {
         do {
             let activity = try Island.request(
                 attributes: DSHMizarActivityAttributes(appearance: appearance),
-                content: ActivityContent(state: phase, staleDate: nil),
+                content: ActivityContent(state: phase, staleDate: LiveActivityFreshness.staleDate()),
                 pushType: .token,
             )
             return "started \(activity.id.prefix(8)) with \(describe(phase))"
@@ -872,9 +872,10 @@ private enum ActivityCalls {
     ///     the evidence.
     /// - Returns: what to write in the log, or `nil` when there was nothing to do.
     static func update(to phase: LiveActivityState, appState: String) async -> String? {
-        let content = ActivityContent(state: phase, staleDate: nil)
+        let content = ActivityContent(state: phase, staleDate: LiveActivityFreshness.staleDate())
         var changed = 0
-        for activity in presentable where !saysTheSame(activity, as: phase) {
+        for activity in presentable
+        where !saysTheSame(activity, as: phase) || needsFreshStaleDate(activity) {
             await activity.update(content)
             changed += 1
         }
@@ -899,7 +900,7 @@ private enum ActivityCalls {
     static func reRender(appState: String) async -> String? {
         var changed = 0
         for activity in presentable {
-            await activity.update(ActivityContent(state: activity.content.state, staleDate: nil))
+            await activity.update(ActivityContent(state: activity.content.state, staleDate: LiveActivityFreshness.staleDate()))
             changed += 1
         }
         guard changed > 0 else { return nil }
@@ -974,6 +975,17 @@ private enum ActivityCalls {
     /// - Returns: whether there is nothing to send.
     private static func saysTheSame(_ activity: Island, as phase: LiveActivityState) -> Bool {
         activity.content.state.hasSamePresentation(as: phase)
+    }
+
+    /// Whether the card's system stale date is close enough to refresh.
+    ///
+    /// A local refresh runs every five seconds; rewinding the stale date on
+    /// every one would wake WidgetKit for a number nobody draws. The host's
+    /// 60-second heartbeat normally owns this, but a foreground card with no
+    /// reachable host still needs the window pushed while it is alive.
+    private static func needsFreshStaleDate(_ activity: Island) -> Bool {
+        guard let stale = activity.content.staleDate else { return true }
+        return stale.timeIntervalSinceNow < LiveActivityFreshness.heartbeat
     }
 
     /// What a phase contains, without the prompts.

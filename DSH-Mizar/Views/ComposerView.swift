@@ -712,7 +712,8 @@ struct ComposerView: View {
 
     /// Whether the session this composer belongs to has a turn in flight.
     private var running: Bool {
-        model.sessions.first { $0.sessionId == sessionId }?.running ?? false
+        model.sessions.first { $0.sessionId == sessionId }
+            .map(model.sessionIsRunning) ?? false
     }
 
     /// Whether the one button is a stop button right now.

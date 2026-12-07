@@ -24,6 +24,7 @@ struct DSHMizarLiveActivityWidget: Widget {
             // until the app next starts one itself.
             LiveActivityCard(
                 state: context.state,
+                isStale: context.isStale,
                 appearance: LiveActivityDeviceAppearanceStore.resolved(
                     attributes: context.attributes.appearance,
                 ),
@@ -34,7 +35,12 @@ struct DSHMizarLiveActivityWidget: Widget {
             let presentation = LiveActivityPresentationStore.read()
             let approvals = orderedApprovals(state.approvals)
             let selected = selectedApproval(from: approvals, id: presentation.selectedApprovalId)
-            let focus = IslandFocus(state: state, approval: selected, presentation: presentation)
+            let focus = IslandFocus(
+                state: state,
+                approval: selected,
+                presentation: presentation,
+                isStale: context.isStale,
+            )
 
             return DynamicIsland {
                 // The inset is declared as padding on the content itself, never as
@@ -83,7 +89,11 @@ struct DSHMizarLiveActivityWidget: Widget {
                 // when the capsule cannot afford the clock's digits, fall back
                 // to a static signal instead of letting the timer be clipped.
                 WidthLimitedContent { limitedWidth in
-                    CompactLongestRunning(state: state, limitedWidth: limitedWidth)
+                    CompactLongestRunning(
+                        state: state,
+                        isStale: context.isStale,
+                        limitedWidth: limitedWidth,
+                    )
                 }
             } minimal: {
                 IslandMinimal(state: state)
@@ -141,8 +151,16 @@ private struct IslandFocus {
     let state: LiveActivityState
     let approval: LiveActivityApproval?
     let presentation: LiveActivityPresentation
+    /// Whether the system has marked the whole card stale.
+    let isStale: Bool
 
     var showsApproval: Bool { approval != nil || state.approvalCount > 0 }
+
+    /// What one row should say: a stale card has lost its maintenance signal,
+    /// even when the last content-state still said running.
+    func effectiveStatus(_ row: LiveActivityRow) -> LiveActivitySessionStatus {
+        state.effectiveStatus(of: row, isStale: isStale)
+    }
 
     var otherSessions: Int { max(0, state.totalCount - 1) }
     var otherApprovals: Int { max(0, state.approvalCount - 1) }
@@ -150,7 +168,8 @@ private struct IslandFocus {
     /// The session that has been running longest. Ties fall back to the
     /// collision-safe identity so two renders cannot disagree about the focus.
     var runningRow: LiveActivityRow? {
-        state.rows.filter { $0.status == .running }.min {
+        guard !isStale else { return nil }
+        return state.rows.filter { $0.status == .running }.min {
             if $0.countingSince != $1.countingSince { return $0.countingSince < $1.countingSince }
             return $0.compositeId < $1.compositeId
         }
@@ -363,17 +382,20 @@ private struct ActivityClock: View {
     }
 }
 
-/// Running and waiting sessions keep counting from the turn start. Offline rows
-/// show the last elapsed value as a frozen sample rather than a live timer.
+/// Running and waiting sessions keep counting from the turn start. An offline
+/// row, or a card the system has marked stale, shows「离线」instead of a clock:
+/// the operator asked for the timer itself to stop claiming the turn is alive.
 private struct SessionElapsed: View {
     let row: LiveActivityRow
+    /// The system says the whole card has lost its maintenance signal.
+    var isStale: Bool = false
     let font: Font
 
     var body: some View {
         Group {
-            if row.status == .offline {
-                Text(verbatim: Self.format(row.elapsed))
-                    .font(font.monospacedDigit())
+            if isStale || row.status == .offline {
+                Text(verbatim: String.localized("Offline"))
+                    .font(font)
             } else {
                 ActivityClock(since: row.countingSince, font: font.monospacedDigit())
             }
@@ -381,14 +403,6 @@ private struct SessionElapsed: View {
         .lineLimit(1)
         .fixedSize(horizontal: true, vertical: false)
         .accessibilityHidden(true)
-    }
-
-    private static func format(_ elapsed: TimeInterval) -> String {
-        let totalSeconds = max(0, Int(elapsed))
-        let seconds = totalSeconds % 60
-        let minutes = totalSeconds / 60
-        if minutes < 60 { return "\(minutes):\(String(format: "%02d", seconds))" }
-        return "\(minutes / 60):\(String(format: "%02d", minutes % 60)):\(String(format: "%02d", seconds))"
     }
 }
 
@@ -533,10 +547,19 @@ private extension DynamicTypeSize {
 
 private struct CompactLongestRunning: View {
     let state: LiveActivityState
+    /// The system says the card has not been maintained recently.
+    var isStale: Bool = false
     var limitedWidth: Bool = false
 
     var body: some View {
-        if limitedWidth {
+        if isStale {
+            Text(verbatim: String.localized("Offline"))
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.72))
+                .lineLimit(1)
+                .padding(.trailing, IslandMetrics.compactTrailingInset)
+                .accessibilityLabel(Text(verbatim: String.localized("Offline")))
+        } else if limitedWidth {
             compactSignal
                 .padding(.trailing, IslandMetrics.compactTrailingInset)
         } else if let since = state.longestRunningSince {
@@ -548,6 +571,12 @@ private struct CompactLongestRunning: View {
             Image(systemName: "hand.raised.fill")
                 .foregroundStyle(.orange)
                 .accessibilityLabel(Text(verbatim: String.localized("Approval waiting")))
+        } else if state.rows.contains(where: { $0.status == .offline }) {
+            Text(verbatim: String.localized("Offline"))
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.72))
+                .lineLimit(1)
+                .accessibilityLabel(Text(verbatim: String.localized("Offline")))
         } else {
             Text(verbatim: "0")
                 .font(.caption.weight(.semibold))
@@ -570,6 +599,10 @@ private struct CompactLongestRunning: View {
                     .frame(width: 5, height: 5)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(verbatim: String.localized("Longest running session")))
+            } else if state.rows.contains(where: { $0.status == .offline }) {
+                Text(verbatim: String.localized("Offline"))
+                    .font(.caption2.weight(.semibold))
+                    .accessibilityLabel(Text(verbatim: String.localized("Offline")))
             } else {
                 Text(verbatim: "0")
                     .font(.caption2.weight(.semibold))
@@ -751,15 +784,19 @@ private struct IslandFocusBody: View {
 
             if !limitedWidth {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(verbatim: [row.hostName, statusText(row.status)]
-                        .filter { !$0.isEmpty }
+                    Text(verbatim: [row.hostName, statusText(focus.effectiveStatus(row))]
+                        .filter { !$0.isEmpty && $0 != String.localized("Offline") }
                         .joined(separator: " · "))
                         .font(.footnote)
                         .foregroundStyle(.white.opacity(0.64))
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 8)
-                    SessionElapsed(row: row, font: .subheadline.monospacedDigit().weight(.medium))
+                    SessionElapsed(
+                        row: row,
+                        isStale: focus.isStale,
+                        font: .subheadline.monospacedDigit().weight(.medium),
+                    )
                         .foregroundStyle(.white.opacity(0.90))
                         .layoutPriority(1)
                 }
@@ -837,13 +874,19 @@ private struct IslandFocusBody: View {
 
 private struct LiveActivityCard: View {
     let state: LiveActivityState
+    var isStale: Bool = false
     let appearance: LiveActivityAppearance
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var palette: LiveActivityPalette { LiveActivityPalette(appearance: appearance) }
     private var isAccessibility: Bool { dynamicTypeSize.isAccessibilitySize }
     private var focus: IslandFocus {
-        IslandFocus(state: state, approval: approval, presentation: presentation)
+        IslandFocus(
+            state: state,
+            approval: approval,
+            presentation: presentation,
+            isStale: isStale,
+        )
     }
     private var approvals: [LiveActivityApproval] { orderedApprovals(state.approvals) }
     private var presentation: LiveActivityPresentation { LiveActivityPresentationStore.read() }
@@ -933,18 +976,25 @@ private struct LiveActivityCard: View {
                     .lineLimit(isAccessibility ? 1 : 2)
                     .truncationMode(.tail)
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(verbatim: [row.hostName, statusText(row.status)]
-                        .filter { !$0.isEmpty }
+                    Text(verbatim: [row.hostName, statusText(focus.effectiveStatus(row))]
+                        .filter { !$0.isEmpty && $0 != String.localized("Offline") }
                         .joined(separator: " · "))
                         .font(.footnote)
                         .foregroundStyle(palette.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 8)
-                    // A real running clock takes the accent; a frozen offline
-                    // value is ordinary text, because it is no longer counting.
-                    SessionElapsed(row: row, font: .title3.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(row.status == .offline ? palette.ink : palette.accent)
+                    // A real running clock takes the accent; an offline row or
+                    // a stale card shows 「离线」 in ordinary ink, because it is
+                    // no longer counting.
+                    SessionElapsed(
+                        row: row,
+                        isStale: isStale,
+                        font: .title3.monospacedDigit().weight(.semibold),
+                    )
+                        .foregroundStyle(
+                            focus.effectiveStatus(row) == .offline ? palette.ink : palette.accent,
+                        )
                         .layoutPriority(1)
                 }
             } else {

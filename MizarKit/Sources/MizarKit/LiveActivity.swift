@@ -447,6 +447,24 @@ public struct LiveActivityState: Codable, Sendable, Hashable {
     /// running is exactly the case this exists for.
     public var isFinished: Bool { rows.isEmpty && approvals.isEmpty && totalCount == 0 && approvalCount == 0 }
 
+    /// What one row should say once the system has decided the card is stale.
+    ///
+    /// A stale card means AGI Mizar stopped maintaining it: the last content
+    /// state may still say `running`, but nobody can confirm it, so the row is
+    /// offline. Per-row `.offline` still wins for a multi-host card whose other
+    /// host is alive.
+    ///
+    /// - Parameters:
+    ///   - row: the row to display.
+    ///   - isStale: `ActivityViewContext.isStale`.
+    /// - Returns: the status the widget should draw.
+    public func effectiveStatus(
+        of row: LiveActivityRow,
+        isStale: Bool,
+    ) -> LiveActivitySessionStatus {
+        isStale ? .offline : row.status
+    }
+
     /// The time on the island's right side: the clock of the session that has
     /// been running longest, which is the first row's.
     ///

@@ -125,6 +125,9 @@ enum Permissions {
         // that process is the one the test ends up driving.
         if LiveActivityController.suppressedForDebugLaunch { return }
         #endif
+        // The Mac's notification centre is not a phone's. A Catalyst or
+        // Designed-for-iPad build must not ask APNs for an address.
+        guard PushRegistration.isMobile else { return }
         UIApplication.shared.registerForRemoteNotifications()
     }
 

@@ -476,12 +476,14 @@ final class MultiHostLiveActivityMonitor {
     }
 
     private static func registrationPayload() -> JSONValue? {
+        guard PushRegistration.isMobile else { return nil }
         guard let token = PushRegistration.storedToken, !token.isEmpty else { return nil }
         var fields: [String: JSONValue] = [
             "token": .string(token),
             "platform": .string("ios"),
             "environment": .string(PushRegistration.environment),
             "locale": .string(PushRegistration.locale),
+            "deviceClass": .string(PushRegistration.deviceClass),
             "liveActivityVersion": .number(2),
             "liveActivityTokenObservedAt": .number(LiveActivityPushTokenStore.observedAt),
         ]

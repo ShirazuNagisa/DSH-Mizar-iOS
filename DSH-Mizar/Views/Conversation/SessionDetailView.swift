@@ -1486,7 +1486,7 @@ struct SessionDetailView: View {
                                 stats: shownStats,
                                 running: model.sessions.first {
                                     $0.sessionId == sessionId
-                                }?.running ?? false,
+                                }.map(model.sessionIsRunning) ?? false,
                                 onReviewModel: {
                                     composerFocused = false
                                     showingModelPicker = true
@@ -2334,6 +2334,7 @@ struct SessionDetailView: View {
             startedAt: streamStartedAt ?? streamTurn?.startedAt,
             endedAt: streamTurn?.endedAt,
             running: streamIsRunning,
+            offline: !model.hostIsLive,
             typing: streamTypingEnabled,
             onTypingStarted: { typingBodies += 1 },
             onTypingStopped: { typingBodies = max(0, typingBodies - 1) },

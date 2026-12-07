@@ -46,6 +46,44 @@ struct AgentTargetTests {
         #expect(row.namedEngine == "claude")
     }
 
+    @Test func theLampFollowsPersistentBridgeNotRunningTurns() {
+        let target = AgentTarget(engine: .claude, surface: .cli)
+        let bridged = HostEngine(
+            id: "claude",
+            label: "Claude Code",
+            connected: true,
+            engaged: true,
+            available: true,
+            configured: true,
+        )
+        #expect(AppModel.agentAvailable(target, presence: bridged, choices: [.claude]))
+        let idleButUnbridged = HostEngine(
+            id: "claude",
+            label: "Claude Code",
+            connected: true,
+            engaged: false,
+            available: true,
+            configured: true,
+        )
+        #expect(!AppModel.agentAvailable(target, presence: idleButUnbridged, choices: [.claude]))
+        let missing = HostEngine(
+            id: "claude",
+            label: "Claude Code",
+            connected: false,
+            engaged: false,
+            available: false,
+            configured: true,
+        )
+        #expect(!AppModel.agentAvailable(target, presence: missing, choices: [.claude]))
+    }
+
+    @Test func anOlderHostWithoutBridgeFieldsKeepsTheMembershipFallback() {
+        let target = AgentTarget(engine: .claude, surface: .cli)
+        let old = HostEngine(id: "claude", label: "Claude Code", connected: true)
+        #expect(AppModel.agentAvailable(target, presence: old, choices: [.claude]))
+        #expect(!AppModel.agentAvailable(target, presence: old, choices: [.dsh]))
+    }
+
     @Test func guiAndCLISplitOneEnginesRows() {
         let rows = [
             SessionRow(
