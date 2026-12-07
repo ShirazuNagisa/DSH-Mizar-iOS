@@ -178,9 +178,15 @@ struct ConversationStreamView: View {
             // The clock is a claim that somebody is watching the turn run.
             // Once the link is gone the claim is false: the turn may still be
             // running on the computer, but this phone has stopped
-            // seeing it, so the line says what is actually true.
-            if offline || stream.disconnected {
+            // seeing it, so the line says what is actually true. An offline
+            // computer (no host contact for the stale window) is a different
+            // fact from this stream's socket closing, so keep the old line for
+            // the latter.
+            if offline {
                 StreamNote(text: String(localized: "Offline — the computer is not answering."))
+                    .padding(.top, 12)
+            } else if stream.disconnected {
+                StreamNote(text: String(localized: "The connection to the computer was lost."))
                     .padding(.top, 12)
             } else {
                 StreamClock(startedAt: startedAt, now: now)
