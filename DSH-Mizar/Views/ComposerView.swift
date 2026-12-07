@@ -737,8 +737,6 @@ struct ComposerView: View {
         .resolve(
             isLocalAgent: model.isLocalAgentMode,
             sessionRow: model.sessions.first { $0.sessionId == sessionId },
-            settingsCapability: model.sessionSettingsCapability,
-            queueCapability: model.sessionQueueCapability,
         )
     }
 

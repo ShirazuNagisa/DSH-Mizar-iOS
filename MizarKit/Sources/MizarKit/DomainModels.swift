@@ -131,6 +131,13 @@ public struct HostEngine: Codable, Sendable, Equatable, Identifiable {
     public let configured: Bool?
     /// Why it is not, when the host says.
     public let detail: String?
+    /// Whether this agent can take attachments through `session.prompt`.
+    ///
+    /// Additive and optional: older hosts do not send it, and the app falls
+    /// back to the durable-queue capability. DSH is the case that needs it:
+    /// images travel inline through `session.prompt` even though DSH has no
+    /// durable queue.
+    public let attachments: Bool?
     public let capabilities: SessionFeatureCapabilityDeclarations?
 
     public init(
@@ -141,6 +148,7 @@ public struct HostEngine: Codable, Sendable, Equatable, Identifiable {
         available: Bool? = nil,
         configured: Bool? = nil,
         detail: String? = nil,
+        attachments: Bool? = nil,
         capabilities: SessionFeatureCapabilityDeclarations? = nil,
     ) {
         self.id = id
@@ -150,6 +158,7 @@ public struct HostEngine: Codable, Sendable, Equatable, Identifiable {
         self.available = available
         self.configured = configured
         self.detail = detail
+        self.attachments = attachments
         self.capabilities = capabilities
     }
 }

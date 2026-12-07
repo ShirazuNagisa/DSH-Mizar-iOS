@@ -5920,6 +5920,22 @@ final class AppModel {
         return choices.isEmpty || choices.contains(target.engine)
     }
 
+    /// Whether the agent serving this conversation takes attachments.
+    ///
+    /// `nil` means the host did not say (old build); the composer then keeps
+    /// its previous queue-based fallback. DSH is the reason this field exists:
+    /// it accepts images through `session.prompt` while deliberately having no
+    /// durable queue, so queue support cannot stand in for attachment support.
+    func agentSupportsAttachments(for sessionId: String) -> Bool? {
+        let agentId = sessionSettingsScope(for: sessionId)?.agent.agentId
+            ?? engineScope?.rawValue
+            ?? host?.engine
+        guard let agentId, let engine = AgentEngine(rawValue: agentId) else {
+            return nil
+        }
+        return enginePresence[engine]?.attachments
+    }
+
     /// Switch to one of the five visible destinations.
     ///
     /// Changing engine redials; changing only GUI/CLI keeps the socket and

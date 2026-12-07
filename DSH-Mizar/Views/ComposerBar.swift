@@ -25,18 +25,18 @@ enum ComposerEngineAvailability: Equatable {
     case unsupported
     case unknown
 
+    /// Whether the agent itself can take a prompt.
+    ///
+    /// Settings and the durable queue are optional features. DSH deliberately
+    /// has no queue, and a session with no settings projection is still a
+    /// session you can talk to; folding either into "agent unavailable" hid the
+    /// model/permission controls and refused every send on DSH.
     static func resolve(
         isLocalAgent: Bool,
         sessionRow: SessionRow?,
-        settingsCapability: RemoteFeatureCapability,
-        queueCapability: RemoteFeatureCapability,
     ) -> Self {
         if isLocalAgent { return .available }
-        if sessionRow?.agentAvailable == false
-            || settingsCapability == .agentUnsupported
-            || queueCapability == .agentUnsupported {
-            return .unsupported
-        }
+        if sessionRow?.agentAvailable == false { return .unsupported }
         if sessionRow?.agentAvailable == true { return .available }
         return .unknown
     }
@@ -47,6 +47,7 @@ enum ComposerAttachmentAvailability: Equatable {
     case paidAccountRequired
     case localAgentUnsupported
     case engineUnsupported
+    case agentAttachmentsUnsupported
     case engineUnknown
     case hostQueueMissing
     case agentQueueUnsupported
@@ -55,6 +56,7 @@ enum ComposerAttachmentAvailability: Equatable {
     static func resolve(
         isLocalAgent: Bool,
         engine: ComposerEngineAvailability,
+        agentSupportsAttachments: Bool?,
         queueCapability: RemoteFeatureCapability,
         advancedFeaturesUnlocked: Bool,
     ) -> Self {
@@ -67,6 +69,15 @@ enum ComposerAttachmentAvailability: Equatable {
         case .available:
             break
         }
+        // A host that states the Agent's attachment support directly is
+        // authoritative. DSH takes images through `session.prompt` even though
+        // it has no durable queue, so queue support is not a proxy for it.
+        if let agentSupportsAttachments {
+            guard agentSupportsAttachments else { return .agentAttachmentsUnsupported }
+            return advancedFeaturesUnlocked ? .available : .paidAccountRequired
+        }
+        // Older hosts do not send the field. Keep the previous queue-based
+        // answer rather than guessing.
         switch queueCapability {
         case .hostMissing:
             return .hostQueueMissing
@@ -135,8 +146,6 @@ struct ComposerBar: View {
         .resolve(
             isLocalAgent: model.isLocalAgentMode,
             sessionRow: sessionRow,
-            settingsCapability: model.sessionSettingsCapability,
-            queueCapability: model.sessionQueueCapability,
         )
     }
 
@@ -148,6 +157,7 @@ struct ComposerBar: View {
         .resolve(
             isLocalAgent: model.isLocalAgentMode,
             engine: engineAvailability,
+            agentSupportsAttachments: model.agentSupportsAttachments(for: sessionId),
             queueCapability: model.sessionQueueCapability,
             advancedFeaturesUnlocked: model.advancedFeaturesUnlocked,
         )
@@ -345,6 +355,8 @@ struct ComposerBar: View {
             return conversationSettingsCopy("The on-device agent cannot take attachments yet.")
         case .engineUnsupported:
             return conversationSettingsCopy("Choose an agent this computer offers before adding attachments.")
+        case .agentAttachmentsUnsupported:
+            return conversationSettingsCopy("This agent cannot take attachments.")
         case .engineUnknown:
             return conversationSettingsCopy("Wait until this computer confirms which agent serves the conversation before adding attachments.")
         case .hostQueueMissing:

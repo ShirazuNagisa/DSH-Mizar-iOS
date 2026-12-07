@@ -82,6 +82,7 @@
 "Wait until this computer confirms which agent serves the conversation before adding attachments." = "Wait until this computer confirms which agent serves the conversation before adding attachments.";
 "Update AGI Mizar on the computer to add attachments." = "Update AGI Mizar on the computer to add attachments.";
 "This agent does not support queued attachments." = "This agent does not support queued attachments.";
+"This agent cannot take attachments." = "This agent cannot take attachments.";
 "This computer has not reported durable send support. Reconnect to check before adding attachments." = "This computer has not reported durable send support. Reconnect to check before adding attachments.";
 "This conversation's agent is unavailable on the connected computer. Your draft is preserved. Choose an agent that the computer offers." = "This conversation's agent is unavailable on the connected computer. Your draft is preserved. Choose an agent that the computer offers.";
 "Review current settings" = "Review current settings";

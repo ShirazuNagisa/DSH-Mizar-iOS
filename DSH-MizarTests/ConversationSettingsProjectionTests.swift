@@ -146,24 +146,44 @@ struct ConversationSettingsProjectionTests {
             ComposerEngineAvailability.resolve(
                 isLocalAgent: false,
                 sessionRow: nil,
-                settingsCapability: .supported,
-                queueCapability: .hostMissing,
             ) == .unknown
+        )
+        let unavailable = SessionRow(
+            sessionId: "dsh:unavailable",
+            updatedAt: 0,
+            running: false,
+            blank: false,
+            agentAvailable: false,
+            cwd: nil,
         )
         #expect(
             ComposerEngineAvailability.resolve(
                 isLocalAgent: false,
-                sessionRow: nil,
-                settingsCapability: .agentUnsupported,
-                queueCapability: .agentUnsupported,
+                sessionRow: unavailable,
             ) == .unsupported
+        )
+        // DSH has no durable queue; that must not make the agent itself
+        // unavailable. The same rule covers a session whose settings cannot be
+        // read: text still sends, and the model/permission controls gate
+        // themselves.
+        let dsh = SessionRow(
+            sessionId: "dsh:session-1",
+            updatedAt: 0,
+            running: false,
+            blank: false,
+            agentAvailable: true,
+            cwd: nil,
+        )
+        #expect(
+            ComposerEngineAvailability.resolve(
+                isLocalAgent: false,
+                sessionRow: dsh,
+            ) == .available
         )
         #expect(
             ComposerEngineAvailability.resolve(
                 isLocalAgent: true,
                 sessionRow: nil,
-                settingsCapability: .unknown,
-                queueCapability: .unknown,
             ) == .available
         )
     }
@@ -174,6 +194,7 @@ struct ConversationSettingsProjectionTests {
             ComposerAttachmentAvailability.resolve(
                 isLocalAgent: false,
                 engine: .available,
+                agentSupportsAttachments: nil,
                 queueCapability: .hostMissing,
                 advancedFeaturesUnlocked: true,
             ) == .hostQueueMissing
@@ -182,6 +203,7 @@ struct ConversationSettingsProjectionTests {
             ComposerAttachmentAvailability.resolve(
                 isLocalAgent: false,
                 engine: .available,
+                agentSupportsAttachments: nil,
                 queueCapability: .unknown,
                 advancedFeaturesUnlocked: true,
             ) == .queueUnknown
@@ -190,6 +212,7 @@ struct ConversationSettingsProjectionTests {
             ComposerAttachmentAvailability.resolve(
                 isLocalAgent: false,
                 engine: .unsupported,
+                agentSupportsAttachments: nil,
                 queueCapability: .supported,
                 advancedFeaturesUnlocked: true,
             ) == .engineUnsupported
@@ -198,7 +221,27 @@ struct ConversationSettingsProjectionTests {
             ComposerAttachmentAvailability.resolve(
                 isLocalAgent: false,
                 engine: .available,
+                agentSupportsAttachments: false,
                 queueCapability: .supported,
+                advancedFeaturesUnlocked: true,
+            ) == .agentAttachmentsUnsupported
+        )
+        // DSH accepts images through session.prompt without a queue.
+        #expect(
+            ComposerAttachmentAvailability.resolve(
+                isLocalAgent: false,
+                engine: .available,
+                agentSupportsAttachments: true,
+                queueCapability: .agentUnsupported,
+                advancedFeaturesUnlocked: true,
+            ) == .available
+        )
+        #expect(
+            ComposerAttachmentAvailability.resolve(
+                isLocalAgent: false,
+                engine: .available,
+                agentSupportsAttachments: true,
+                queueCapability: .agentUnsupported,
                 advancedFeaturesUnlocked: false,
             ) == .paidAccountRequired
         )
