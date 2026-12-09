@@ -119,4 +119,32 @@ struct DrawerNarrowingTests {
         #expect(abs(drawnHeight(look(1)) - rest * (1 - DrawerLook.cardShrink)) < 0.0001)
         #expect(abs(drawnHeight(look(-1)) - rest * (1 - DrawerLook.cardShrink)) < 0.0001)
     }
+
+    @Test("a closing drawer stays on the short travel under the card")
+    func theDrawerSlidesBackUnderTheCard() {
+        // Rest is 44 points under the card, not a full drawer-width off the
+        // screen. That jump uncovered the container's ground on the way back.
+        let closed = look(0)
+        #expect(abs(closed.sidebarShift - (-DrawerLook.drawerTravel)) < 0.0001)
+        #expect(abs(closed.planeShift - DrawerLook.drawerTravel) < 0.0001)
+        let barely = look(0.01)
+        #expect(abs(barely.sidebarShift - (-(1 - 0.01) * DrawerLook.drawerTravel)) < 0.0001)
+        #expect(abs(look(-0.01).planeShift - (1 - 0.01) * DrawerLook.drawerTravel) < 0.0001)
+        #expect(abs(look(1).sidebarShift) < 0.0001)
+        #expect(abs(look(-1).planeShift) < 0.0001)
+
+        let steps = 120
+        var previousLead = look(1).sidebarShift
+        var previousTrail = look(-1).planeShift
+        let frame = DrawerLook.drawerTravel / CGFloat(steps)
+        for step in 1...steps {
+            let t = 1 - CGFloat(step) / CGFloat(steps)
+            let lead = look(t).sidebarShift
+            let trail = look(-t).planeShift
+            #expect(abs(lead - previousLead) <= frame + 0.001)
+            #expect(abs(trail - previousTrail) <= frame + 0.001)
+            previousLead = lead
+            previousTrail = trail
+        }
+    }
 }

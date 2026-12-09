@@ -22,13 +22,17 @@
 //
 //  Nothing in SwiftUI follows `progress`. The surfaces that draw it -- the
 //  shell's UIKit container and the toggle's glyph -- attach here and are told
-//  directly: while a finger moves, once per display frame from the short spring
-//  that follows it; for a settle, once, as the whole path of the spring, which
-//  they hand to Core Animation so the render server plays it. A SwiftUI value
-//  that changed on every frame re-rendered the whole hosted tree under it --
-//  eight milliseconds and more a frame on an iPhone 16 Pro, which held the
-//  drawers to 60 Hz -- and an animation SwiftUI handed off on its own could be
-//  left drawn half way when the main thread was busy at the wrong moment.
+//  directly. A finger stores where the card should be. While the finger is
+//  down, a display link that asks for 80–120 Hz draws that position once per
+//  frame, and only when it changed. The link is gone before the settle's
+//  keyframes play, and it never writes a view transform: the short follow
+//  spring lagged a fast swipe, and a display link that wrote view geometry
+//  every frame redrew the page. A settle is handed over once, as the whole
+//  path of the spring, and Core Animation plays it. A SwiftUI value that
+//  changed on every frame re-rendered the whole hosted tree -- eight
+//  milliseconds and more a frame on an iPhone 16 Pro, which held the drawers
+//  to 60 Hz -- and an animation SwiftUI handed off on its own could be left
+//  drawn half way when the main thread was busy.
 //
 
 import SwiftUI
@@ -55,6 +59,9 @@ final class ShellState {
     /// observed property would re-render the row that reads it.
     let gate = DrawerMotionGate()
     @ObservationIgnored private let motion = DrawerMotion()
+    /// Asks the display for 80–120 Hz only while a finger is down, and draws
+    /// the position the finger stored. Invalidated before a settle plays.
+    @ObservationIgnored private let dragFrames = DragFrames()
     /// What draws the drawers.
     @ObservationIgnored private var surfaces: [WeakSurface] = []
     /// Whether a finger is on it right now.
@@ -110,10 +117,6 @@ final class ShellState {
 
     private var dragOrigin: CGFloat = 0
 
-    init() {
-        motion.write = { [weak self] value in self?.show(value) }
-    }
-
     /// Whether the sidebar is the one out.
     var settledOpen: Bool { settled == .leading }
     /// Whether the turn index is the one out.
@@ -158,6 +161,7 @@ final class ShellState {
         goal = open ? 1 : 0
         gate.still = true
         motion.stop()
+        _ = dragFrames.stop()
         stopPlaying()
         show(goal)
         settled = open ? .leading : nil
@@ -191,14 +195,35 @@ final class ShellState {
     func beginDrag() {
         isDragging = true
         gate.still = false
-        dragOrigin = goal
-        // The finger takes the card over from the spring.
+        // Where the card is drawn, not where the settle was going. The finger
+        // adds to that, so grabbing a card mid-flight does not jump it to the
+        // settle's destination.
+        if let state = motion.interruptPath() {
+            dragOrigin = state.position
+            show(state.position)
+            stopPlaying()
+        } else {
+            dragOrigin = progress
+        }
         settleGeneration &+= 1
         isSettling = false
         resignKeyboard()
+        // The card is already at `progress`. A later finger position equal to
+        // some earlier drag must still draw: the settle has moved the card
+        // since that value was last on screen.
+        dragFrames.arm(drawn: progress)
+        dragFrames.start(drawing: { [weak self] value in
+            self?.show(value)
+        })
     }
 
     /// Follow the finger.
+    ///
+    /// The touch only stores the position. `dragFrames` draws it on the next
+    /// frame, so the display is asked for 80–120 Hz for as long as the finger
+    /// is down. There is no spring under the touch: one used to lag a fast
+    /// swipe, and drawing from the touch itself never asked ProMotion to leave
+    /// 60 Hz. The release still springs, in `settle`.
     ///
     /// - Parameter points: the horizontal translation since the drag began.
     func drag(by points: CGFloat) {
@@ -218,22 +243,36 @@ final class ShellState {
         } else {
             banded = raw
         }
-        // A very short spring rather than an assignment: grabbing the card
-        // while it is still settling blends from where it is drawn instead of
-        // jumping to where the model says it is.
         goal = banded
-        if let state = motion.interruptPath() {
-            stopPlaying()
-            motion.follow(to: banded, from: state.position, velocity: state.velocity)
-        } else {
-            motion.follow(to: banded, from: progress, velocity: 0)
-        }
+        dragFrames.store(banded)
     }
+
+    /// Draw the position the finger stored, if it is new.
+    ///
+    /// The display link draws by this same rule. A test calls it so the check
+    /// does not have to wait for the screen.
+    func drawStoredDragFrame() {
+        guard isDragging, let value = dragFrames.take() else { return }
+        show(value)
+    }
+
+    /// Whether a finger-down display link is currently asking for frames.
+    var isRequestingDragFrames: Bool { dragFrames.isRunning }
+
+    /// The frame-rate range the finger-down link asked for, while it is running.
+    var requestedDragFrameRate: CAFrameRateRange? { dragFrames.rateIfRunning }
 
     /// Let go.
     ///
+    /// The display link is stopped before the settle's keyframes are added,
+    /// and the last stored position is drawn while the gesture is still a
+    /// move, so the spring leaves from where the finger is.
+    ///
     /// - Parameter velocity: the finger's speed in points per second.
     func endDrag(velocity: CGFloat) {
+        if let pending = dragFrames.stop() {
+            show(pending)
+        }
         isDragging = false
         let speed = fraction(velocity)
         // Where a flick would carry it, a tenth of a second on. Deciding on the
@@ -289,7 +328,7 @@ final class ShellState {
     private func settle(to target: CGFloat, velocity: CGFloat? = nil) {
         // From where the drawers are drawn right now and as fast as they are
         // moving: mid-drag, mid-settle or still.
-        let now = motion.interruptPath() ?? motion.stopFollowing() ?? (position: progress, velocity: 0)
+        let now = motion.interruptPath() ?? (position: progress, velocity: 0)
         let distance = target - now.position
         // At most thirty whole journeys per second, as the spring's initial
         // velocity always was.
@@ -298,6 +337,17 @@ final class ShellState {
         let launch = abs(distance) > 0.001 ? max(-limit, min(limit, speed)) : 0
         if target != 0 { resignKeyboard() }
         goal = target
+        // The finger's display link does not run under the keyframes.
+        _ = dragFrames.stop()
+        // Still moving, before `stopPlaying` draws. The finger is already up,
+        // so `isDragging` is false. This frame stays a move: at rest the
+        // sidebars go through `UIView.transform` and their trees lay out.
+        // The card scale stays on the layer. A view transform on the card
+        // shortens the page's safe area, and the page jumps down once it
+        // is home.
+        settleGeneration &+= 1
+        let generation = settleGeneration
+        isSettling = true
         stopPlaying()
         let path = DrawerPath(from: now.position, to: target, velocity: launch, reduced: Motion.reduced)
         motion.playing(path)
@@ -310,14 +360,17 @@ final class ShellState {
         // The spring is "still moving" until it has arrived. A newer settle, a
         // drag, or the first frame placing the card invalidates this one's
         // countdown, so only the last spring decides when the drawers are still.
-        settleGeneration &+= 1
-        let generation = settleGeneration
-        isSettling = true
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(520))
             guard settleGeneration == generation, !isDragging else { return }
             isSettling = false
-            gate.still = true
+            // One turn later. Clearing `isSettling` resumes every timeline that
+            // reads `drawersStill`. The typewriter reads `gate` between its
+            // ticks, so it starts on the next turn and not in that update.
+            Task { @MainActor in
+                guard settleGeneration == generation, !isDragging, !isSettling else { return }
+                gate.still = true
+            }
         }
     }
 
@@ -455,48 +508,79 @@ struct DrawerPath {
     }
 }
 
-/// The short spring that follows a finger, stepped once per display frame,
-/// and the bookkeeping of the settle Core Animation is playing.
+/// Frames for a finger that is down.
 ///
-/// The follow spring is the one SwiftUI used to run under the finger,
-/// `interactiveSpring(response: 0.14, dampingFraction: 0.86)`. A frame that
-/// arrives late is stepped through the time it missed, so a stall costs frames,
-/// never the destination.
+/// ProMotion stays at the cadence something has asked for. The touch callback
+/// does not ask, so a drag that draws inside it keeps the phone near 60 Hz.
+/// This link asks for 80–120 Hz, preferred 120, only while the finger is down.
+/// It draws the stored position when that position changed, and it is
+/// invalidated before the settle's keyframes are added. It does not integrate
+/// a spring and it does not write `UIView.transform`.
 @MainActor
-private final class DrawerMotion: NSObject {
-    private static let omega = 2 * Double.pi / 0.14
-    private static let damping = 0.86
-
-    /// Where each frame goes.
-    var write: (CGFloat) -> Void = { _ in }
-
+private final class DragFrames: NSObject {
     private var link: CADisplayLink?
-    private var position: Double = 0
-    private var velocity: Double = 0
-    private var target: Double = 0
-    private var lastTime: CFTimeInterval?
+    private var stored: CGFloat?
+    private var drawn: CGFloat?
+    private var onFrame: (CGFloat) -> Void = { _ in }
+
+    var isRunning: Bool { link != nil }
+    var rateIfRunning: CAFrameRateRange? { link?.preferredFrameRateRange }
+
+    /// Begin asking for frames. `draw` runs on the main thread with a position
+    /// that has not been drawn yet.
+    func start(drawing: @escaping (CGFloat) -> Void) {
+        onFrame = drawing
+        guard link == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(step(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    /// The card is already showing `progress`. The next store draws only when
+    /// the finger has moved somewhere else.
+    func arm(drawn progress: CGFloat) {
+        stored = progress
+        drawn = progress
+    }
+
+    func store(_ progress: CGFloat) {
+        stored = progress
+    }
+
+    /// Stop asking for frames. A position that was stored and not drawn yet
+    /// comes back so the caller can draw it once before the settle.
+    func stop() -> CGFloat? {
+        link?.invalidate()
+        link = nil
+        return take()
+    }
+
+    func take() -> CGFloat? {
+        guard let stored, stored != drawn else { return nil }
+        drawn = stored
+        return stored
+    }
+
+    @objc private func step(_ link: CADisplayLink) {
+        guard let next = take() else { return }
+        onFrame(next)
+    }
+}
+
+/// Where a settle Core Animation is playing, so a finger can take the card
+/// over at the position and speed the render server has actually reached.
+///
+/// The drag itself does not come through here. A display-link spring under
+/// the finger (`interactiveSpring(response: 0.14, dampingFraction: 0.86)`)
+/// lagged a fast swipe by about `2ζv/ω` — tens of points at a flick — and
+/// wrote the card's geometry every frame.
+@MainActor
+private final class DrawerMotion {
     private var path: DrawerPath?
-
-    /// Chase a finger: retarget the short spring, keeping the speed it has.
-    func follow(to target: CGFloat, from drawn: CGFloat, velocity: CGFloat) {
-        if link == nil {
-            position = Double(drawn)
-            self.velocity = Double(velocity)
-        }
-        self.target = Double(target)
-        start()
-    }
-
-    /// Stop following, and say where the drawers were and how fast.
-    func stopFollowing() -> (position: CGFloat, velocity: CGFloat)? {
-        guard link != nil else { return nil }
-        stop()
-        return (CGFloat(position), CGFloat(velocity))
-    }
 
     /// Remember a settle Core Animation is now playing.
     func playing(_ path: DrawerPath) {
-        stop()
         self.path = path
     }
 
@@ -510,50 +594,6 @@ private final class DrawerMotion: NSObject {
     }
 
     func stop() {
-        link?.invalidate()
-        link = nil
-        lastTime = nil
         path = nil
-    }
-
-    private func start() {
-        path = nil
-        guard link == nil else { return }
-        let link = CADisplayLink(target: self, selector: #selector(step(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
-        // Common modes: a drag is a tracking run loop, and the card moves
-        // under it.
-        link.add(to: .main, forMode: .common)
-        self.link = link
-        lastTime = CACurrentMediaTime()
-    }
-
-    @objc private func step(_ link: CADisplayLink) {
-        let now = link.targetTimestamp
-        let elapsed = min(0.25, max(0, now - (lastTime ?? now)))
-        lastTime = now
-        // Small fixed steps: a frame that came late is the same curve, only
-        // sampled less often.
-        let count = max(1, Int((elapsed / 0.001).rounded(.up)))
-        let h = elapsed / Double(count)
-        let stiffness = Self.omega * Self.omega
-        let friction = 2 * Self.damping * Self.omega
-        for _ in 0..<count {
-            let acceleration = -stiffness * (position - target) - friction * velocity
-            velocity += acceleration * h
-            position += velocity * h
-        }
-        // The spring keeps running while the finger holds still, so that the
-        // speed a release reads is the speed the card is moving at. It rests
-        // on the target once it has arrived and costs nothing until the next
-        // move.
-        if abs(position - target) < 0.0005, abs(velocity) < 0.02 {
-            position = target
-            velocity = 0
-            link.invalidate()
-            self.link = nil
-            lastTime = nil
-        }
-        write(CGFloat(position))
     }
 }
