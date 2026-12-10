@@ -163,13 +163,30 @@ struct DrawerLook {
     }
 }
 
+/// The card's hosting controller, which says when UIKit has handed the page a
+/// new safe area.
+///
+/// The page's chrome -- the navigation bar, the composer -- takes its inset
+/// from this view, and UIKit works an inset out from the view's frame in the
+/// window, an ancestor's layer transform included (see `pinPageSafeArea`).
+/// This is the moment the container hears about a new one, before the frame is
+/// drawn.
+final class CardHostingController: UIHostingController<AnyView> {
+    var onSafeAreaInsetsChange: (() -> Void)?
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        onSafeAreaInsetsChange?()
+    }
+}
+
 @MainActor
 final class DrawerContainerController: UIViewController, DrawerSurface {
     let shell: ShellState
     let context: ShellLayerContext
     let sidebarHost: UIHostingController<AnyView>
     let planeHost: UIHostingController<AnyView>
-    let cardHost: UIHostingController<AnyView>
+    let cardHost: CardHostingController
 
     private let cardShadow = UIView()
     private let cardView = UIView()
@@ -208,6 +225,9 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
     /// The layout changed without the size changing: a width class or a drawer
     /// width. The next layout pass lays the layers out again regardless.
     private var needsRelayout = false
+    /// Whether the page's safe area is being corrected, so writing the
+    /// correction does not start over from inside its own callback.
+    private var pinningPageSafeArea = false
     /// The phone's drawers, as last drawn.
     private var progress: CGFloat = 0
     private var shownSides: (leading: Bool, trailing: Bool) = (false, false)
@@ -220,7 +240,7 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
         self.context = context
         sidebarHost = UIHostingController(rootView: sidebar)
         planeHost = UIHostingController(rootView: plane)
-        cardHost = UIHostingController(rootView: card)
+        cardHost = CardHostingController(rootView: card)
         panCoordinator = DrawerPanCoordinator(shell: shell)
         super.init(nibName: nil, bundle: nil)
     }
@@ -285,6 +305,7 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
         }
         applyColours()
         distributeSafeArea()
+        cardHost.onSafeAreaInsetsChange = { [weak self] in self?.pinPageSafeArea() }
         shell.attach(self)
     }
 
@@ -368,6 +389,7 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
         let screen = EdgeInsets(top: insets.top, leading: insets.left, bottom: insets.bottom, trailing: insets.right)
         let wanted: EdgeInsets? = compact ? screen : (spread ? spreadInsets : nil)
         if context.screenInsets != wanted { context.screenInsets = wanted }
+        pinPageSafeArea()
     }
 
     override func accessibilityPerformEscape() -> Bool {
@@ -648,7 +670,7 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
     private func thawContent() {
         thawTask?.cancel()
         thawTask = nil
-        restorePageSafeArea()
+        pinPageSafeArea()
         guard contentFrozen else { return }
         // Sidebars take their resting transform while the texture is still up.
         // The card stays on the layer, so the page is not laid out again.
@@ -662,40 +684,50 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
         cardHost.view.layer.shouldRasterize = false
     }
 
-    /// Put the page's own safe area back once the card is at its full size.
+    /// Keep the page's own safe area at the screen's, whatever the card's layer
+    /// is doing.
     ///
-    /// UIKit works a hosted view's safe area out from its frame in the window,
-    /// and it includes an ancestor's layer transform in that measurement. The
-    /// card is scaled on its layer while a drawer is out, so a measurement
-    /// taken during that time gives the page the scaled frame's insets --
-    /// about 26 points short at the top and the bottom, which puts the
-    /// navigation bar under the island and the composer under the home
-    /// indicator. A return from the app switcher is exactly such a moment: it
-    /// lays the whole tree out, drawer out and card still scaled.
+    /// The page's *content* is placed from `context.screenInsets`; its chrome --
+    /// the navigation bar, the composer -- takes the hosting view's inset
+    /// instead. UIKit works that inset out from the view's frame in the window,
+    /// an ancestor's layer transform included, so a layout taken while a drawer
+    /// is out measures the 94 % card: 62/34 come back as 35.67/7.67, 26.33
+    /// points short at each edge, and a return from the app switcher is exactly
+    /// such a layout. Nothing measures again when the transform goes away, so
+    /// the bar sits under the island and the composer on the home indicator.
     ///
-    /// Removing the transform does not mark anything for layout, so the short
-    /// insets would stay until the next real resize. A frame that changes is
-    /// what makes UIKit measure again: nudge the hosting view and put it back
-    /// in the same turn, before the frame is committed. The page is then laid
-    /// out once, at its real size, with the screen's insets.
+    /// The page is *drawn* scaled, so its own insets are the screen's -- the
+    /// transform is what scales them. This closes the gap with
+    /// `additionalSafeAreaInsets`, which UIKit adds on top: whatever the frame
+    /// was measured from, the hosting view reports the screen's insets. It runs
+    /// from the hosting controller's own safe-area callback, so the correction
+    /// is in place before the page is drawn, and a later correct measurement
+    /// takes the extra back (the page is never left too low).
     ///
-    /// The page's *content* is placed from `context.screenInsets` and was never
-    /// wrong; this is about the UIKit chrome around it -- a navigation bar and
-    /// a composer that take the safe area themselves.
-    private func restorePageSafeArea() {
-        guard compact, isViewLoaded, view.bounds.width > 0 else { return }
-        guard !isMoving, abs(progress) < 0.001 else { return }
-        guard cardView.layer.transform.m11 == 1, cardView.layer.transform.m22 == 1 else { return }
-        let wanted = context.screenInsets ?? EdgeInsets()
-        let host = cardHost.view.safeAreaInsets
-        let short = host.top < wanted.top - 0.5
-            || host.bottom < wanted.bottom - 0.5
-            || host.left < wanted.leading - 0.5
-            || host.right < wanted.trailing - 0.5
-        guard short else { return }
-        cardHost.view.frame = cardView.bounds.insetBy(dx: 0.5, dy: 0.5)
-        cardHost.view.frame = cardView.bounds
-        cardView.layoutIfNeeded()
+    /// Only a *short* inset is lifted: a taller one is the keyboard, which the
+    /// page still has to make room for.
+    private func pinPageSafeArea() {
+        guard compact, isViewLoaded, !pinningPageSafeArea else { return }
+        guard let wanted = context.screenInsets, cardHost.view.window != nil else { return }
+        pinningPageSafeArea = true
+        defer { pinningPageSafeArea = false }
+        let insets = cardHost.view.safeAreaInsets
+        let added = cardHost.additionalSafeAreaInsets
+        func lift(_ wanted: CGFloat, _ got: CGFloat, _ added: CGFloat) -> CGFloat {
+            max(0, added + (wanted - got))
+        }
+        let next = UIEdgeInsets(
+            top: lift(wanted.top, insets.top, added.top),
+            left: lift(wanted.leading, insets.left, added.left),
+            bottom: lift(wanted.bottom, insets.bottom, added.bottom),
+            right: lift(wanted.trailing, insets.right, added.right),
+        )
+        guard abs(next.top - added.top) > 0.01
+            || abs(next.left - added.left) > 0.01
+            || abs(next.bottom - added.bottom) > 0.01
+            || abs(next.right - added.right) > 0.01
+        else { return }
+        cardHost.additionalSafeAreaInsets = next
     }
 
     /// Hold the card's content for as long as the drawer is moving, and let it
