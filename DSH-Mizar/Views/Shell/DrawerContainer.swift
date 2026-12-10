@@ -208,6 +208,19 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
     /// The layout changed without the size changing: a width class or a drawer
     /// width. The next layout pass lays the layers out again regardless.
     private var needsRelayout = false
+    /// The last full top inset the container measured at one window size.
+    ///
+    /// A return from the app switcher can report a shorter one while the
+    /// window itself is the same size: the home gesture scales the window,
+    /// UIKit measures the safe area from the scaled frame, and the value is
+    /// not measured again when the scale is gone. The card's page takes its
+    /// top inset from here, so a short one puts the navigation bar under the
+    /// island. At one window size the top inset only grows in this app -- it
+    /// never hides the status bar -- so a shorter reading is the switcher's,
+    /// not a new screen.
+    private var settledTopInset: CGFloat?
+    private var settledWindowSize: CGSize = .zero
+    private var settledOrientation: UIInterfaceOrientation?
     /// The phone's drawers, as last drawn.
     private var progress: CGFloat = 0
     private var shownSides: (leading: Bool, trailing: Bool) = (false, false)
@@ -328,6 +341,9 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let size = view.bounds.size
+        // A rotation or a resize has to replace the top inset even when UIKit
+        // reports it before the scene's safe-area callback does.
+        if size != laidOutSize { distributeSafeArea() }
         guard size != laidOutSize || needsRelayout else { return }
         laidOutSize = size
         needsRelayout = false
@@ -362,7 +378,41 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
             host.safeAreaRegions = regions
         }
         let insets = view.safeAreaInsets
-        let screen = EdgeInsets(top: insets.top, leading: insets.left, bottom: insets.bottom, trailing: insets.right)
+        // The card's page is placed from this top inset. A home-gesture return
+        // can report the scaled window's shorter one at the same window size;
+        // keep the full one. A change of the window's own size is a real change
+        // of screen -- rotation, split view, a different display -- and takes
+        // the new value. The window size, not the container's: the container
+        // can be laid out at a transient size while the scene comes back.
+        let top: CGFloat
+        if compact {
+            let window = view.window
+            let windowSize = window?.bounds.size ?? view.bounds.size
+            let orientation = window?.windowScene?.effectiveGeometry.interfaceOrientation
+            if windowSize != settledWindowSize || orientation != settledOrientation {
+                settledWindowSize = windowSize
+                settledOrientation = orientation
+                settledTopInset = insets.top
+                top = insets.top
+            } else if let settled = settledTopInset {
+                if insets.top > settled {
+                    settledTopInset = insets.top
+                    top = insets.top
+                } else {
+                    top = settled
+                }
+            } else {
+                settledTopInset = insets.top
+                top = insets.top
+            }
+        } else {
+            // UIKit's own insets are what the iPad's columns take.
+            settledTopInset = nil
+            settledWindowSize = .zero
+            settledOrientation = nil
+            top = insets.top
+        }
+        let screen = EdgeInsets(top: top, leading: insets.left, bottom: insets.bottom, trailing: insets.right)
         let wanted: EdgeInsets? = compact ? screen : (spread ? spreadInsets : nil)
         if context.screenInsets != wanted { context.screenInsets = wanted }
     }
