@@ -12,6 +12,52 @@ final class AppFlowSessionDetailTests: AppFlowTestBase {
     override class var mockPort: Int { MockPorts.port(for: String(describing: self)) }
     // MARK: - Session detail
 
+    /// The page keeps its own height when the app comes back with a drawer out.
+    ///
+    /// Reported from the phone and recorded: open a session, pull the drawer
+    /// out, leave the app, come back, and put the drawer away -- the session's
+    /// title is then half under the Dynamic Island and the composer sits on the
+    /// home indicator. Both are exactly 26 points out, which is what a 94 % card
+    /// loses at each edge.
+    ///
+    /// The card is scaled on its layer while a drawer is out. UIKit measures a
+    /// hosted view's safe area from its frame in the window, layer transform
+    /// included, so the return from the background -- which lays the whole tree
+    /// out -- measures the page from the scaled card. Nothing measures again
+    /// when the transform goes away, so the short insets stay. The bar and the
+    /// composer take that safe area themselves; the page's own content was
+    /// never wrong, which is why only the chrome moved.
+    func testThePageComesBackAtItsOwnHeightAfterTheAppReturns() {
+        let app = launch(language: "zh", pending: false, running: false)
+        let bar = app.navigationBars.firstMatch
+        expect(bar, "no navigation bar")
+        let before = bar.frame
+
+        let left = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+        let right = app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+        left.press(forDuration: 0.05, thenDragTo: right)
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+
+        XCUIDevice.shared.press(.home)
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        app.activate()
+        RunLoop.current.run(until: Date().addingTimeInterval(2.5))
+
+        // Put the drawer away: tap the card, which is the dismiss surface.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+
+        let after = app.navigationBars.firstMatch.frame
+        XCTAssertEqual(
+            after.minY, before.minY, accuracy: 1,
+            "the page came back short: the navigation bar is under the island",
+        )
+        XCTAssertEqual(
+            after.height, before.height, accuracy: 1,
+            "the page came back short: the navigation bar changed height",
+        )
+    }
+
     /// A turn with a live state channel opens at the stream's bottom, not in
     /// the empty space below it.
     func testALiveStreamOpensAtTheNewestMessage() {

@@ -208,19 +208,6 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
     /// The layout changed without the size changing: a width class or a drawer
     /// width. The next layout pass lays the layers out again regardless.
     private var needsRelayout = false
-    /// The last full top inset the container measured at one window size.
-    ///
-    /// A return from the app switcher can report a shorter one while the
-    /// window itself is the same size: the home gesture scales the window,
-    /// UIKit measures the safe area from the scaled frame, and the value is
-    /// not measured again when the scale is gone. The card's page takes its
-    /// top inset from here, so a short one puts the navigation bar under the
-    /// island. At one window size the top inset only grows in this app -- it
-    /// never hides the status bar -- so a shorter reading is the switcher's,
-    /// not a new screen.
-    private var settledTopInset: CGFloat?
-    private var settledWindowSize: CGSize = .zero
-    private var settledOrientation: UIInterfaceOrientation?
     /// The phone's drawers, as last drawn.
     private var progress: CGFloat = 0
     private var shownSides: (leading: Bool, trailing: Bool) = (false, false)
@@ -341,8 +328,8 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let size = view.bounds.size
-        // A rotation or a resize has to replace the top inset even when UIKit
-        // reports it before the scene's safe-area callback does.
+        // A rotation or a resize has to replace the distributed insets even
+        // when UIKit reports them before the scene's safe-area callback does.
         if size != laidOutSize { distributeSafeArea() }
         guard size != laidOutSize || needsRelayout else { return }
         laidOutSize = size
@@ -378,41 +365,7 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
             host.safeAreaRegions = regions
         }
         let insets = view.safeAreaInsets
-        // The card's page is placed from this top inset. A home-gesture return
-        // can report the scaled window's shorter one at the same window size;
-        // keep the full one. A change of the window's own size is a real change
-        // of screen -- rotation, split view, a different display -- and takes
-        // the new value. The window size, not the container's: the container
-        // can be laid out at a transient size while the scene comes back.
-        let top: CGFloat
-        if compact {
-            let window = view.window
-            let windowSize = window?.bounds.size ?? view.bounds.size
-            let orientation = window?.windowScene?.effectiveGeometry.interfaceOrientation
-            if windowSize != settledWindowSize || orientation != settledOrientation {
-                settledWindowSize = windowSize
-                settledOrientation = orientation
-                settledTopInset = insets.top
-                top = insets.top
-            } else if let settled = settledTopInset {
-                if insets.top > settled {
-                    settledTopInset = insets.top
-                    top = insets.top
-                } else {
-                    top = settled
-                }
-            } else {
-                settledTopInset = insets.top
-                top = insets.top
-            }
-        } else {
-            // UIKit's own insets are what the iPad's columns take.
-            settledTopInset = nil
-            settledWindowSize = .zero
-            settledOrientation = nil
-            top = insets.top
-        }
-        let screen = EdgeInsets(top: top, leading: insets.left, bottom: insets.bottom, trailing: insets.right)
+        let screen = EdgeInsets(top: insets.top, leading: insets.left, bottom: insets.bottom, trailing: insets.right)
         let wanted: EdgeInsets? = compact ? screen : (spread ? spreadInsets : nil)
         if context.screenInsets != wanted { context.screenInsets = wanted }
     }
@@ -695,6 +648,7 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
     private func thawContent() {
         thawTask?.cancel()
         thawTask = nil
+        restorePageSafeArea()
         guard contentFrozen else { return }
         // Sidebars take their resting transform while the texture is still up.
         // The card stays on the layer, so the page is not laid out again.
@@ -706,6 +660,42 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
         }
         contentFrozen = false
         cardHost.view.layer.shouldRasterize = false
+    }
+
+    /// Put the page's own safe area back once the card is at its full size.
+    ///
+    /// UIKit works a hosted view's safe area out from its frame in the window,
+    /// and it includes an ancestor's layer transform in that measurement. The
+    /// card is scaled on its layer while a drawer is out, so a measurement
+    /// taken during that time gives the page the scaled frame's insets --
+    /// about 26 points short at the top and the bottom, which puts the
+    /// navigation bar under the island and the composer under the home
+    /// indicator. A return from the app switcher is exactly such a moment: it
+    /// lays the whole tree out, drawer out and card still scaled.
+    ///
+    /// Removing the transform does not mark anything for layout, so the short
+    /// insets would stay until the next real resize. A frame that changes is
+    /// what makes UIKit measure again: nudge the hosting view and put it back
+    /// in the same turn, before the frame is committed. The page is then laid
+    /// out once, at its real size, with the screen's insets.
+    ///
+    /// The page's *content* is placed from `context.screenInsets` and was never
+    /// wrong; this is about the UIKit chrome around it -- a navigation bar and
+    /// a composer that take the safe area themselves.
+    private func restorePageSafeArea() {
+        guard compact, isViewLoaded, view.bounds.width > 0 else { return }
+        guard !isMoving, abs(progress) < 0.001 else { return }
+        guard cardView.layer.transform.m11 == 1, cardView.layer.transform.m22 == 1 else { return }
+        let wanted = context.screenInsets ?? EdgeInsets()
+        let host = cardHost.view.safeAreaInsets
+        let short = host.top < wanted.top - 0.5
+            || host.bottom < wanted.bottom - 0.5
+            || host.left < wanted.leading - 0.5
+            || host.right < wanted.trailing - 0.5
+        guard short else { return }
+        cardHost.view.frame = cardView.bounds.insetBy(dx: 0.5, dy: 0.5)
+        cardHost.view.frame = cardView.bounds
+        cardView.layoutIfNeeded()
     }
 
     /// Hold the card's content for as long as the drawer is moving, and let it

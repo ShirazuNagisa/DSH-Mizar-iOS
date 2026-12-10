@@ -4,66 +4,46 @@ import SwiftUI
 import UIKit
 @testable import DSH_Mizar
 
-/// The conversation page's top inset while the card scales and after it is home.
+/// The page's own safe area while the card scales and after it is home.
 ///
-/// The page reads `ShellLayerContext.screenInsets`, which the container writes
-/// from its own `safeAreaInsets`; the card hosting view's inset is not the
-/// input. UIKit takes the safe area from a view's frame in the window,
-/// transform included. A card at 94% is short by about 26 points, so the page
-/// lays out too high; the shrink hides that, and returning home shows it, then
-/// correcting the inset jumps the page down. The card's scale stays on the
-/// layer, which does not change that inset.
-@Suite("The card's safe area after a layer scale")
+/// The card's content is placed from `ShellLayerContext.screenInsets`, which
+/// the container writes from its own `safeAreaInsets`. UIKit chrome inside the
+/// page -- a navigation bar, a composer -- takes the safe area from the card
+/// hosting view instead, and UIKit works that out from the view's frame in the
+/// window, an ancestor's layer transform included. A card at 94 % is short by
+/// about 26 points, so a measurement taken while a drawer is out hands the page
+/// the scaled frame's insets, and nothing measures again when the transform
+/// goes away. `DrawerContainerController.restorePageSafeArea()` is that second
+/// measurement.
+@Suite("The card's safe area when it comes home")
 @MainActor
 struct DrawerSafeAreaTests {
-    @Test("scaling the card on its layer leaves the hosting view's top inset")
-    func cardScaleLeavesTheTopInset() {
-        let (window, root, card, host) = hostInWindow()
+    @Test("the page's safe area is measured again when the card is home")
+    func pageSafeAreaIsMeasuredAgainWhenTheCardIsHome() {
+        let (window, controller) = shellInWindow()
         defer { window.isHidden = true }
-        root.view.layoutIfNeeded()
-        let screenTop = host.view.safeAreaInsets.top
-        let size = card.bounds.size
-
-        let open = DrawerLook(progress: 1, leadingWidth: 320, trailingWidth: 300, size: size)
-        DrawerContainerController.placeCard(open.cardTransform, on: card)
-        root.view.layoutIfNeeded()
-        #expect(abs(host.view.safeAreaInsets.top - screenTop) < 0.5)
-
-        let home = DrawerLook(progress: 0, leadingWidth: 320, trailingWidth: 300, size: size)
-        #expect(CATransform3DIsIdentity(home.cardTransform))
-        DrawerContainerController.placeCard(home.cardTransform, on: card)
-        root.view.layoutIfNeeded()
-        #expect(abs(host.view.safeAreaInsets.top - screenTop) < 0.5)
-    }
-
-    /// The page's top inset is `context.screenInsets`, not the hosting view's
-    /// own. A home-gesture return reports the scaled window's shorter top
-    /// inset at the same size; taking it would put the bar under the island.
-    /// The shell keeps the full one until the window itself changes size.
-    @Test("a shorter top inset at the same window size does not move the page")
-    func shortTopInsetAtTheSameSizeIsIgnored() {
-        let (window, controller, context) = shellInWindow()
-        defer { window.isHidden = true }
-        controller.additionalSafeAreaInsets = UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
-        controller.viewSafeAreaInsetsDidChange()
-        controller.view.layoutIfNeeded()
-        let full = controller.view.safeAreaInsets.top
+        let host = controller.cardHost.view!
+        let full = host.safeAreaInsets.top
         #expect(full > 40)
-        #expect(abs((context.screenInsets?.top ?? 0) - full) < 0.5)
 
-        controller.additionalSafeAreaInsets.top = 0
-        controller.viewSafeAreaInsetsDidChange()
+        // The drawer out: the card is at 94 %, and the whole tree is laid out
+        // -- which is what a return from the app switcher does to it.
+        controller.show(progress: 1)
+        let size = window.frame.size
+        window.frame = CGRect(origin: .zero, size: CGSize(width: size.width, height: size.height + 1))
+        window.layoutIfNeeded()
         controller.view.layoutIfNeeded()
-        #expect(controller.view.safeAreaInsets.top < full - 10)
-        #expect(abs((context.screenInsets?.top ?? 0) - full) < 0.5)
+        #expect(host.safeAreaInsets.top < full - 10, "the page was not measured from the scaled card")
 
-        controller.additionalSafeAreaInsets.top = 59
-        controller.viewSafeAreaInsetsDidChange()
+        // The drawer put away. The transform is gone, and the page has to be
+        // measured again at its real size.
+        controller.show(progress: 0)
         controller.view.layoutIfNeeded()
-        #expect(abs((context.screenInsets?.top ?? 0) - full) < 0.5)
+        #expect(abs(host.safeAreaInsets.top - full) < 0.5)
+        #expect(abs(host.safeAreaInsets.bottom - controller.view.safeAreaInsets.bottom) < 0.5)
     }
 
-    private func shellInWindow() -> (UIWindow, DrawerContainerController, ShellLayerContext) {
+    private func shellInWindow() -> (UIWindow, DrawerContainerController) {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
         let shell = ShellState()
         let context = ShellLayerContext()
@@ -88,26 +68,6 @@ struct DrawerSafeAreaTests {
             animated: false,
         )
         controller.view.layoutIfNeeded()
-        return (window, controller, context)
-    }
-
-    private func hostInWindow() -> (UIWindow, UIViewController, UIView, UIHostingController<Color>) {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
-        let root = UIViewController()
-        window.rootViewController = root
-        window.makeKeyAndVisible()
-        root.additionalSafeAreaInsets = UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
-        root.view.frame = window.bounds
-
-        let card = UIView(frame: root.view.bounds)
-        root.view.addSubview(card)
-
-        let host = UIHostingController(rootView: Color.clear)
-        host.safeAreaRegions = .keyboard
-        root.addChild(host)
-        card.addSubview(host.view)
-        host.view.frame = card.bounds
-        host.didMove(toParent: root)
-        return (window, root, card, host)
+        return (window, controller)
     }
 }
