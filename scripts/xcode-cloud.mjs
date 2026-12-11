@@ -15,6 +15,7 @@
  *   node scripts/xcode-cloud.mjs ui [--branch main] [--clean] [--no-wait]
  *   node scripts/xcode-cloud.mjs run <workflow name or id> [same flags]
  *   node scripts/xcode-cloud.mjs status [--workflow ios-ui]
+ *   node scripts/xcode-cloud.mjs watch <buildRunId> [--timeout minutes]
  *   node scripts/xcode-cloud.mjs issues <buildRunId>
  *
  * Credentials (an App Store Connect API key with Xcode Cloud access):
@@ -113,6 +114,23 @@ function mintToken({ issuerId, keyId, keyPath }) {
   return `${signingInput}.${signature.toString('base64url')}`
 }
 
+let cachedAuth = null
+
+/**
+ * A token that stays valid for the whole run.
+ *
+ * A UI build takes 45-60 minutes and the tokens Apple accepts for most calls
+ * live 20 minutes, so a single token minted at the start expires mid-watch (seen
+ * on 2026-12-11: the watcher died at 15 minutes with a 401 while the build kept
+ * going). Re-mint every ten minutes and also on a 401.
+ */
+function authToken() {
+  if (!cachedAuth || Date.now() - cachedAuth.at > 10 * 60 * 1000) {
+    cachedAuth = { at: Date.now(), token: tokenOrExplain() }
+  }
+  return cachedAuth.token
+}
+
 /** Mint a token, or fail with the same actionable list `doctor` prints. */
 function tokenOrExplain() {
   const creds = credentials()
@@ -127,11 +145,11 @@ function tokenOrExplain() {
 
 // ----------------------------------------------------------------------- api
 
-async function api(token, pathname, { method = 'GET', body } = {}) {
+async function api(pathname, { method = 'GET', body, retried = false } = {}) {
   const res = await fetch(`${API}${pathname}`, {
     method,
     headers: {
-      Authorization: `Bearer ${token}`,
+      Authorization: `Bearer ${authToken()}`,
       'Content-Type': 'application/json',
       Accept: 'application/json',
     },
@@ -145,17 +163,21 @@ async function api(token, pathname, { method = 'GET', body } = {}) {
     /* non-JSON error page */
   }
   if (!res.ok) {
+    if (res.status === 401 && !retried) {
+      cachedAuth = null
+      return api(pathname, { method, body, retried: true })
+    }
     const detail = json?.errors?.map((e) => `${e.title}: ${e.detail}`).join('; ') || text.slice(0, 400)
     throw new ApiError(res.status, detail, json)
   }
   return json
 }
 
-async function paginate(token, pathname) {
+async function paginate(pathname) {
   const items = []
   let next = pathname
   while (next) {
-    const page = await api(token, next)
+    const page = await api(next)
     items.push(...(page.data || []))
     const link = page.links?.next || null
     next = link ? link.replace(API, '') : null
@@ -164,7 +186,7 @@ async function paginate(token, pathname) {
 }
 
 async function resolveProduct(token) {
-  const json = await api(token, '/v1/ciProducts?include=app&limit=200')
+  const json = await api('/v1/ciProducts?include=app&limit=200')
   const apps = new Map((json.included || []).filter((i) => i.type === 'apps').map((a) => [a.id, a]))
   const products = json.data || []
   for (const product of products) {
@@ -182,7 +204,7 @@ async function resolveProduct(token) {
 }
 
 async function resolveWorkflow(token, productId, wanted) {
-  const workflows = await paginate(token, `/v1/ciProducts/${productId}/workflows?limit=200`)
+  const workflows = await paginate(`/v1/ciProducts/${productId}/workflows?limit=200`)
   if (!workflows.length) throw new ApiError(0, 'the product has no workflows yet')
   const byName = workflows.find((w) => (w.attributes?.name || '').toLowerCase() === wanted.toLowerCase())
   if (byName) return byName
@@ -195,7 +217,7 @@ async function resolveWorkflow(token, productId, wanted) {
 }
 
 async function repositoryIdOf(token, workflowId) {
-  const json = await api(token, `/v1/ciWorkflows/${workflowId}?include=repository`)
+  const json = await api(`/v1/ciWorkflows/${workflowId}?include=repository`)
   const repo = (json.included || []).find((i) => i.type === 'scmRepositories')
   const id = repo?.id || json.data?.relationships?.repository?.data?.id
   if (!id) throw new ApiError(0, `workflow ${workflowId} has no source repository`)
@@ -203,7 +225,7 @@ async function repositoryIdOf(token, workflowId) {
 }
 
 async function gitReferenceId(token, repoId, branch) {
-  const refs = await paginate(token, `/v1/scmRepositories/${repoId}/gitReferences?limit=200`)
+  const refs = await paginate(`/v1/scmRepositories/${repoId}/gitReferences?limit=200`)
   const ref = refs.find((r) => r.attributes?.kind === 'BRANCH' && r.attributes?.name === branch)
   if (!ref) {
     const branches = refs.filter((r) => r.attributes?.kind === 'BRANCH').map((r) => r.attributes.name)
@@ -268,11 +290,11 @@ function printIssues(issues) {
 }
 
 async function collectIssues(token, buildRunId) {
-  const actions = await paginate(token, `/v1/ciBuildRuns/${buildRunId}/actions?limit=50`)
+  const actions = await paginate(`/v1/ciBuildRuns/${buildRunId}/actions?limit=50`)
   const out = []
   for (const action of actions) {
     if (action.attributes?.completionStatus === 'SUCCEEDED') continue
-    const issues = await paginate(token, `/v1/ciBuildActions/${action.id}/issues?limit=200`)
+    const issues = await paginate(`/v1/ciBuildActions/${action.id}/issues?limit=200`)
     out.push(...issues)
   }
   return out
@@ -318,19 +340,19 @@ const TEST_DESTINATION = {
 async function environmentFor(token, productId, existing) {
   const current = existing[0]
   if (current) {
-    const json = await api(token, `/v1/ciWorkflows/${current.id}?include=repository,xcodeVersion,macOsVersion`)
+    const json = await api(`/v1/ciWorkflows/${current.id}?include=repository,xcodeVersion,macOsVersion`)
     const rel = json.data?.relationships || {}
     const repository = rel.repository?.data?.id
     const xcodeVersion = rel.xcodeVersion?.data?.id
     const macOsVersion = rel.macOsVersion?.data?.id
     if (repository && xcodeVersion && macOsVersion) return { repository, xcodeVersion, macOsVersion, copiedFrom: current.attributes?.name }
   }
-  const repos = await paginate(token, `/v1/ciProducts/${productId}/primaryRepositories?limit=10`)
-  const xcodes = await api(token, '/v1/ciXcodeVersions?limit=50')
+  const repos = await paginate(`/v1/ciProducts/${productId}/primaryRepositories?limit=10`)
+  const xcodes = await api('/v1/ciXcodeVersions?limit=50')
   const latestXcode = (xcodes.data || []).find((v) => (v.attributes?.name || '') === 'Latest Release')
   if (!repos.length) throw new ApiError(0, 'the product has no primary repository yet; connect the repo in Xcode Cloud first')
   if (!latestXcode) throw new ApiError(0, 'no ciXcodeVersion named "Latest Release"; list /v1/ciXcodeVersions and pick one')
-  const macos = await paginate(token, `/v1/ciXcodeVersions/${latestXcode.id}/macOsVersions?limit=50`)
+  const macos = await paginate(`/v1/ciXcodeVersions/${latestXcode.id}/macOsVersions?limit=50`)
   const latestMac = macos.find((v) => (v.attributes?.name || '') === 'Latest Release') || macos[0]
   if (!latestMac) throw new ApiError(0, 'the selected Xcode has no macOS version')
   return { repository: repos[0].id, xcodeVersion: latestXcode.id, macOsVersion: latestMac.id, copiedFrom: null }
@@ -396,9 +418,8 @@ function describeWorkflow(w) {
 }
 
 async function cmdSetup(flags) {
-  const token = tokenOrExplain()
   const { product } = await resolveProduct(token)
-  let workflows = await paginate(token, `/v1/ciProducts/${product.id}/workflows?limit=200`)
+  let workflows = await paginate(`/v1/ciProducts/${product.id}/workflows?limit=200`)
   const env = await environmentFor(token, product.id, workflows)
   if (env.copiedFrom) log(`environment: copied from '${env.copiedFrom}'`)
   else log('environment: Latest Release Xcode + macOS, product primary repository')
@@ -417,9 +438,9 @@ async function cmdSetup(flags) {
       log(`would create ${wanted.name} (scheme ${wanted.scheme})`)
       continue
     }
-    const created = await api(token, '/v1/ciWorkflows', { method: 'POST', body: workflowBody(wanted, env, product.id) })
+    const created = await api('/v1/ciWorkflows', { method: 'POST', body: workflowBody(wanted, env, product.id) })
     log(`created ${describeWorkflow(created.data)}`)
-    workflows = await paginate(token, `/v1/ciProducts/${product.id}/workflows?limit=200`)
+    workflows = await paginate(`/v1/ciProducts/${product.id}/workflows?limit=200`)
   }
   return EXIT.ok
 }
@@ -445,7 +466,7 @@ async function cmdDoctor() {
   log(`creds: key ${creds.keyId}, token minted (15 min)`)
   const { product, app } = await resolveProduct(token)
   log(`product: ${app?.attributes?.name || product.id} (${BUNDLE_ID}) id=${product.id}`)
-  const workflows = await paginate(token, `/v1/ciProducts/${product.id}/workflows?limit=200`)
+  const workflows = await paginate(`/v1/ciProducts/${product.id}/workflows?limit=200`)
   if (!workflows.length) {
     log('workflows: none — create them in Xcode (Integrate > Xcode Cloud > Manage Workflows)')
     return EXIT.bad
@@ -459,9 +480,8 @@ async function cmdDoctor() {
 }
 
 async function cmdWorkflows() {
-  const token = tokenOrExplain()
   const { product } = await resolveProduct(token)
-  const workflows = await paginate(token, `/v1/ciProducts/${product.id}/workflows?limit=200`)
+  const workflows = await paginate(`/v1/ciProducts/${product.id}/workflows?limit=200`)
   for (const w of workflows) {
     log(`${w.attributes?.name}\t${w.id}\t${w.attributes?.isEnabled ? 'enabled' : 'disabled'}`)
   }
@@ -469,11 +489,10 @@ async function cmdWorkflows() {
 }
 
 async function cmdStatus(flags, positional) {
-  const token = tokenOrExplain()
   const { product } = await resolveProduct(token)
   const id = positional[0]
   if (id) {
-    const run = await api(token, `/v1/ciBuildRuns/${id}`)
+    const run = await api(`/v1/ciBuildRuns/${id}`)
     printRun(run.data)
     return EXIT.ok
   }
@@ -481,12 +500,12 @@ async function cmdStatus(flags, positional) {
   const workflow = await resolveWorkflow(token, product.id, wanted)
   let runs = []
   try {
-    const page = await api(token, `/v1/ciBuildRuns?filter[workflow]=${workflow.id}&sort=-number&limit=1`)
+    const page = await api(`/v1/ciBuildRuns?filter[workflow]=${workflow.id}&sort=-number&limit=1`)
     runs = page.data || []
   } catch {
     // Older API surfaces do not filter build runs by workflow; the product
     // listing always works, so degrade instead of failing a read-only command.
-    const page = await api(token, `/v1/ciProducts/${product.id}/buildRuns?sort=-number&limit=5`)
+    const page = await api(`/v1/ciProducts/${product.id}/buildRuns?sort=-number&limit=5`)
     runs = page.data || []
   }
   const run = runs[0]
@@ -510,7 +529,36 @@ function printRun(run, workflow) {
   if (a.finishedDate) log(`  finished ${a.finishedDate}`)
 }
 
-async function cmdIssues(token, id) {
+async function cmdWatch(flags, positional) {
+  const id = positional[0]
+  if (!id) throw new UsageError('watch needs a build run id')
+  const timeoutMs = Number(flags.timeout || 150) * 60 * 1000
+  const startedAt = Date.now()
+  let last = ''
+  const minutes = () => String(Math.floor((Date.now() - startedAt) / 60000)).padStart(2, '0')
+  for (;;) {
+    const a = (await api(`/v1/ciBuildRuns/${id}`)).data.attributes || {}
+    const line = `${a.executionProgress || '?'}/${a.completionStatus || '-'}`
+    if (line !== last) {
+      log(`  [${minutes()}m] ${line}`)
+      last = line
+    }
+    if (a.executionProgress === 'COMPLETE') {
+      log(`finished: ${a.completionStatus}`)
+      if (a.completionStatus === 'SUCCEEDED') return EXIT.ok
+      if (a.completionStatus === 'CANCELED' || a.completionStatus === 'SKIPPED') return EXIT.cancelled
+      printIssues(await collectIssues(id).catch(() => []))
+      return EXIT.failed
+    }
+    if (Date.now() - startedAt > timeoutMs) {
+      log(`still running after ${flags.timeout || 150} min; check the build in App Store Connect`)
+      return EXIT.timeout
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20000))
+  }
+}
+
+async function cmdIssues(id) {
   if (!id) throw new UsageError('issues needs a build run id')
   const issues = await collectIssues(token, id)
   printIssues(issues)
@@ -541,13 +589,12 @@ async function cmdRun(flags, positional) {
     log(`warn: --allow-stale; cloud will build origin/${branch} ${state.remote.slice(0, 10)}`)
   }
 
-  const token = tokenOrExplain()
   const { product, app } = await resolveProduct(token)
   const workflow = await resolveWorkflow(token, product.id, wanted)
   const repoId = await repositoryIdOf(token, workflow.id)
   const ref = await gitReferenceId(token, repoId, branch)
 
-  const created = await api(token, '/v1/ciBuildRuns', {
+  const created = await api('/v1/ciBuildRuns', {
     method: 'POST',
     body: {
       data: {
@@ -575,7 +622,7 @@ async function cmdRun(flags, positional) {
   const startedAt = Date.now()
   let last = ''
   for (;;) {
-    const current = (await api(token, `/v1/ciBuildRuns/${run.id}`)).data
+    const current = (await api(`/v1/ciBuildRuns/${run.id}`)).data
     const a = current.attributes || {}
     const stateLine = `${a.executionProgress || '?'}/${a.completionStatus || '-'}`
     if (stateLine !== last) {
@@ -628,11 +675,12 @@ async function main() {
   if (command === 'status') return cmdStatus(flags, positional)
   if (command === 'ui') return cmdRun({ ...flags, ui: true }, ['ios-ui'])
   if (command === 'run') return cmdRun(flags, positional)
-  if (command === 'issues') return cmdIssues(tokenOrExplain(), positional[0])
+  if (command === 'watch') return cmdWatch(flags, positional)
+  if (command === 'issues') return cmdIssues(positional[0])
 
   log('usage: xcode-cloud.mjs doctor | setup [--dry-run] | workflows')
   log('                            ui [--branch B] [--clean] [--no-wait]')
-  log('                            run <workflow> [...] | status [id] | issues <buildRunId>')
+  log('                            run <workflow> [...] | status [id] | watch <id> | issues <id>')
   return EXIT.bad
 }
 
