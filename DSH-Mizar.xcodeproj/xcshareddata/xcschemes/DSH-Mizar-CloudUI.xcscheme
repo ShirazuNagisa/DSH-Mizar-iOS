@@ -71,6 +71,22 @@
             </BuildableReference>
          </TestableReference>
       </Testables>
+      <!-- Same language/region pin as DSH-Mizar-Snapshots.xcscheme: the suite
+           asserts on Chinese copy in places, and Xcode Cloud's simulator starts
+           in English. Keeping both schemes identical means a local run and a
+           cloud run read the same strings. -->
+      <CommandLineArguments>
+         <CommandLineArgument
+            argument = "-AppleLanguages"
+            isEnabled = "YES">
+            <string>(zh-Hans)</string>
+         </CommandLineArgument>
+         <CommandLineArgument
+            argument = "-AppleLocale"
+            isEnabled = "YES">
+            <string>zh_CN</string>
+         </CommandLineArgument>
+      </CommandLineArguments>
    </TestAction>
    <LaunchAction
       buildConfiguration = "Debug"

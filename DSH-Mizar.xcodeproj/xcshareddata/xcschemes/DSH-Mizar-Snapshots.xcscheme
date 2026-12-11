@@ -53,6 +53,34 @@
             </BuildableReference>
          </TestableReference>
       </Testables>
+      <!--
+         Pin the process language and region for the snapshot suite.
+
+         The references were recorded with the app running in zh-Hans / zh_CN:
+         dates, durations and numbers inside the rendered views come from
+         Foundation, which follows the *process* locale, not the SwiftUI
+         environment locale the harness pins per snapshot. A machine whose
+         simulator starts in English therefore renders different pixels for the
+         same view. Measured on Xcode Cloud 2026-12-11: 86 references "changed"
+         with deltas up to 255/255, reproduced locally with
+         `-testLanguage en -testRegion US`, and absent with `zh-Hans`, `CN`.
+
+         Set here rather than in one workflow so local runs and Xcode Cloud use
+         the same values; recording under a different language would silently
+         rewrite every reference.
+      -->
+      <CommandLineArguments>
+         <CommandLineArgument
+            argument = "-AppleLanguages"
+            isEnabled = "YES">
+            <string>(zh-Hans)</string>
+         </CommandLineArgument>
+         <CommandLineArgument
+            argument = "-AppleLocale"
+            isEnabled = "YES">
+            <string>zh_CN</string>
+         </CommandLineArgument>
+      </CommandLineArguments>
    </TestAction>
    <LaunchAction
       buildConfiguration = "Debug"
