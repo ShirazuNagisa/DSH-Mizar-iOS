@@ -103,7 +103,7 @@ final class Feature094UITests: XCTestCase {
     // MARK: - Request 4: archive a session
 
     /// The long-press menu keeps what it had and gains the archive action, and
-    /// archiving moves the row from the live list to read-only history.
+    /// archiving takes the row off the sidebar.
     ///
     /// Copy is asserted first, in the same menu, because "add an action" and
     /// "replace the menu" look identical from the new action alone -- and the
@@ -137,16 +137,13 @@ final class Feature094UITests: XCTestCase {
             liveRow.waitForNonExistence(timeout: Self.patience),
             "the archived session is still drawn as a live sidebar row",
         )
-        let historicalRow = app.buttons["session.history.session-mock-0001"]
-        expect(historicalRow, "the archived cache did not move to the historical sidebar")
-        XCTAssertTrue(
-            historicalRow.label.contains("Mock session"),
-            "the historical row lost its cached title: \(historicalRow.label)",
+        XCTAssertFalse(
+            app.buttons["session.history.session-mock-0001"].exists,
+            "an archived session is still drawn in a previous-sessions section",
         )
-        XCTAssertEqual(
-            historicalRow.value as? String,
-            "Read only",
-            "the archived cache is not drawn as read-only history",
+        XCTAssertFalse(
+            app.staticTexts["Previous sessions"].exists,
+            "the sidebar still has a previous-sessions section",
         )
         XCTAssertGreaterThanOrEqual(
             Self.mockMethodCounts()["session.archive"] ?? 0,

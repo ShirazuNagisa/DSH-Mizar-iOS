@@ -182,6 +182,92 @@ struct SessionDirectoryTests {
         #expect(noOp == merged)
     }
 
+    @Test("a legacy list that still covers the stored rows retires the ones it omits")
+    func legacyListRetiresACoveredOmission() {
+        let index = SessionIndex(
+            hostId: "host-1",
+            sessions: [
+                row("dsh:keep", updatedAt: 30),
+                row("dsh:session-5dab7b97-b764-459d-96f0-37073f276091", updatedAt: 20),
+                row("dsh:other", updatedAt: 10),
+            ],
+            workspaces: [
+                workspace(
+                    "w1",
+                    title: "DSH-Mizar",
+                    sessionIds: [
+                        "dsh:keep",
+                        "dsh:session-5dab7b97-b764-459d-96f0-37073f276091",
+                        "dsh:other",
+                    ],
+                ),
+            ],
+            updatedAt: oldDate,
+        )
+        let applied = SessionDirectory.applyingLegacyList(
+            [row("dsh:keep", updatedAt: 40), row("dsh:other", updatedAt: 15)],
+            to: index,
+            agentId: "dsh",
+            at: newDate,
+        )
+        #expect(applied.sessions.map(\.sessionId) == ["dsh:keep", "dsh:other"])
+        #expect(
+            applied.historicalSessions?.map(\.sessionId)
+                == ["dsh:session-5dab7b97-b764-459d-96f0-37073f276091"],
+        )
+        #expect(applied.workspaces?.first?.sessionIds == ["dsh:keep", "dsh:other"])
+        #expect(applied.catalogCursor == nil)
+    }
+
+    @Test("a listed historical row returns when the same legacy list covers the directory")
+    func legacyListRestoresARowTheHostListsAgain() {
+        let index = SessionIndex(
+            hostId: "host-1",
+            sessions: [row("dsh:keep", updatedAt: 30), row("dsh:other", updatedAt: 10)],
+            updatedAt: oldDate,
+            historicalSessions: [row("dsh:back", updatedAt: 5, title: "Back")],
+        )
+        let applied = SessionDirectory.applyingLegacyList(
+            [
+                row("dsh:keep", updatedAt: 31),
+                row("dsh:other", updatedAt: 11),
+                row("dsh:back", updatedAt: 40, title: ""),
+            ],
+            to: index,
+            agentId: nil,
+            at: newDate,
+        )
+        #expect(applied.sessions.map(\.sessionId) == ["dsh:back", "dsh:keep", "dsh:other"])
+        #expect(applied.sessions.first { $0.sessionId == "dsh:back" }?.title == "Back")
+        #expect(applied.historicalSessions == nil || applied.historicalSessions?.isEmpty == true)
+    }
+
+    @Test("an empty or short legacy list does not retire stored rows")
+    func legacyListKeepsRowsWhenTheAnswerDoesNotCoverThem() {
+        let index = SessionIndex(
+            hostId: "host-1",
+            sessions: [
+                row("a", updatedAt: 40),
+                row("b", updatedAt: 30),
+                row("c", updatedAt: 20),
+                row("d", updatedAt: 10),
+            ],
+            updatedAt: oldDate,
+            historicalSessions: [row("old", updatedAt: 1)],
+        )
+        #expect(
+            SessionDirectory.applyingLegacyList([], to: index, agentId: nil, at: newDate) == index,
+        )
+        let short = SessionDirectory.applyingLegacyList(
+            [row("a", updatedAt: 50), row("fresh", updatedAt: 60)],
+            to: index,
+            agentId: nil,
+            at: newDate,
+        )
+        #expect(short.sessions.map(\.sessionId) == ["fresh", "a", "b", "c", "d"])
+        #expect(short.historicalSessions?.map(\.sessionId) == ["old"])
+    }
+
     @Test("archiving moves one active row and removes its workspace membership")
     func archive() {
         let index = SessionIndex(

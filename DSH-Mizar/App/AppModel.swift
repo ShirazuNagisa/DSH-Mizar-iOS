@@ -5162,9 +5162,9 @@ final class AppModel {
             for: request,
             allowCursorAdvance: false,
         ) { baseline in
-            var proposed = SessionDirectory.mergingLegacy(
+            var proposed = SessionDirectory.applyingLegacyList(
                 result.items,
-                into: baseline,
+                to: baseline,
                 agentId: request.scope.engine,
             )
             if let workspaceResult, workspaceResult.complete {

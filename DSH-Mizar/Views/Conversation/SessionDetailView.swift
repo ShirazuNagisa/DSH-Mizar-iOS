@@ -615,7 +615,7 @@ struct SessionDetailView: View {
                         }
                         Task {
                             refreshing = true
-                            await reload()
+                            await reload(refreshDirectory: true)
                             // The manual refresh is also the way to re-read the
                             // palette's skills: the host's skill list changes when
                             // the operator adds one on the computer, and the
@@ -1014,7 +1014,7 @@ struct SessionDetailView: View {
         .scrollEdgeEffectStyle(.soft, for: .bottom)
         .refreshable {
             guard !isHistoricalSession else { return }
-            await reload()
+            await reload(refreshDirectory: true)
         }
         .onScrollGeometryChange(for: Bool.self) { geometry in
             let distance = geometry.contentSize.height - (geometry.visibleRect.maxY - geometry.contentInsets.bottom)
@@ -1574,7 +1574,7 @@ struct SessionDetailView: View {
                                     showingPermissionPicker = true
                                 },
                                 onRefresh: {
-                                    await reload()
+                                    await reload(refreshDirectory: true)
                                 },
                             )
                             .padding(.bottom, 6)
@@ -3483,7 +3483,7 @@ struct SessionDetailView: View {
     /// answer ever settling on screen. Every request the computer received was
     /// answered correctly, which is why this looked like "cannot connect" while
     /// the connection was in fact fine.
-    private func reload() async {
+    private func reload(refreshDirectory: Bool = false) async {
         if isHistoricalSession {
             if reloading { return }
             reloading = true
@@ -3502,6 +3502,18 @@ struct SessionDetailView: View {
         }
         reloading = true
         defer { reloading = false }
+
+        if refreshDirectory {
+            // The toolbar and the pull ask for the directory as well as this
+            // page. A computer without session.catalog only reports an archive
+            // by omitting the row, and this is one of the refreshes an operator
+            // uses to ask for that answer.
+            await model.refreshSessions()
+            if isHistoricalSession {
+                await loadHistoricalCache()
+                return
+            }
+        }
 
         var landed = await load()
         // A read that did not land, on a connection that is up, is worth asking

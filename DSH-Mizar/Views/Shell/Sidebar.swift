@@ -33,9 +33,6 @@ struct SidebarView: View {
     @FocusState private var searching: Bool
     /// How many sessions each workspace shows before offering more.
     @State private var limits: [String: Int] = [:]
-    /// Previous sessions are secondary, so the first few are shown before the
-    /// rest are offered.
-    @State private var historicalLimit = Self.pageSize
     /// The selection highlight's namespace: one highlight that slides from row
     /// to row rather than one per row that blinks.
     @Namespace private var selection
@@ -56,14 +53,11 @@ struct SidebarView: View {
     private static let pageSize = 10
 
     var body: some View {
-        let historicalSessions = visibleHistoricalSessions
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 newSession
                     .padding(.top, 6)
-                workspaces(historicalSessions: historicalSessions)
-                    .padding(.top, 22)
-                previousSessions(historicalSessions)
+                workspaces()
                     .padding(.top, 22)
             }
             .padding(.horizontal, 12)
@@ -479,7 +473,7 @@ struct SidebarView: View {
 
     // MARK: - Workspaces
 
-    private func workspaces(historicalSessions: [SessionRow]) -> some View {
+    private func workspaces() -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(query.isEmpty ? String(localized: "Workspaces") : String(localized: "Results"))
                 .font(.footnote.weight(.semibold))
@@ -490,7 +484,7 @@ struct SidebarView: View {
                 .contentTransition(.opacity)
 
             let groups = visibleGroups
-            if groups.isEmpty, historicalSessions.isEmpty, !query.isEmpty {
+            if groups.isEmpty, !query.isEmpty {
                 Text("Nothing matches “\(query)”")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -514,89 +508,6 @@ struct SidebarView: View {
             }
         }
         .animation(.mizarSmooth, value: query)
-    }
-
-    /// Locally held sessions the live list no longer names.
-    ///
-    /// They stay below the workspaces and keep the same row-to-session
-    /// navigation. The model owns which rows are safe to show; this view only
-    /// keeps a live row from being drawn twice and excludes the stale status
-    /// fields that a missing host list cannot confirm.
-    @ViewBuilder
-    private func previousSessions(_ rows: [SessionRow]) -> some View {
-        if !rows.isEmpty {
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 6) {
-                    Image(systemName: "archivebox")
-                    Text("Previous sessions")
-                    Spacer(minLength: 8)
-                    Text("Read only")
-                }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .textCase(.uppercase)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 6)
-
-                let shown = query.isEmpty ? Array(rows.prefix(historicalLimit)) : rows
-                ForEach(shown) { session in
-                    SessionRowButton(
-                        session: session,
-                        title: model.titles[session.sessionId],
-                        query: query,
-                        selection: selection,
-                        isHistorical: true,
-                    )
-                }
-                if shown.count < rows.count {
-                    Button {
-                        withMizarAnimation(.mizarSmooth) {
-                            historicalLimit += Self.pageSize
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "ellipsis")
-                                .font(.caption.weight(.bold))
-                            Text("Show more")
-                                .font(.footnote.weight(.medium))
-                        }
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 42)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(.rect)
-                    }
-                    .buttonStyle(.pressable(scale: 0.98, dims: true))
-                }
-            }
-            .animation(.mizarSmooth, value: query)
-        }
-    }
-
-    /// Archived or previously observed rows for this host, minus anything the
-    /// current workspace projection already draws. The section never contacts
-    /// the host for a row it cannot find there; its titles come from the local
-    /// title map and its row remains the exact cached session identity.
-    private var visibleHistoricalSessions: [SessionRow] {
-        let historical = model.historicalSessions
-        guard !historical.isEmpty else { return [] }
-        let liveIds = Set(model.sessions.map(\.sessionId))
-        var seen = Set<String>()
-        let needle = query.trimmingCharacters(in: .whitespaces)
-        return historical
-            .filter { !liveIds.contains($0.sessionId) && seen.insert($0.sessionId).inserted }
-            .filter { session in
-                guard !needle.isEmpty else { return true }
-                return SessionTitle.display(for: session, title: model.titles[session.sessionId])
-                    .localizedCaseInsensitiveContains(needle)
-                    || (session.cwd ?? "").localizedCaseInsensitiveContains(needle)
-            }
-            .sorted {
-                if $0.updatedAt != $1.updatedAt {
-                    return $0.updatedAt > $1.updatedAt
-                }
-                return $0.sessionId < $1.sessionId
-            }
     }
 
     /// The groups to draw, with the sessions each shows.

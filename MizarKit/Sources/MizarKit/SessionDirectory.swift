@@ -114,6 +114,72 @@ public enum SessionDirectory {
         )
     }
 
+    /// Apply one live `session.list` from a computer that has no `session.catalog`.
+    ///
+    /// The installed desktop answers archive by omitting the row. An empty
+    /// answer, or one that no longer names most of the rows already stored,
+    /// stays additive: those are the reads that used to wipe a directory.
+    /// A list that still covers the stored rows is the current directory, so
+    /// an omitted active row is retired and a listed historical row returns.
+    public static func applyingLegacyList(
+        _ legacy: [SessionRow],
+        to index: SessionIndex,
+        agentId: String?,
+        at: Date = Date(),
+    ) -> SessionIndex {
+        let scoped = WorkspaceCatalog.scoped(legacy, to: agentId)
+        guard !scoped.isEmpty else { return index }
+        let activeIds = Set(
+            index.sessions.map(\.sessionId).filter { isOwned($0, by: agentId) },
+        )
+        let incomingIds = Set(scoped.map(\.sessionId))
+        guard listCoversStoredRows(activeIds: activeIds, incomingIds: incomingIds) else {
+            return mergingLegacy(legacy, into: index, agentId: agentId, at: at)
+        }
+
+        var active = rowsByID(index.sessions)
+        var historical = rowsByID(index.historicalSessions ?? [])
+        var titles = index.titles
+        var workspaces = index.workspaces
+
+        for row in scoped {
+            let previous = active[row.sessionId] ?? historical[row.sessionId]
+            let merged = previous.map { merge(current: $0, incoming: row) } ?? row
+            active[row.sessionId] = merged
+            historical.removeValue(forKey: row.sessionId)
+            recordTitle(from: merged, in: &titles)
+        }
+        for sessionId in activeIds where !incomingIds.contains(sessionId) {
+            guard let retired = active.removeValue(forKey: sessionId) else { continue }
+            historical[sessionId] = retired
+            workspaces = removeMembership(sessionId, from: workspaces)
+        }
+        return finalized(
+            from: index,
+            sessions: Array(active.values),
+            historicalSessions: Array(historical.values),
+            titles: titles,
+            workspaces: workspaces,
+            catalogCursor: index.catalogCursor,
+            at: at,
+        )
+    }
+
+    /// Whether this legacy list still describes the rows the phone is showing.
+    ///
+    /// Coverage, not size alone: the list must name at least half of the stored
+    /// active rows, and it must not omit more rows than it kept. An empty list
+    /// and a short transitional list fail the test and cannot retire anyone.
+    private static func listCoversStoredRows(
+        activeIds: Set<String>,
+        incomingIds: Set<String>,
+    ) -> Bool {
+        guard !incomingIds.isEmpty, !activeIds.isEmpty else { return false }
+        let kept = activeIds.intersection(incomingIds).count
+        let missing = activeIds.count - kept
+        return kept * 2 >= activeIds.count && missing <= kept
+    }
+
     public static func archiving(
         sessionId: String,
         in index: SessionIndex,
