@@ -16,3 +16,7 @@ MizarKit/.build/
 
 # --- Node (the mock host needs none, but a stray tree is not source) ---
 node_modules/
+# ...except the copy the cloud UI lane runs from: Xcode Cloud's test phase has
+# no checkout, so the fixture host and its one dependency travel in
+# ci_scripts/vendor. Generated and verified by scripts/sync-ci-vendor.sh.
+!ci_scripts/vendor/node_modules/

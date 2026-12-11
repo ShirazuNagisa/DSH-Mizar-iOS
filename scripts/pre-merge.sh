@@ -58,6 +58,11 @@ if pgrep -f "xcodebuild -project" >/dev/null 2>&1; then
   exit 1
 fi
 
+# The cloud UI lane starts its fixture hosts from ci_scripts/vendor (phase 2 has
+# no checkout). A stale copy there fails only after a 45-minute cloud run, so
+# check it here, which takes a second.
+scripts/sync-ci-vendor.sh --check
+
 t0=$(date +%s)
 
 echo "== 1/4 kernel suite (typecheck, vitest, bundle) =="

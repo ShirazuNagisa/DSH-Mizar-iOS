@@ -44,6 +44,12 @@ Xcode Cloud 页。两条都在同一个 product（bundle id `me.shirazu.dshmizar
 
 这条跑的是 `DSH-MizarTests`（310 条快照 + 单测），刻意不跑 UI。
 
+> **2026-12-11 实测：这条目前跑不过，已停用。** 云端 test action 第二阶段没有源码 checkout，
+> 而 `SnapshotHarness` / `AppSourceContract` 都用编译期 `#filePath` 从仓库读夹具，于是 118 个
+> 用例报 `Missing snapshot reference` / `Could not read *.swift`。编译本身是通过的。
+> 修法（把夹具打进测试 bundle）与备选方案见 wiki 词条
+> `ios.xcode-cloud-no-checkout-in-test-phase`；修好之前快照仍由本地 `scripts/pre-merge.sh` 负责。
+
 ### 1.2 `ios-ui` — 按需全量 UI（不设定时）
 
 | 项 | 值 |
@@ -77,9 +83,10 @@ UI 套件连的是本机 `127.0.0.1` 上的 `scripts/mock-host.mjs`（每个测�
 
 1. Xcode Cloud 镜像**不带 Node.js**，Homebrew 在、`sudo` 不在 → 脚本用 `brew install node` 装。
 2. 仓库里没有 `package-lock.json`，所以用 `npm install`（`npm ci` 会失败）。
-3. Test action 分两段：`build-for-testing` 和 `test-without-building`，Apple 明确说
-   **第二段没有源码 checkout**。所以 host 在第一段从 checkout 启动，第二段只做端口健康检查；
-   端口没起来就当场失败，而不是让测试超时二十分钟。
+3. **test action 两段不在同一台机器上**（build #3 实测）：第二段既没有源码 checkout，也没有
+   第一段起过的进程。所以第二段从 `ci_scripts/vendor/` 起 host——那是唯一活到第二段的目录。
+   `scripts/sync-ci-vendor.sh` 把 `mock-host.mjs`、它的 `ws` 依赖和端口表镜像过去；
+   `pre-merge` 与 pre-xcodebuild 都用 `--check` 卡住不同步的副本。
 4. 备用拓扑：把 host 放到另一台机器上（`MOCK_HOST=0.0.0.0 node scripts/mock-host.mjs <port>`），
    在 workflow 的 Environment 里设 `MIZAR_UI_MOCK_HOST=<地址>`。测试侧读到的是
    `TEST_RUNNER_MIZAR_UI_MOCK_HOST`（Xcode Cloud 自动加前缀）。这条路零代码改动。
@@ -156,6 +163,9 @@ node scripts/xcode-cloud.mjs ui
 - **快照基准与运行时要对得上**：基准录在 `Mizar Runs`（iPhone 18 Pro / **iOS 27.2**），
   workflow 的 destination 是 `iPhone 18 Pro` + `Latest from Selected Xcode`，当前解析到同一版本。
   哪天 Xcode 升到新的 iOS 运行时，先按“设备/系统差异”排查再当成回归。
+- **云端快照 lane 暂时不可用**：test action 第二阶段没有源码 checkout，靠 `#filePath` 读夹具的
+  快照与 `AppSourceContract` 必然失败（实测 118 个 issue）。见
+  `ios.xcode-cloud-no-checkout-in-test-phase`；修法是 build phase 把夹具拷进测试 bundle。
 - **产物保留 30 天**，过期的 xcresult 下载不了。
 - **归档/TestFlight 不在本文范围**：那条需要 Archive action + 版本号策略，动版本号必须用户明确指示。
 - GitHub Actions 的快照步骤**暂时保留**（`continue-on-error`），等云端连续几天稳定后再删；
