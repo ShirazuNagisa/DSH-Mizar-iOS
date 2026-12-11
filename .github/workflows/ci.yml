@@ -1,10 +1,14 @@
 name: ci
 
-# Unit + snapshot suite on every pull request, plus main. The UI suite is not on
-# the default path: it takes 20+ minutes and needs a booted simulator, so it runs
-# only when a PR carries the `ui` label (or by manual dispatch).
+# Kernel + unit suite on every pull request, plus main. This runner image has
+# Xcode 26.6 and the project needs Xcode 27, so the app itself is compiled by
+# Xcode Cloud's `ios-build` workflow (PR -> main) instead. Pixel snapshots are
+# not comparable across machines -- they run in scripts/pre-merge.sh together
+# with the source contracts.
 #
-# Local equivalent: scripts/pre-merge.sh (.github/workflows/ci.yml mirrors it).
+# The UI suite is not on the default path: it takes 45-60 minutes and needs a
+# booted simulator, so it runs only when a PR carries the `ui` label. The normal
+# way to run it is Xcode Cloud: `node scripts/xcode-cloud.mjs ui`.
 
 on:
   pull_request:
@@ -57,36 +61,6 @@ jobs:
 
       - name: Unit suite (host, whole)
         run: scripts/swift.sh test
-
-      # The hosted runner ships Xcode 26.6 while this project is built with
-      # Xcode 27. The Live Activity widget uses an API the older SDK rejects, so
-      # the snapshot build cannot pass there yet. Keep it visible but not
-      # blocking: the unit suite above is the gate, and the snapshot suite runs
-      # on every local `scripts/pre-merge.sh`. Remove this once a runner image
-      # carries Xcode 27.
-      - name: Snapshot suite
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          # The simulator name differs between Xcode versions; pick the first
-          # available iPhone and hand it to xcodebuild instead of hardcoding one.
-          # awk, not sed: BSD sed on the runner has no \s and produced an empty name.
-          sim="$(xcrun simctl list devices available | awk -F '[()]' '/^[[:space:]]+iPhone/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $1); print $1; exit}')"
-          if [ -z "$sim" ]; then
-            echo 'no available iPhone simulator on this runner' >&2
-            xcrun simctl list devices available >&2
-            exit 1
-          fi
-          echo "simulator: $sim"
-          xcrun simctl boot "$sim" 2>/dev/null || true
-          xcrun simctl bootstatus "$sim" -b >/dev/null 2>&1 || true
-          xcodebuild test \
-            -project DSH-Mizar.xcodeproj \
-            -scheme DSH-Mizar-Snapshots \
-            -destination "platform=iOS Simulator,name=$sim" \
-            -derivedDataPath .devcache/DerivedData-snap \
-            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES \
-            -collect-test-diagnostics never
 
       - name: Upload xcresult
         if: always()

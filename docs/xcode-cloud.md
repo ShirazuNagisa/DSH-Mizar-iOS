@@ -10,8 +10,8 @@
 - 云端**不加快**本地门禁（`scripts/pre-merge.sh` 实测 158–206 s，其中快照 151–200 s）。
   本地那一步继续在本地跑，不要搬。
 - 云端解决两件事：
-  1. **快照套件真正生效**。GitHub Actions 的 runner 只有 Xcode 26.6，项目用 Xcode 27，
-     那条快照步骤一直是 `continue-on-error`；Xcode Cloud 可选 Xcode 27。
+  1. **每个 PR 有一次 Xcode 27 编译**（`ios-build`）。GitHub Actions 的 runner 只有 Xcode 26.6，
+     连 Live Activity target 都编不过；那条快照步骤已经删掉。
   2. **全量 UI 不再占本机**。152 条 XCUITest 串行 45–60 分钟；云端按测试类并行
      （`DSH-Mizar-CloudUI` scheme），现实时间约 12–18 分钟，compute 消耗仍是 45–60 分钟。
 - 工作流本身**不在 git 里**：Apple 只允许从 Xcode 图形界面创建第一个 workflow，
@@ -169,8 +169,8 @@ node scripts/xcode-cloud.mjs ui
   `scripts/pre-merge.sh`（约 2–3 分钟）负责，证据见 `ios.xcode-cloud-no-checkout-in-test-phase`。
 - **产物保留 30 天**，过期的 xcresult 下载不了。
 - **归档/TestFlight 不在本文范围**：那条需要 Archive action + 版本号策略，动版本号必须用户明确指示。
-- GitHub Actions 的快照步骤**暂时保留**（`continue-on-error`），等云端连续几天稳定后再删；
-  在那之前两边各跑一份，消耗是双份的，这是刻意的过渡期。
+- GitHub Actions 只保留 kernel + 单测；原先那条 `continue-on-error` 的快照步骤已删除
+  （runner 编不过，且像素比较不可跨机）。
 - 凭据只放 `~/.config/dsh-mizar/xcode-cloud.env` 与 `docs/servers-ssh.md`（工作区规则），
   不进仓库、不进 CI 配置、不进日志。
 
