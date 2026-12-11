@@ -85,14 +85,19 @@ enum SnapshotHarness {
     }
 
     /// The folder the test sources live in, via the compile-time path of this
-    /// file. References live in the repository rather than the test bundle so
-    /// they are reviewable and versioned with the view they cover.
+    /// file. References are authored in the repository (reviewable, versioned
+    /// with the view they cover) and copied into the test bundle at build time
+    /// so they also exist where Xcode Cloud runs the tests second phase.
     static var testsDirectory: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     }
 
+    /// References come from the bundle's copy when there is one, from the
+    /// checkout otherwise. Recording always writes to the checkout: a bundle
+    /// copy is build output, and re-recording into it would be thrown away.
     static var referenceDirectory: URL {
-        testsDirectory.appendingPathComponent("Snapshots/__Snapshots__", isDirectory: true)
+        if !isRecording, let bundled = CIFixtures.snapshotDirectory { return bundled }
+        return testsDirectory.appendingPathComponent("Snapshots/__Snapshots__", isDirectory: true)
     }
 
     /// Mismatch artifacts, ignored by git. References are never overwritten.

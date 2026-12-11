@@ -24,9 +24,12 @@
 import Foundation
 
 enum AppSourceContract {
-    /// The iOS checkout root, derived from this file's compile-time path.
+    /// The iOS checkout root: the bundle's copy when the test bundle carries
+    /// one (Xcode Cloud's test phase has no checkout), otherwise derived from
+    /// this file's compile-time path.
     static var iosRoot: URL {
-        URL(fileURLWithPath: #filePath)
+        if let bundled = CIFixtures.sourceRoot { return bundled }
+        return URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // DSH-MizarTests
             .deletingLastPathComponent() // iOS
     }
