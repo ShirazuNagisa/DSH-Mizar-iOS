@@ -26,7 +26,8 @@
 //  - **Archive a session.** The sidebar's long-press menu gains an archive
 //    action and keeps the copy action it already had. A host that refuses (the
 //    fixture's `/fail?method=session.archive`) must leave the row where it was
-//    and say so; a success must take it off the list.
+//    and say so; a success must take it off the live list and retain the
+//    cached title under read-only history.
 //
 //  Every helper here is a copy of the pattern the existing suites use rather
 //  than a new convention: `AppFlowTests` is the long-term home of the launch
@@ -102,7 +103,7 @@ final class Feature094UITests: XCTestCase {
     // MARK: - Request 4: archive a session
 
     /// The long-press menu keeps what it had and gains the archive action, and
-    /// archiving takes the row off the sidebar.
+    /// archiving moves the row from the live list to read-only history.
     ///
     /// Copy is asserted first, in the same menu, because "add an action" and
     /// "replace the menu" look identical from the new action alone -- and the
@@ -110,6 +111,8 @@ final class Feature094UITests: XCTestCase {
     func testArchivingASessionRemovesItAndKeepsTheCopyAction() {
         let app = launch(session: nil)
         let row = expandFixtureWorkspace(in: app)
+        let liveRow = app.buttons["session.live.session-mock-0001"]
+        expect(liveRow, "the fixture session has no live sidebar identity")
 
         // First menu: the action 0.9.3 already had, and the new one beside it.
         longPress(row)
@@ -131,8 +134,19 @@ final class Feature094UITests: XCTestCase {
         archive.tap()
 
         XCTAssertTrue(
-            row.waitForNonExistence(timeout: Self.patience),
-            "the archived session is still drawn in the sidebar",
+            liveRow.waitForNonExistence(timeout: Self.patience),
+            "the archived session is still drawn as a live sidebar row",
+        )
+        let historicalRow = app.buttons["session.history.session-mock-0001"]
+        expect(historicalRow, "the archived cache did not move to the historical sidebar")
+        XCTAssertTrue(
+            historicalRow.label.contains("Mock session"),
+            "the historical row lost its cached title: \(historicalRow.label)",
+        )
+        XCTAssertEqual(
+            historicalRow.value as? String,
+            "Read only",
+            "the archived cache is not drawn as read-only history",
         )
         XCTAssertGreaterThanOrEqual(
             Self.mockMethodCounts()["session.archive"] ?? 0,

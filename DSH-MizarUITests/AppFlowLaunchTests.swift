@@ -230,8 +230,15 @@ final class AppFlowLaunchTests: AppFlowTestBase {
     /// reports what the computer answered and how much it rebuilt, which is the
     /// part that makes it a rebuild rather than a delete.
     func testTheFilesShelfRebuildsTheSessionData() {
-        let app = launch(session: nil)
-        openSettings(app)
+        let app = launch(session: nil, pending: false, running: false)
+        openQuietLaunchSidebar(app)
+        let settings = app.buttons["sidebar.settings"]
+        waitForInteractiveButton(settings, failureMessage: "the settings control never became safe to tap")
+        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(
+            app.buttons["settings.done"].waitForExistence(timeout: Self.patience),
+            "the settings window did not open",
+        )
         openSettingsTopic("files", in: app)
 
         let rebuild = app.buttons["settings.sessions.rebuild"]
@@ -261,6 +268,53 @@ final class AppFlowLaunchTests: AppFlowTestBase {
         XCTAssertTrue(
             revealInSettings(settingsTopicRow("files", in: app), in: app),
             "the files shelf disappeared after the reload",
+        )
+    }
+
+    /// Open the launch suite's sidebar without borrowing the shared retry path.
+    ///
+    /// Wait for the drawer to be interactive before reading its link status.
+    private func openQuietLaunchSidebar(_ app: XCUIApplication) {
+        openSettledSidebar(app)
+        let link = app.descendants(matching: .any)["sidebar.link"]
+        XCTAssertTrue(
+            link.waitForExistence(timeout: Self.patience),
+            "the sidebar link status never appeared",
+        )
+        let direct = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", "Link OK, direct"),
+            object: link,
+        )
+        XCTAssertEqual(
+            XCTWaiter().wait(for: [direct], timeout: Self.patience),
+            .completed,
+            "the sidebar link did not settle on the direct route: \(link.label)",
+        )
+    }
+
+    private func openSettledSidebar(_ app: XCUIApplication) {
+        openSidebar(app)
+        let marker = app.buttons["sessions.new"]
+        let leftEdge = app.frame.minX
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            marker.exists && marker.isHittable && marker.frame.minX >= leftEdge
+        }, object: nil)
+        XCTAssertEqual(
+            XCTWaiter().wait(for: [settled], timeout: Self.patience),
+            .completed,
+            "the sidebar did not settle before interaction",
+        )
+    }
+
+    private func waitForInteractiveButton(_ button: XCUIElement, failureMessage: String) {
+        let ready = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND enabled == true AND hittable == true"),
+            object: button,
+        )
+        XCTAssertEqual(
+            XCTWaiter().wait(for: [ready], timeout: Self.patience),
+            .completed,
+            "\(failureMessage) (exists \(button.exists), enabled \(button.isEnabled), hittable \(button.isHittable))",
         )
     }
 
@@ -480,11 +534,11 @@ final class AppFlowLaunchTests: AppFlowTestBase {
     /// The sheet existed and nothing presented it, so tapping refresh was a
     /// spinner in the toolbar and no idea how long the wait was.
     func testRefreshingShowsAProgressWindow() {
-        let app = launch(session: nil)
+        let app = launch(session: nil, pending: false, running: false)
         // A phone opens on the home page with the sidebar closed. The refresh
         // button is in that sidebar; tapping it while it is off screen hits
         // nothing and the progress window never appears.
-        openSidebar(app)
+        openQuietLaunchSidebar(app)
         // The first download has to be finished first: the refresh button is
         // disabled while it runs, and a disabled button that does nothing would
         // fail this test for the wrong reason.
@@ -495,10 +549,11 @@ final class AppFlowLaunchTests: AppFlowTestBase {
         // how long something is taking, so a host that answers instantly leaves
         // nothing to look at.
         Self.stallMockHost(1200)
+        defer { Self.stallMockHost(0) }
 
         let refresh = app.buttons["sessions.refresh"]
-        expect(refresh, "there is no way to refresh")
-        refresh.tap()
+        waitForInteractiveButton(refresh, failureMessage: "there is no enabled refresh control in the sidebar")
+        refresh.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 
         XCTAssertTrue(
             app.buttons["sync.done"].waitForExistence(timeout: Self.patience),
@@ -522,7 +577,6 @@ final class AppFlowLaunchTests: AppFlowTestBase {
             )
         }
         app.buttons["sync.done"].tap()
-        Self.stallMockHost(0)
     }
 
     /// An unreachable computer does not take away what this phone already has.
@@ -531,23 +585,241 @@ final class AppFlowLaunchTests: AppFlowTestBase {
     /// local once it has been synced, so a failure screen that replaces the list
     /// does not report a problem, it destroys an answer. And the phone is opened
     /// on trains, in lifts, and on the far side of a relay having a bad day.
+    ///
+    /// The same run also exercises the modern catalog revision path against the
+    /// two cached sessions. A cursorless catalog read must first establish the
+    /// BASELINE_CURSOR reset with no revision tokens; only a later exact
+    /// BASELINE_CURSOR read may name the target's new `contentRevision`,
+    /// re-read exactly that older body, and leave the other session alone. A
+    /// REVISION_CURSOR read must then be the complete empty delta, with no
+    /// second body read. Both intended bodies stay readable after a cold
+    /// offline start, and the legacy `session.catalog` answer stays the default
+    /// for every other test.
     func testAnUnreachableMacKeepsTheStoredSessions() {
-        // First: a normal launch, so there is something stored to keep.
-        let first = launch(session: nil)
-        openSidebar(first)
-        expect(first.staticTexts["demo"], "the session list never synced")
+        let sessionId = "session-mock-0001"
+        let transcript = "The parser is now two files."
+        let targetId = "session-mock-orphan"
+        let targetGroup = "workspace.not-in-a-workspace"
+        let originalTargetBody = "A different session, a different answer."
+        let revisedTargetBody = "The older conversation body was reread and revised."
+
+        // First: open both fixture conversations once so their rows and bodies
+        // are stored. The target is the older session whose body the modern
+        // catalog delta will revise.
+        let first = launch(session: "first", pending: false, running: false)
+        expect(
+            first.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", transcript)).firstMatch,
+            "the fixture transcript was not cached online",
+        )
         first.terminate()
+        let seededTarget = relaunchSameContainer(session: targetId)
+        expect(seededTarget.staticTexts[originalTargetBody], "the second fixture body was not cached online")
+        seededTarget.terminate()
+
+        // A connected host may answer session.list with no items while still
+        // naming the workspace. That empty upsert must keep the locally cached
+        // live row, not retire it before the host becomes unreachable.
+        Self.resetMockHost(pending: false, running: false)
+        let listAnswersBefore = Self.sessionListAnswerCount()
+        XCTAssertTrue(
+            Self.setSessionListFixture("empty"),
+            "the mock did not switch to an empty session list",
+        )
+        let connected = relaunchSameContainer()
+        openSidebar(connected)
+        let connectedWorkspace = connected.buttons["workspace./Users/you/projects/demo"]
+        let connectedSession = connected.buttons["session.live.\(sessionId)"]
+        XCTAssertTrue(
+            expand(connectedWorkspace, revealing: connectedSession),
+            "the connected empty list retired the previously cached live session",
+        )
+        let connectedLink = connected.descendants(matching: .any)["sidebar.link"]
+        expect(connectedLink, "the connected empty-list fixture has no link status")
+        XCTAssertEqual(
+            connectedLink.label,
+            "Link OK, direct",
+            "the connected empty-list fixture did not use the direct route",
+        )
+        // Do not take the host away until the *connected* list answer has
+        // actually been sent. The cached row is on screen before the read lands,
+        // so the row alone cannot prove the online half of this test happened.
+        XCTAssertTrue(
+            Self.waitForSessionListAnswer(atLeast: listAnswersBefore + 1),
+            "the online phase went offline before the connected session.list answer landed",
+        )
+        connected.terminate()
+
+        // Enable the retained snapshot fixture. This launch's first catalog
+        // read is cursorless and must serve the C0 reset: both rows, and no
+        // revision token on either. The distinct workspace title is visible
+        // state from that answered catalog, so it proves the app adopted the
+        // baseline before the test asks for the serialized C0 delta.
+        let readsBefore = Self.sessionMessageReads()
+        let targetReadsBefore = readsBefore[targetId, default: 0]
+        let unrelatedReadsBefore = readsBefore[sessionId, default: 0]
+        XCTAssertTrue(
+            Self.setModernSessionCatalog(true),
+            "the mock did not enable the modern session-catalog fixture",
+        )
+        let cursorlessResetsBefore = Self.sessionCatalogCounter("cursorlessResets")
+        let revisionDeltaResponsesBefore = Self.sessionCatalogCounter("revisionDeltaResponses")
+        let baseline = relaunchSameContainer()
+        XCTAssertGreaterThanOrEqual(
+            Self.waitForSessionCatalogCounter(
+                "cursorlessResets",
+                atLeast: cursorlessResetsBefore + 1,
+            ),
+            cursorlessResetsBefore + 1,
+            "the cursorless session.catalog read never served the C0 reset baseline",
+        )
+
+        // The reset itself must have been the real baseline: both rows, no
+        // revision token, and no body read at the instant it was served. The
+        // snapshot is taken by the mock when it sends the reset, so a follow-up
+        // C0 delta cannot hide a body read that already happened.
+        let resetStatus = Self.sessionCatalogStatus()
+        let lastReset = resetStatus?["lastReset"] as? [String: Any]
+        XCTAssertEqual(
+            (lastReset?["rowCount"] as? NSNumber)?.intValue,
+            2,
+            "the cursorless catalog did not serve both fixture session rows",
+        )
+        XCTAssertEqual(
+            (lastReset?["contentRevisionCount"] as? NSNumber)?.intValue,
+            0,
+            "the cursorless catalog baseline carried a contentRevision token",
+        )
+        XCTAssertEqual(
+            lastReset?["cursor"] as? String,
+            resetStatus?["baselineCursor"] as? String,
+            "the cursorless catalog did not serve the base cursor",
+        )
+        let readsAtReset = (lastReset?["reads"] as? [String: Any])?
+            .compactMapValues { ($0 as? NSNumber)?.intValue } ?? [:]
+        XCTAssertEqual(
+            readsAtReset[targetId, default: 0],
+            targetReadsBefore,
+            "the C0 reset itself re-read the target body",
+        )
+        XCTAssertEqual(
+            readsAtReset[sessionId, default: 0],
+            unrelatedReadsBefore,
+            "the C0 reset itself re-read the unrelated session",
+        )
+
+        openSidebar(baseline)
+        expect(
+            baseline.staticTexts["Modern baseline"],
+            "the app did not adopt the cursorless modern catalog baseline",
+        )
+        baseline.terminate()
+        let catalogued = relaunchSameContainer()
+
+        // This launch sends the persisted C0. Only that exact retained
+        // baseline may serve the one-row revision delta.
+        XCTAssertGreaterThanOrEqual(
+            Self.waitForSessionCatalogCounter(
+                "revisionDeltaResponses",
+                atLeast: revisionDeltaResponsesBefore + 1,
+            ),
+            revisionDeltaResponsesBefore + 1,
+            "the exact BASELINE_CURSOR request never served the modern revision delta",
+        )
+        let readsAfter = Self.waitForSessionMessageRead(
+            targetId,
+            atLeast: targetReadsBefore + 1,
+        )
+        XCTAssertGreaterThanOrEqual(
+            readsAfter[targetId, default: 0],
+            targetReadsBefore + 1,
+            "the catalog's changed content revision did not re-read the target body",
+        )
+        XCTAssertEqual(
+            readsAfter[sessionId, default: 0],
+            unrelatedReadsBefore,
+            "the catalog re-read a body whose content revision did not change",
+        )
+        if catalogued.buttons["sync.done"].waitForExistence(timeout: 2) {
+            catalogued.buttons["sync.done"].tap()
+        }
+
+        let cataloguedTarget = catalogued.buttons["session.live.\(targetId)"]
+        XCTAssertTrue(
+            expand(catalogued.buttons[targetGroup], revealing: cataloguedTarget),
+            "the target session disappeared after the catalog delta",
+        )
+        cataloguedTarget.tap()
+        expect(
+            catalogued.staticTexts[revisedTargetBody],
+            "the re-read target never drew its revised body",
+        )
+        XCTAssertFalse(
+            catalogued.staticTexts[originalTargetBody].exists,
+            "the target's old body survived the verified replacement",
+        )
+
+        // The unrelated session's cached body is still exactly what it was.
+        openSidebar(catalogued)
+        let cataloguedWorkspace = catalogued.buttons["workspace./Users/you/projects/demo"]
+        let cataloguedSession = catalogued.buttons["session.live.\(sessionId)"]
+        XCTAssertTrue(
+            expand(cataloguedWorkspace, revealing: cataloguedSession),
+            "the unrelated session disappeared after the catalog delta",
+        )
+        cataloguedSession.tap()
+        expect(
+            catalogued.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", transcript)).firstMatch,
+            "the unrelated session's cached body changed",
+        )
+        let revisionDeltaResponsesAfterRevision = Self.sessionCatalogCounter(
+            "revisionDeltaResponses",
+        )
+        catalogued.terminate()
+        let readsBeforeEmptyDelta = Self.sessionMessageReads()
+        let emptyDeltaResponsesBefore = Self.sessionCatalogCounter("emptyDeltaResponses")
+
+        // The serialized REVISION_CURSOR is now the persisted cursor. A launch
+        // with it must observe the complete empty delta -- no repeated
+        // revision, no body re-read -- rather than the same one-row delta again.
+        let emptyDelta = relaunchSameContainer()
+        XCTAssertGreaterThanOrEqual(
+            Self.waitForSessionCatalogCounter(
+                "emptyDeltaResponses",
+                atLeast: emptyDeltaResponsesBefore + 1,
+            ),
+            emptyDeltaResponsesBefore + 1,
+            "the REVISION_CURSOR read never served the complete empty delta",
+        )
+        XCTAssertEqual(
+            Self.sessionCatalogCounter("revisionDeltaResponses"),
+            revisionDeltaResponsesAfterRevision,
+            "a current-cursor read re-emitted the revision delta",
+        )
+        let readsAfterEmptyDelta = Self.sessionMessageReads()
+        XCTAssertEqual(
+            readsAfterEmptyDelta[targetId, default: 0],
+            readsBeforeEmptyDelta[targetId, default: 0],
+            "the empty delta re-read the target body",
+        )
+        XCTAssertEqual(
+            readsAfterEmptyDelta[sessionId, default: 0],
+            readsBeforeEmptyDelta[sessionId, default: 0],
+            "the empty delta re-read the unrelated session",
+        )
+        emptyDelta.terminate()
 
         Self.setMockOffline(true)
         defer { Self.setMockOffline(false) }
 
         // Second: the same pairing, the same stored data, and a computer that has
         // stopped answering.
-        let app = launch(session: nil, naming: false, freshStart: false)
+        let app = relaunchSameContainer()
         openSidebar(app)
+        let workspace = app.buttons["workspace./Users/you/projects/demo"]
+        let stored = app.buttons["session.live.\(sessionId)"]
         XCTAssertTrue(
-            app.staticTexts["demo"].waitForExistence(timeout: Self.patience),
-            "an unreachable computer hid the sessions this phone already had",
+            expand(workspace, revealing: stored),
+            "an unreachable computer hid the session this phone already had",
         )
         // And it says so rather than pretending everything is fine: the link
         // bar marks the segment, in place of the error row that used to spell
@@ -590,6 +862,32 @@ final class AppFlowLaunchTests: AppFlowTestBase {
             "the note stayed up after a tap somewhere else",
         )
 
+        // The body is local too: opening the stored live row with the computer
+        // offline reads the same cached answer rather than a connection failure.
+        stored.tap()
+        expect(
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", transcript)).firstMatch,
+            "opening the previous session did not read the cached transcript",
+        )
+
+        // The target's revised body is durable as well, so the cold offline
+        // start still shows both intended conversations.
+        openSidebar(app)
+        let offlineTarget = app.buttons["session.live.\(targetId)"]
+        XCTAssertTrue(
+            expand(app.buttons[targetGroup], revealing: offlineTarget),
+            "the offline launch lost the revised target session",
+        )
+        offlineTarget.tap()
+        expect(
+            app.staticTexts[revisedTargetBody],
+            "the offline launch did not read the revised target body from its cache",
+        )
+        XCTAssertFalse(
+            app.staticTexts[originalTargetBody].exists,
+            "the offline launch fell back to the target's old body",
+        )
+
         // And when the computer comes back, the list recovers through the gesture it
         // already has. Pull to refresh lands in `refreshSessions`, which opens a
         // socket when there is none -- the recovery the old Retry button did by
@@ -598,9 +896,14 @@ final class AppFlowLaunchTests: AppFlowTestBase {
         // A new process with the host answering again is the recovery this test
         // can state without depending on drawer gesture mechanics.
         app.terminate()
-        let recoveredApp = launch(session: nil, naming: false, freshStart: false)
+        let recoveredApp = relaunchSameContainer()
         openSidebar(recoveredApp)
-        expect(recoveredApp.staticTexts["demo"], "the recovered launch lost the stored sessions")
+        let recoveredWorkspace = recoveredApp.buttons["workspace./Users/you/projects/demo"]
+        let recoveredSession = recoveredApp.buttons["session.live.\(sessionId)"]
+        XCTAssertTrue(
+            expand(recoveredWorkspace, revealing: recoveredSession),
+            "the recovered launch lost the stored session",
+        )
         let recoveredLink = recoveredApp.descendants(matching: .any)["sidebar.link"]
         expect(recoveredLink, "the recovered launch has no link bar")
         XCTAssertEqual(
@@ -608,6 +911,152 @@ final class AppFlowLaunchTests: AppFlowTestBase {
             "Link OK, direct",
             "a recovered launch did not mark the link as OK",
         )
+    }
+
+    /// Relaunch without the normal fixture reset, so state written by the prior
+    /// online visit and the mock's session-list variant survive the process.
+    private func relaunchSameContainer(session: String? = nil) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = Self.arguments(
+            pairing: true,
+            session: session,
+            language: "en",
+            freshStart: false,
+        )
+        app.launch()
+        dismissSystemAlertIfPresent(app)
+        return app
+    }
+
+    private static func setSessionListFixture(_ items: String) -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:\(mockPort)/session-list?items=\(items)") else {
+            return false
+        }
+        let done = DispatchSemaphore(value: 0)
+        let box = Box()
+        URLSession.shared.dataTask(with: url) { data, response, error in
+            defer { done.signal() }
+            guard error == nil,
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let data,
+                  let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  payload["items"] as? String == items
+            else { return }
+            box.value = 1
+        }.resume()
+        return done.wait(timeout: .now() + 6) == .success && box.value == 1
+    }
+
+    /// Turn the mock's modern `session.catalog` fixture on or off.
+    ///
+    /// Checked rather than assumed: every broader assertion depends on the
+    /// delta actually being served, and a knob that did not take would turn the
+    /// rest of the test into an assertion about the legacy path.
+    private static func setModernSessionCatalog(_ enabled: Bool) -> Bool {
+        guard let url = URL(
+            string: "http://\(mockHost):\(mockPort)/session-catalog?on=\(enabled ? 1 : 0)",
+        ) else { return false }
+        let done = DispatchSemaphore(value: 0)
+        let box = Box()
+        URLSession.shared.dataTask(with: url) { data, response, error in
+            defer { done.signal() }
+            guard error == nil,
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let data,
+                  let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  payload["enabled"] as? Bool == enabled
+            else { return }
+            box.value = 1
+        }.resume()
+        return done.wait(timeout: .now() + 6) == .success && box.value == 1
+    }
+
+    /// The mock's catalog fixture status: whether it is on, and its wire counts.
+    private static func sessionCatalogStatus() -> [String: Any]? {
+        guard let url = URL(string: "http://\(mockHost):\(mockPort)/session-catalog") else {
+            return nil
+        }
+        let done = DispatchSemaphore(value: 0)
+        let box = Box()
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 5
+        URLSession.shared.dataTask(with: request) { data, _, error in
+            defer { done.signal() }
+            guard error == nil, let data else { return }
+            box.object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        }.resume()
+        _ = done.wait(timeout: .now() + 6)
+        return box.object
+    }
+
+    /// `session.list` answers the mock has actually sent since its last reset.
+    private static func sessionListAnswerCount() -> Int {
+        (sessionCatalogStatus()?["sessionListAnswers"] as? NSNumber)?.intValue ?? 0
+    }
+
+    /// One of the catalog state machine's served-answer counters.
+    ///
+    /// `cursorlessResets`, `revisionDeltaResponses` and
+    /// `emptyDeltaResponses` are the wire proof that the baseline, the exact
+    /// BASELINE_CURSOR delta and the REVISION_CURSOR empty delta were each
+    /// actually served, rather than inferred from the screen.
+    private static func sessionCatalogCounter(_ key: String) -> Int {
+        (sessionCatalogStatus()?[key] as? NSNumber)?.intValue ?? 0
+    }
+
+    /// Wait until one catalog counter reaches `atLeast`.
+    private static func waitForSessionCatalogCounter(
+        _ key: String,
+        atLeast: Int,
+        timeout: TimeInterval = 20,
+    ) -> Int {
+        let deadline = Date().addingTimeInterval(timeout)
+        var latest = sessionCatalogCounter(key)
+        while latest < atLeast, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.2)
+            latest = sessionCatalogCounter(key)
+        }
+        return latest
+    }
+
+    /// Wait until the mock has sent at least `atLeast` connected list answers.
+    ///
+    /// This is deliberately the wire, not the screen: the sidebar can draw a
+    /// stored row before the fresh answer lands, and taking the host away then
+    /// would test the cached row instead of the connected read.
+    private static func waitForSessionListAnswer(
+        atLeast: Int,
+        timeout: TimeInterval = 20,
+    ) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if sessionListAnswerCount() >= atLeast { return true }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        return sessionListAnswerCount() >= atLeast
+    }
+
+    /// Successful `session.messages` answers per session since the last reset.
+    private static func sessionMessageReads() -> [String: Int] {
+        guard let raw = sessionCatalogStatus()?["sessionMessageReads"] as? [String: Any] else {
+            return [:]
+        }
+        return raw.compactMapValues { ($0 as? NSNumber)?.intValue }
+    }
+
+    /// Wait until the mock has answered at least this many body reads for one session.
+    private static func waitForSessionMessageRead(
+        _ sessionId: String,
+        atLeast: Int,
+        timeout: TimeInterval = 20,
+    ) -> [String: Int] {
+        let deadline = Date().addingTimeInterval(timeout)
+        var latest = sessionMessageReads()
+        while (latest[sessionId] ?? 0) < atLeast, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.2)
+            latest = sessionMessageReads()
+        }
+        return latest
     }
 
 }

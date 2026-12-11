@@ -212,6 +212,122 @@ struct ConversationSyncCoordinatorTests {
         #expect(driver.coordinator.progress == nil)
     }
 
+    @Test("a stale explicit page cannot overwrite a corrected same-id item even under its old baseline")
+    func staleExplicitPageIsRefusedUnderMatchingBaseline() throws {
+        let known = cached(revision: "rev-b", items: [item(seq: 1, text: "corrected")])
+
+        let folded = AppModel.folding(
+            older: try revisionPage(revision: "rev-a", records: [(seq: 1, text: "stale")]),
+            into: known,
+            baseline: "rev-a",
+            sessionId: "s1",
+        )
+
+        // The whole stored value: a refusal moves no item, cursor or marker.
+        #expect(folded == known)
+        #expect(try text(of: "seq-1", in: folded) == "corrected")
+    }
+
+    @Test("a nil echo at the current baseline adds only ids the cache lacks")
+    func nilEchoAtCurrentBaselineAppendsWithoutRewriting() throws {
+        let known = cached(revision: "rev-b", items: [item(seq: 1, text: "corrected")])
+
+        let folded = AppModel.folding(
+            older: try revisionPage(revision: nil, records: [
+                (seq: 1, text: "echoed"),
+                (seq: 2, text: "new"),
+            ]),
+            into: known,
+            baseline: "rev-b",
+            sessionId: "s1",
+        )
+
+        // Same id keeps the verified text; the new id is appended.
+        #expect(try text(of: "seq-1", in: folded) == "corrected")
+        #expect(try text(of: "seq-2", in: folded) == "new")
+        // An admitted nil echo may still move the paging cursor.
+        #expect(folded.historyCursor == 1)
+        #expect(folded.contentRevision == "rev-b")
+    }
+
+    @Test("an unknown echo keeps same-id prompt and step content in displayed turns")
+    func nilEchoPreservesDisplayedTurnContent() {
+        let knownTurn = ConversationTurn(
+            turn: 1,
+            prompts: [item(seq: 1, text: "corrected prompt")],
+            steps: [item(seq: 2, text: "corrected step")],
+            startedAt: Date(timeIntervalSince1970: 1),
+            endedAt: nil,
+            endedReason: nil,
+            firstSeq: 1,
+        )
+        let staleTurn = ConversationTurn(
+            turn: 1,
+            prompts: [item(seq: 1, text: "stale prompt")],
+            steps: [
+                item(seq: 2, text: "stale step"),
+                item(seq: 3, text: "new step"),
+            ],
+            startedAt: Date(timeIntervalSince1970: 1),
+            endedAt: Date(timeIntervalSince1970: 4),
+            endedReason: "completed",
+            firstSeq: 1,
+        )
+
+        let turns = mergeTurns(
+            cached: [knownTurn],
+            fresh: [staleTurn],
+            preservingKnownItems: true,
+        )
+        let turn = turns[0]
+        let prompt = turn.prompts[0]
+        #expect(turn.prompts.first?.id == "seq-1")
+        #expect(text(of: prompt) == "corrected prompt")
+        #expect(turn.steps.map(\.id) == ["seq-2", "seq-3"])
+        #expect(text(of: turn.steps[0]) == "corrected step")
+        #expect(text(of: turn.steps[1]) == "new step")
+        #expect(turn.endedAt == staleTurn.endedAt)
+    }
+
+    @Test("an explicit echo of the current revision still wins on a same-id item")
+    func explicitCurrentEchoUsesFreshWins() throws {
+        let known = cached(revision: "rev-b", items: [item(seq: 1, text: "old")])
+
+        let folded = AppModel.folding(
+            older: try revisionPage(revision: "rev-b", records: [(seq: 1, text: "fresh")]),
+            into: known,
+            // The request started under an older revision; the page's own echo
+            // is current, so it is fresh-wins regardless.
+            baseline: "rev-a",
+            sessionId: "s1",
+        )
+
+        #expect(try text(of: "seq-1", in: folded) == "fresh")
+        #expect(folded.contentRevision == "rev-b")
+    }
+
+    @Test("a nil echo from a superseded baseline is refused with no cursor or progress")
+    func nilEchoFromSupersededBaselineIsRefused() throws {
+        let known = cached(revision: "rev-b", items: [item(seq: 1, text: "corrected")])
+        let page = try revisionPage(revision: nil, records: [
+            (seq: 1, text: "stale-echo"),
+            (seq: 3, text: "new"),
+        ])
+
+        // `nil` is what `loadOlder` returns for it: no page, so no progress 1.
+        #expect(AppModel.adoptingOlderPage(page, into: known, baseline: "rev-a", sessionId: "s1") == nil)
+
+        let folded = AppModel.folding(
+            older: page,
+            into: known,
+            baseline: "rev-a",
+            sessionId: "s1",
+        )
+        #expect(folded == known)
+        #expect(folded.historyCursor == 5)
+        #expect(folded.items.count == 1)
+    }
+
     private func session(_ id: String, updatedAt: Double = 1) -> SessionRow {
         SessionRow(
             sessionId: id,
@@ -226,6 +342,59 @@ struct ConversationSyncCoordinatorTests {
     private func page(_ id: String) throws -> SessionMessagesResult {
         let source = #"{"sessionId":"\#(id)","asOfSeq":1,"records":[],"hasMore":false}"#
         return try JSONDecoder().decode(SessionMessagesResult.self, from: Data(source.utf8))
+    }
+
+    /// One page of user messages, with an optional revision echo.
+    private func revisionPage(
+        revision: String?,
+        records: [(seq: Int, text: String)],
+    ) throws -> SessionMessagesResult {
+        let revisionField = revision.map { #""contentRevision":"\#($0)","# } ?? ""
+        let recordsJSON = records.map { record in
+            #"{"type":"event","event":{"type":"user/message","seq":\#(record.seq),"time":10,"data":{"source":{"kind":"user"},"content":[{"type":"text","text":"\#(record.text)"}]}}}"#
+        }.joined(separator: ",")
+        let source = #"{"sessionId":"s1","asOfSeq":1,"hasMore":true,\#(revisionField)"records":[\#(recordsJSON)]}"#
+        return try JSONDecoder().decode(SessionMessagesResult.self, from: Data(source.utf8))
+    }
+
+    private func cached(
+        revision: String?,
+        items: [ConversationItem],
+    ) -> CachedConversation {
+        CachedConversation(
+            sessionId: "s1",
+            items: items,
+            throughSeq: 9,
+            hasMore: true,
+            turns: [],
+            oldestSeq: 5,
+            historyCursor: 5,
+            deliveredSeq: 9,
+            syncedUpdatedAt: 42,
+            contentRevision: revision,
+        )
+    }
+
+    private func item(seq: Int, text: String) -> ConversationItem {
+        .message(
+            id: "seq-\(seq)",
+            role: .user,
+            text: text,
+            at: Date(timeIntervalSince1970: Double(seq)),
+        )
+    }
+
+    private func text(of id: String, in conversation: CachedConversation) throws -> String {
+        let item = try #require(conversation.items.first { $0.id == id })
+        return text(of: item)
+    }
+
+    private func text(of item: ConversationItem) -> String {
+        guard case .message(_, _, let text, _) = item else {
+            Issue.record("the item \(item.id) is not a message")
+            return ""
+        }
+        return text
     }
 
     private func batch(_ items: [String]) throws -> SessionSyncResult {

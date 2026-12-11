@@ -46,6 +46,11 @@ public struct SessionIndex: Codable, Sendable, Equatable {
     public var workspaces: [WorkspaceRow]?
     /// When this was last written.
     public var updatedAt: Date
+    /// Sessions retained for read-only offline access after the host retired
+    /// them from the active directory.
+    public var historicalSessions: [SessionRow]?
+    /// The last catalog position committed with this directory.
+    public var catalogCursor: String?
 
     public init(
         hostId: String,
@@ -53,13 +58,25 @@ public struct SessionIndex: Codable, Sendable, Equatable {
         titles: [String: String] = [:],
         workspaces: [WorkspaceRow]? = nil,
         updatedAt: Date = Date(),
+        historicalSessions: [SessionRow]? = nil,
+        catalogCursor: String? = nil,
     ) {
         self.hostId = hostId
         self.sessions = sessions
         self.titles = titles
         self.workspaces = workspaces
         self.updatedAt = updatedAt
+        self.historicalSessions = historicalSessions
+        self.catalogCursor = catalogCursor
     }
+}
+
+/// What a checked write established about the durable index.
+public enum SessionIndexWriteResult: Sendable, Equatable {
+    case persisted
+    case unchanged
+    case failed
+    case unverified
 }
 
 /// Storage for the session index.
@@ -71,11 +88,22 @@ public protocol SessionIndexStore: Sendable {
     /// Replace what is stored for a host.
     /// - Parameter index: what to store.
     func save(_ index: SessionIndex) async
+    /// Save and report whether the durable value changed.
+    /// - Parameter index: what to store.
+    /// - Returns: the write evidence the store can provide.
+    func saveChecked(_ index: SessionIndex) async -> SessionIndexWriteResult
     /// Forget a host, when the operator unpairs from it.
     /// - Parameter hostId: the machine.
     func remove(hostId: String) async
     /// Forget everything, for a launch that has to start from nothing.
     func clear() async
+}
+
+public extension SessionIndexStore {
+    func saveChecked(_ index: SessionIndex) async -> SessionIndexWriteResult {
+        await save(index)
+        return .unverified
+    }
 }
 
 /// The index, on disk, one file per host.
@@ -120,15 +148,28 @@ public actor FileSessionIndexStore: SessionIndexStore {
     }
 
     public func save(_ index: SessionIndex) async {
+        _ = await saveChecked(index)
+    }
+
+    public func saveChecked(_ index: SessionIndex) async -> SessionIndexWriteResult {
+        let destination = url(for: index.hostId)
+        if let data = try? Data(contentsOf: destination),
+           let stored = try? JSONDecoder().decode(SessionIndex.self, from: data),
+           stored.hostId == index.hostId,
+           stored == index {
+            return .unchanged
+        }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(index)
             // Atomic: a half-written index reads as absent, and absent means an
             // empty session list.
-            try data.write(to: url(for: index.hostId), options: .atomic)
+            try data.write(to: destination, options: .atomic)
+            return .persisted
         } catch {
             // A cache that cannot be written is a cache that does not exist,
             // not a failure the operator should see. The network still works.
+            return .failed
         }
     }
 
@@ -149,6 +190,13 @@ public actor InMemorySessionIndexStore: SessionIndexStore {
 
     public func load(hostId: String) async -> SessionIndex? { store[hostId] }
     public func save(_ index: SessionIndex) async { store[index.hostId] = index }
+    public func saveChecked(_ index: SessionIndex) async -> SessionIndexWriteResult {
+        if store[index.hostId] == index {
+            return .unchanged
+        }
+        store[index.hostId] = index
+        return .persisted
+    }
     public func remove(hostId: String) async { store[hostId] = nil }
     public func clear() async { store.removeAll() }
 }

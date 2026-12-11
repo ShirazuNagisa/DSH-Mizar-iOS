@@ -9,8 +9,8 @@
 //  kept apart on purpose. The file cache is a copy: nothing in the app depends
 //  on it, every file can be read from the computer again, so clearing it needs
 //  no confirmation. The session data is the list of conversations and the pages
-//  behind them: also recoverable, but it is what the screen is made of, so it
-//  gets a sentence saying what will happen and a tap that says yes.
+//  behind them: the current pages stay readable while staged replacements are
+//  fetched, and each session commits only after its page succeeds.
 //
 //  A cache the operator cannot see is a cache they cannot trust: the numbers are
 //  here so "why is the app 300 MB" has an answer on the screen, and the buttons
@@ -30,8 +30,7 @@ struct FilesSettingsView: View {
 
     /// Bumped after the cache is cleared, so the tap has a haptic to play on.
     @State private var mizarSuccess = false
-    /// Whether the "delete everything on this phone and rebuild it" confirmation
-    /// is up.
+    /// Whether the safe rebuild confirmation is up.
     @State private var confirmingSessionRebuild = false
 
     var body: some View {
@@ -99,8 +98,12 @@ struct FilesSettingsView: View {
 
     // MARK: - 会话数据
 
-    /// Throw the phone's stored sessions away and rebuild them from the
-    /// computer.
+    /// Rebuild the phone's stored sessions in place from the computer.
+    ///
+    /// The current pages stay readable while the model fetches staged
+    /// replacements. Each session's successful page replaces its saved copy only
+    /// after that page completes; a failed page leaves that session's existing
+    /// copy unchanged.
     ///
     /// This is the button the guide's refresh step does by itself, made
     /// available afterwards: an operator whose list or conversation pages have
@@ -113,11 +116,11 @@ struct FilesSettingsView: View {
     /// refuse a second tap while one is going.
     private var sessionDataSection: some View {
         Section {
-            Button(role: .destructive) {
+            Button {
                 confirmingSessionRebuild = true
             } label: {
                 HStack(spacing: 8) {
-                    Label("Rebuild all local session data", systemImage: "arrow.triangle.2.circlepath")
+                    Label("Rebuild local session data", systemImage: "arrow.triangle.2.circlepath")
                     Spacer(minLength: 4)
                     if rebuild?.isRunning == true {
                         ProgressView().controlSize(.small)
@@ -140,21 +143,21 @@ struct FilesSettingsView: View {
         } footer: {
             Text(
                 String(
-                    localized: "Deletes the conversations, the session list and the workspaces this phone kept, then reads them from your computer again and rebuilds every conversation page. Nothing on the computer changes.",
+                    localized: "Current conversation copies stay readable while rebuilding. Successful pages replace their saved copy only after completion; failed pages keep their existing copy. Nothing on your computer changes.",
                 ),
             )
         }
         .confirmationDialog(
-            Text("Rebuild all local session data"),
+            Text("Rebuild local session data"),
             isPresented: $confirmingSessionRebuild,
             titleVisibility: .visible,
         ) {
-            Button("Rebuild", role: .destructive) {
+            Button("Rebuild") {
                 model.rebuildLocalSessionData()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Everything this phone kept about your sessions is deleted first, then read and rebuilt from your computer. Your account and your settings are kept.")
+            Text("Current conversation copies stay readable while rebuilding. Successful pages replace their saved copy only after completion; failed pages keep their existing copy. Nothing on your computer changes.")
         }
     }
 

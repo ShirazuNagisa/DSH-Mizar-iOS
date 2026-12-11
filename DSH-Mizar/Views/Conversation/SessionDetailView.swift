@@ -344,9 +344,44 @@ struct SessionDetailView: View {
         conversationSessionId == sessionId ? items : []
     }
 
+    /// What the page is drawing right now, as one comparable value.
+    ///
+    /// Frozen before a local correction's cache read and compared after it: a
+    /// stream or network answer that landed while the read was in flight makes
+    /// this differ, and the local correction is dropped instead of overwriting
+    /// the newer view.
+    private var conversationSnapshot: ConversationSnapshot {
+        ConversationSnapshot(
+            sessionId: sessionId,
+            conversationSessionId: conversationSessionId,
+            items: items,
+            turns: turns,
+            stats: stats,
+            statsSessionId: statsSessionId,
+            stream: stream,
+            streamTurnId: streamTurnId,
+            streamStartedAt: streamStartedAt,
+        )
+    }
+
     /// The same, grouped into turns.
     private var shownTurns: [ConversationTurn] {
         conversationSessionId == sessionId ? turns : []
+    }
+
+    /// Historical turns keep their rendered history but cannot branch remotely.
+    private var displayedTurns: [ConversationTurn] {
+        guard isHistoricalSession else { return shownTurns }
+        return shownTurns.map(\.readOnlyHistoricalCopy)
+    }
+
+    /// Whether this page came from the sidebar's cached, historical section.
+    ///
+    /// Historical pages are reading surfaces. The model rejects writes for
+    /// these rows; this view keeps from asking for live history or usage in the
+    /// first place and draws only what its cache already holds.
+    private var isHistoricalSession: Bool {
+        model.isHistoricalSession(sessionId)
     }
 
     /// A number that moves whenever the live stream gains text, a block or its
@@ -406,7 +441,7 @@ struct SessionDetailView: View {
             isLocalAgent: model.isLocalAgentMode,
             hasDesktop: model.host?.desktop != nil,
             engineScope: model.engineScope,
-        ) && !composerExpanded && (topGoal != nil || topPlan != nil)
+        ) && !isHistoricalSession && !composerExpanded && (topGoal != nil || topPlan != nil)
     }
 
     var body: some View {
@@ -441,6 +476,7 @@ struct SessionDetailView: View {
                     active: scenePhase == .active,
                     connected: model.isConnected,
                     local: model.isLocalAgentMode,
+                    historical: isHistoricalSession,
                 )) {
                     await watchWorkspaceGit()
                 }
@@ -565,41 +601,43 @@ struct SessionDetailView: View {
                 .accessibilityAddTraits(.isButton)
                 .accessibilityIdentifier("session.turnIndex")
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                // A session that has gone quiet is the reason this screen is
-                // open at all; pulling the conversation down is invisible, and
-                // the composer sits on top of it.
-                Button {
-                    // Nothing to read without a socket: the note comes out of
-                    // the button instead of a glyph that would only turn.
-                    guard model.isConnected else {
-                        showingUnreachable = true
-                        return
+            if !isHistoricalSession {
+                ToolbarItem(placement: .topBarTrailing) {
+                    // A session that has gone quiet is the reason this screen is
+                    // open at all; pulling the conversation down is invisible, and
+                    // the composer sits on top of it.
+                    Button {
+                        // Nothing to read without a socket: the note comes out of
+                        // the button instead of a glyph that would only turn.
+                        guard model.isConnected else {
+                            showingUnreachable = true
+                            return
+                        }
+                        Task {
+                            refreshing = true
+                            await reload()
+                            // The manual refresh is also the way to re-read the
+                            // palette's skills: the host's skill list changes when
+                            // the operator adds one on the computer, and the
+                            // palette's own onAppear throttle would otherwise hold
+                            // that change back for twenty seconds.
+                            await model.syncAgentSkills(force: true)
+                            refreshing = false
+                        }
+                    } label: {
+                        // The same glyph the sidebar's refresh wears: a ring while
+                        // the read is on the socket, a check when it lands, the
+                        // arrow between. There is no window here to reopen -- a
+                        // reload of one conversation is over in a round trip -- so
+                        // the control is only ever the three states.
+                        RefreshGlyph.live(running: refreshing, fraction: nil, size: 16)
                     }
-                    Task {
-                        refreshing = true
-                        await reload()
-                        // The manual refresh is also the way to re-read the
-                        // palette's skills: the host's skill list changes when
-                        // the operator adds one on the computer, and the
-                        // palette's own onAppear throttle would otherwise hold
-                        // that change back for twenty seconds.
-                        await model.syncAgentSkills(force: true)
-                        refreshing = false
+                    .disabled(refreshing)
+                    .accessibilityLabel(Text("Refresh"))
+                    .accessibilityIdentifier("session.refresh")
+                    .mizarPopover(isPresented: $showingUnreachable, arrowEdge: .top) {
+                        RefreshUnreachableNote()
                     }
-                } label: {
-                    // The same glyph the sidebar's refresh wears: a ring while
-                    // the read is on the socket, a check when it lands, the
-                    // arrow between. There is no window here to reopen -- a
-                    // reload of one conversation is over in a round trip -- so
-                    // the control is only ever the three states.
-                    RefreshGlyph.live(running: refreshing, fraction: nil, size: 16)
-                }
-                .disabled(refreshing)
-                .accessibilityLabel(Text("Refresh"))
-                .accessibilityIdentifier("session.refresh")
-                .mizarPopover(isPresented: $showingUnreachable, arrowEdge: .top) {
-                    RefreshUnreachableNote()
                 }
             }
         }
@@ -680,10 +718,35 @@ struct SessionDetailView: View {
             openTopCard = nil
             goalEdit = nil
         }
+        .onChange(of: isHistoricalSession, initial: true) { _, historical in
+            guard historical else { return }
+            showingModelPicker = false
+            showingModelDrawer = false
+            showingCommands = false
+            showingEnhance = false
+            showingPermissionPicker = false
+            showingSkillPalette = false
+            showingUnreachable = false
+            composerFocused = false
+            composerExpanded = false
+            openTopCard = nil
+            goalEdit = nil
+        }
         .onChange(of: shownStats?.title) { _, title in
             turnIndex.publish(sessionId: sessionId, title: title, turns: shownTurns)
         }
+        .onChange(of: model.contentRevisionCompletion(for: sessionId)) { previous, completion in
+            // A corrected body is durable in this phone's cache. The page
+            // reads its own copy rather than asking the host: one local read,
+            // and only when the proof actually changed. The snapshot freezes
+            // what the page was showing when the proof arrived, so a live or
+            // network answer that lands before the read finishes wins.
+            guard let completion, completion != previous else { return }
+            let started = conversationSnapshot
+            Task { await applyCompletedContentRevision(completion, since: started) }
+        }
         .onChange(of: model.runningPollTicks) { _, _ in
+            guard !isHistoricalSession else { return }
             // The model's poll found a new session list; the turn rows live here,
             // so the cache is re-read for the running row to become the finished
             // one without a tap.
@@ -697,7 +760,7 @@ struct SessionDetailView: View {
             //
             // Taken, not merely read: one screen draws one delivery. See
             // ``AppModel/acknowledgeDeliveredPrompt(_:)``.
-            guard let delivered else { return }
+            guard !isHistoricalSession, let delivered else { return }
             model.acknowledgeDeliveredPrompt(delivered)
             launch(delivered.text)
             Task { await refreshAfterSend(delivered.text) }
@@ -707,6 +770,7 @@ struct SessionDetailView: View {
         // the proof one-shot, including when the screen appears after the pump
         // already received it.
         .onChange(of: model.provenTurnReceipts, initial: true) { _, receipts in
+            guard !isHistoricalSession else { return }
             for operationID in receipts.keys {
                 guard model.queuedComposerOperations.contains(where: {
                     $0.id == operationID
@@ -729,12 +793,14 @@ struct SessionDetailView: View {
                 composerOnDevice.cancelAll()
                 return
             }
+            guard !isHistoricalSession else { return }
             // Ask again when the operator comes back: suspending cancels whatever
             // was in flight, and this screen had no way to notice.
             guard !reloading else { return }
             Task { await reload() }
         }
         .onChange(of: showingPermissionPicker) { _, showing in
+            guard !isHistoricalSession else { return }
             // The window closes on a switch the host took and on one it refused
             // alike, and after either the bar should be drawn from the newest
             // frame the app has rather than from the one read before the window
@@ -783,6 +849,10 @@ struct SessionDetailView: View {
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .onAppear {
+            guard !isHistoricalSession else {
+                showingSkillPalette = false
+                return
+            }
             // The list may be stale from the last connection, and this is the
             // one screen where the operator is looking for a skill: read the
             // delta again. A cached list stays on screen while it fails.
@@ -794,7 +864,7 @@ struct SessionDetailView: View {
     /// every bottom aim names.
     private var endSpacer: some View {
         Color.clear
-            .frame(height: (composerReservedHeight ?? composerHeight) + 16)
+            .frame(height: isHistoricalSession ? 72 : (composerReservedHeight ?? composerHeight) + 16)
             .id(Self.endAnchor)
             .onGeometryChange(for: CGFloat.self) { geometry in
                 geometry.frame(in: .named(Self.space)).minY
@@ -942,7 +1012,10 @@ struct SessionDetailView: View {
         .allowsHitTesting(placementRevealed && !jumping)
         .accessibilityHidden(!placementRevealed)
         .scrollEdgeEffectStyle(.soft, for: .bottom)
-        .refreshable { await reload() }
+        .refreshable {
+            guard !isHistoricalSession else { return }
+            await reload()
+        }
         .onScrollGeometryChange(for: Bool.self) { geometry in
             let distance = geometry.contentSize.height - (geometry.visibleRect.maxY - geometry.contentInsets.bottom)
             return distance > max(320, geometry.containerSize.height * 0.8)
@@ -1154,7 +1227,7 @@ struct SessionDetailView: View {
         // screen and building nothing in their place: the blank page that
         // opened a session, until a swipe made it look again.
         let canReadHistory = placement == .ready || placement == .navigating
-        let onLoadOlder: () async -> Int? = {
+        let onLoadOlder: (() async -> Int?)? = isHistoricalSession ? nil : {
             guard !Task.isCancelled, placement == .ready || placement == .navigating else { return nil }
             let arrived = await model.loadOlder(sessionId: sessionId)
             guard !Task.isCancelled else { return nil }
@@ -1173,7 +1246,7 @@ struct SessionDetailView: View {
             sessionId: sessionId,
             items: shownItems,
             forceEager: forceEager,
-            turns: shownTurns,
+            turns: displayedTurns,
             stagedTurn: stagedTurn,
             loading: loadingConversation,
             failure: shownItems.isEmpty ? model.conversationError : nil,
@@ -1354,6 +1427,7 @@ struct SessionDetailView: View {
     /// loop checks the facts the task key also names, because a socket can go
     /// away between two ticks without the view being rebuilt.
     private func watchWorkspaceGit() async {
+        guard !isHistoricalSession else { return }
         let epoch = model.connectionGeneration
         let tag = WorkspaceGitTag(sessionId: sessionId, epoch: epoch)
         if workspaceGitTag != tag {
@@ -1372,7 +1446,8 @@ struct SessionDetailView: View {
             } catch {
                 return
             }
-            guard !Task.isCancelled, scenePhase == .active, model.isConnected else { return }
+            guard !Task.isCancelled, !isHistoricalSession,
+                  scenePhase == .active, model.isConnected else { return }
             await readWorkspaceGit(epoch: epoch)
         }
     }
@@ -1418,6 +1493,9 @@ struct SessionDetailView: View {
     /// the drag that scrolls the conversation, so the page never moved.
     private func bottomStack(proxy: ScrollViewProxy) -> some View {
         ZStack(alignment: .bottom) {
+            if isHistoricalSession {
+                historicalStatsFooter
+            } else {
             // While the thinking strip is out the field is blurred and out
             // of reach; a tap anywhere else puts the strip away, so the
             // composer is a surface with an exit rather than a mode.
@@ -1659,12 +1737,50 @@ struct SessionDetailView: View {
                         onComposerFrameChanged?(frame)
                     }
             }
+            }
         }
         // Hug the controls. Accepting the overlay's full height left an
         // invisible layer over the conversation, and a drag there never
         // scrolled the page. The thinking strip is the exception: its dim
         // has to cover the screen so a tap outside it can put it away.
         .fixedSize(horizontal: false, vertical: !showingModelPicker && !composerExpanded)
+    }
+
+    /// The only bottom chrome a historical page gets: its saved figures.
+    private var historicalStatsFooter: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("Read only", systemImage: "archivebox")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            if let line = historicalStatsLine {
+                Text(verbatim: line)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.bar)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("session.historicalStats")
+    }
+
+    private var historicalStatsLine: String? {
+        guard let stats = shownStats else { return nil }
+        var parts: [String] = []
+        if let name = stats.model?.lastUsed?.model, !name.isEmpty {
+            parts.append(String(format: String(localized: "Model, %@"), name))
+        }
+        if let percent = stats.context?.percent {
+            parts.append(String(format: String(localized: "Context %lld%"), Int64(percent)))
+        }
+        if let usage = stats.tokenUsage {
+            let total = usage.billedInputTokens + usage.outputTokens
+            parts.append(String(format: String(localized: "%@ tokens"), total.formatted()))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     /// Back to the newest message.
@@ -2100,6 +2216,7 @@ struct SessionDetailView: View {
     /// socket is a reason to ask the host what the turn already said and drop
     /// what this phone had.
     private func watchStream() async {
+        guard !isHistoricalSession else { return }
         var sawState = false
         var generation = model.connectionGeneration
         // The state channel is the primary source, not the only one. If it goes
@@ -2141,7 +2258,7 @@ struct SessionDetailView: View {
             }
         }
 
-        while !Task.isCancelled {
+        while !Task.isCancelled, !isHistoricalSession {
             for frame in await model.drainStateFrames(for: sessionId) {
                 // A frame is the first evidence that this host has a state
                 // channel at all. Before it, a session opened mid-turn has no
@@ -3168,6 +3285,55 @@ struct SessionDetailView: View {
         }
     }
 
+    /// Draw a corrected body the model has already proven durable.
+    ///
+    /// No request is made. The model's completion says this phone's own cache
+    /// holds the exact catalog revision, so the refresh is one local read. The
+    /// snapshot taken when the proof arrived and the completion's own identity
+    /// are checked before and after that read, so a network or stream answer
+    /// that landed in between wins: an async local read may never overwrite a
+    /// newer live view.
+    ///
+    /// - Parameters:
+    ///   - completion: the proof the page's observation delivered.
+    ///   - started: what the page was drawing when the proof arrived.
+    private func applyCompletedContentRevision(
+        _ completion: AppModel.ContentRevisionCompletion,
+        since started: ConversationSnapshot,
+    ) async {
+        guard !isHistoricalSession,
+              model.selectedSessionId == sessionId,
+              model.contentRevisionCompletion(for: sessionId) == completion,
+              conversationSnapshot == started
+        else { return }
+        guard let cached = await model.cachedConversation(for: sessionId),
+              !cached.items.isEmpty
+        else { return }
+        guard !Task.isCancelled,
+              !isHistoricalSession,
+              model.selectedSessionId == sessionId,
+              model.contentRevisionCompletion(for: sessionId) == completion,
+              cached.contentRevision == completion.revision,
+              conversationSnapshot == started
+        else { return }
+        withMizarAnimation(.mizarSmooth) {
+            items = cached.items
+            if let frame = cached.stats {
+                stats = frame
+                statsSessionId = sessionId
+            }
+            show(turns: cached.turns ?? [])
+            loadingConversation = false
+        }
+        // A page that had nothing yet is placed from this first content, the
+        // same way `load()` places the cache it finds. A page already placed
+        // keeps its position: a correction replaces text, it does not move the
+        // reader.
+        if placement == .waitingForContent {
+            beginInitialPlacementIfNeeded()
+        }
+    }
+
     /// Take the conversation read lock only if it is free.
     ///
     /// The poll's half of the gate. ``takeConversationReadLock()`` waits, which
@@ -3318,6 +3484,13 @@ struct SessionDetailView: View {
     /// answered correctly, which is why this looked like "cannot connect" while
     /// the connection was in fact fine.
     private func reload() async {
+        if isHistoricalSession {
+            if reloading { return }
+            reloading = true
+            defer { reloading = false }
+            await loadHistoricalCache()
+            return
+        }
         if reloading {
             // Remembered rather than dropped. The guard has to exist -- two
             // loads interleaving on one socket is what produced a fresh
@@ -3410,6 +3583,10 @@ struct SessionDetailView: View {
     ///   not -- a failure is not fatal here, it just is not an answer.
     @discardableResult
     private func load() async -> Bool {
+        if isHistoricalSession {
+            await loadHistoricalCache()
+            return conversationSessionId == sessionId
+        }
         // Claimed, not re-checked: the one place either caller may start from,
         // and it is a single step so that two callers cannot both see an idle
         // screen before either of them starts. `false` is the screen being torn
@@ -3537,6 +3714,52 @@ struct SessionDetailView: View {
         // means the read did not arrive.
         return statsLanded && conversationSessionId == sessionId
     }
+
+    /// Load the page and figures a historical row already stores on this phone.
+    private func loadHistoricalCache() async {
+        guard await takeConversationReadLock() else { return }
+        defer { conversationLoads -= 1 }
+        loading = true
+        loadingConversation = true
+        if let cached = await model.cachedConversation(for: sessionId) {
+            items = cached.items
+            conversationSessionId = sessionId
+            show(turns: cached.turns ?? [])
+            loadingConversation = cached.items.isEmpty
+            if !cached.items.isEmpty {
+                beginInitialPlacementIfNeeded()
+            }
+        }
+        stashProcess = await model.stashedProcess(for: sessionId)
+        if let known = await model.cachedStats(for: sessionId) {
+            stats = known
+            statsSessionId = sessionId
+        }
+        loading = false
+        loadingConversation = false
+        settleUnplacedWithoutContent()
+    }
+}
+
+private extension ConversationTurn {
+    var readOnlyHistoricalCopy: Self {
+        Self(
+            turn: turn,
+            prompts: prompts,
+            steps: steps,
+            stepCount: stepCount,
+            startedAt: startedAt,
+            endedAt: endedAt,
+            endedReason: endedReason,
+            firstSeq: firstSeq,
+            endInferred: endInferred,
+            lastTurn: lastTurn,
+            endSeq: endSeq,
+            tokenUsage: tokenUsage,
+            branchUnavailable: true,
+            deliverables: deliverables,
+        )
+    }
 }
 
 /// The end of a conversation, as something `onChange` can watch.
@@ -3544,6 +3767,22 @@ private struct NewestContent: Equatable {
     var turn: String?
     var steps: Int
     var item: String?
+}
+
+/// The conversation a page was drawing when a local correction's read began.
+///
+/// One value so the post-read check is one comparison: anything a network or
+/// stream answer changed makes it differ, and the local read is discarded.
+private struct ConversationSnapshot: Equatable, Sendable {
+    var sessionId: String
+    var conversationSessionId: String?
+    var items: [ConversationItem]
+    var turns: [ConversationTurn]
+    var stats: SessionStatsFrame?
+    var statsSessionId: String?
+    var stream: TurnStream
+    var streamTurnId: String?
+    var streamStartedAt: Date?
 }
 
 /// One round of initial placement, as something a `.task(id:)` can watch.
@@ -3569,6 +3808,7 @@ private struct WorkspaceGitWatch: Equatable {
     var active: Bool
     var connected: Bool
     var local: Bool
+    var historical: Bool
 }
 
 /// Which page, on which connection, a set of Git figures belongs to.

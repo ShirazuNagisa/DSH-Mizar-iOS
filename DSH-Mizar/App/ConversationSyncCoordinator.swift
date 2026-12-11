@@ -29,6 +29,12 @@ final class ConversationSyncCoordinator {
         let session: SessionRow
         let cursor: SessionMessagesCursor
         let coveredAt: Double
+        /// The verified revision the cache held when ``cursor`` was chosen.
+        ///
+        /// Captured from the same load as the cursor, because the cursor and
+        /// the revision describe one moment: a page that echoes no revision is
+        /// only safe to fold in when this token is still the stored one.
+        let baselineRevision: String?
     }
 
     enum Batch: Sendable {
@@ -59,6 +65,38 @@ final class ConversationSyncCoordinator {
         var applyPage: @MainActor (Entry, SessionMessagesResult?, @escaping Validity) async -> Void
         var markUnchanged: @MainActor (Entry, @escaping Validity) async -> Void
         var finish: @MainActor (RunIdentity, @escaping Validity) async -> String?
+        var log: @MainActor (String) -> Void
+    }
+
+    enum ReplacementFailure: Error, Sendable, Equatable {
+        case cancelled
+        case staleIdentity
+        case pageFailed(String)
+        case stageFailed(ConversationReplacementStageError)
+        case commitRefused
+    }
+
+    enum ReplacementOutcome: Sendable, Equatable {
+        case replaced(CachedConversation)
+        case merged(CachedConversation, reason: String)
+        case preserved(ReplacementFailure)
+    }
+
+    /// One opt-in rebuild of one conversation.
+    ///
+    /// AppModel supplies the existing paged message reads. The coordinator owns
+    /// the lease, staging and commit, while the cache itself is never cleared.
+    struct ReplacementOperations {
+        var identity: @MainActor () -> RunIdentity?
+        var cache: any ConversationCache
+        var leases: ConversationWriteCoordinator
+        var target: ConversationReplacementTarget
+        var mode: ConversationReplacementMode
+        var pageLimit: Int = 512
+        var loadPage: @MainActor (
+            ConversationReplacementPageRequest,
+            @escaping Validity
+        ) async throws -> SessionMessagesResult
         var log: @MainActor (String) -> Void
     }
 
@@ -121,7 +159,18 @@ final class ConversationSyncCoordinator {
                 continue
             }
             let cursor = operations.nextCursor(cached)
-            queue.append(Entry(session: session, cursor: cursor, coveredAt: cached?.syncedUpdatedAt ?? 0))
+            // Whitespace is the host saying "no revision": a token needs text.
+            // Kept literal otherwise -- the admission rule compares strings.
+            let baseline = cached?.contentRevision.flatMap { revision -> String? in
+                let text = revision.trimmingCharacters(in: .whitespacesAndNewlines)
+                return text.isEmpty ? nil : revision
+            }
+            queue.append(Entry(
+                session: session,
+                cursor: cursor,
+                coveredAt: cached?.syncedUpdatedAt ?? 0,
+                baselineRevision: baseline,
+            ))
         }
 
         var unsupported = false
@@ -191,6 +240,100 @@ final class ConversationSyncCoordinator {
         guard valid(identity, operations) else { return }
         problem = finishProblem
         operations.log(String(format: "history sync: finished in %.1f s", Date().timeIntervalSince(startedAt)))
+    }
+
+    /// Stage and commit one exact target, retaining the stored copy until the
+    /// final checked update.
+    ///
+    /// A page, network or validation failure returns `.preserved` and performs
+    /// no cache write. A host without a trusted revision reaches the merge
+    /// branch, preserving local-only records.
+    func replaceConversation(using operations: ReplacementOperations) async -> ReplacementOutcome {
+        guard !Task.isCancelled else { return .preserved(.cancelled) }
+        guard let identity = operations.identity() else {
+            return .preserved(.staleIdentity)
+        }
+        let valid: Validity = {
+            !Task.isCancelled && operations.identity() == identity
+        }
+
+        guard let lease = await operations.leases.acquire(
+            scopeId: operations.target.scopeId,
+            sessionId: operations.target.sessionId,
+            purpose: .replacement,
+        ) else {
+            return .preserved(.cancelled)
+        }
+
+        func preserve(_ failure: ReplacementFailure) async -> ReplacementOutcome {
+            await operations.leases.release(lease)
+            return .preserved(failure)
+        }
+
+        let baseline = await operations.cache.load(sessionId: operations.target.sessionId)
+        var stager = ConversationReplacementStager(
+            target: operations.target,
+            pageLimit: operations.pageLimit,
+        )
+        while let request = stager.request {
+            guard !Task.isCancelled else {
+                return await preserve(.cancelled)
+            }
+            guard valid() else {
+                return await preserve(.staleIdentity)
+            }
+            do {
+                let page = try await operations.loadPage(request, valid)
+                guard !Task.isCancelled, valid() else {
+                    return await preserve(.staleIdentity)
+                }
+                try stager.append(page, expectedRequest: request)
+            } catch let error as ConversationReplacementStageError {
+                return await preserve(.stageFailed(error))
+            } catch {
+                return await preserve(.pageFailed(String(describing: error)))
+            }
+        }
+
+        let candidate: ConversationReplacementCandidate
+        do {
+            candidate = try stager.finish()
+        } catch let error as ConversationReplacementStageError {
+            return await preserve(.stageFailed(error))
+        } catch {
+            return await preserve(.pageFailed(String(describing: error)))
+        }
+        guard !Task.isCancelled, valid() else {
+            return await preserve(.staleIdentity)
+        }
+
+        let result = await ConversationReplacementCommit.apply(
+            candidate,
+            baseline: baseline,
+            mode: operations.mode,
+            cache: operations.cache,
+            lease: lease,
+            leases: operations.leases,
+        )
+        await operations.leases.release(lease)
+
+        switch result {
+        case .replaced(let conversation):
+            operations.log(
+                "conversation \(operations.target.sessionId): replaced \(conversation.items.count) items from \(candidate.pageCount) pages",
+            )
+            return .replaced(conversation)
+        case .merged(let conversation, let reason):
+            operations.log(
+                "conversation \(operations.target.sessionId): merged \(candidate.pageCount) pages (\(reason))",
+            )
+            return .merged(conversation, reason: reason)
+        case .retry(_, let reason):
+            operations.log("conversation \(operations.target.sessionId): kept the newer cache (\(reason))")
+            return .preserved(.commitRefused)
+        case .preserved:
+            return .preserved(.commitRefused)
+        }
     }
 
     private func fallbackWindow(

@@ -18,6 +18,30 @@ import MizarKit
 import UIKit
 #endif
 
+/// Serializes session-directory writes without spinning the main actor.
+private actor SessionDirectoryWriteGate {
+    private var locked = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async {
+        guard locked else {
+            locked = true
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func release() {
+        guard !waiters.isEmpty else {
+            locked = false
+            return
+        }
+        waiters.removeFirst().resume()
+    }
+}
+
 @MainActor
 @Observable
 final class AppModel {
@@ -38,6 +62,57 @@ final class AppModel {
         case connecting
         case ready
         case failed(String)
+    }
+
+    /// The exact authorization boundary a session-catalog answer belongs to.
+    ///
+    /// A host id alone is not enough: the same computer id can appear under two
+    /// accounts or servers, and one socket can serve more than one selected
+    /// agent over the life of the app. The connection epoch makes two replies
+    /// on the same host comparable, while the server, account and agent fields
+    /// keep a cached directory from being applied outside the scope that
+    /// persisted it.
+    fileprivate struct SessionDirectoryIdentity: Hashable, Sendable {
+        let hostId: String
+        let engine: String?
+        let serverMode: RemoteServerMode
+        let origin: String
+        let accountId: String?
+        let selectionGeneration: UInt64
+        let directoryGeneration: UInt64
+
+        /// The durable stash-overlay scope for these rows.
+        ///
+        /// The same server, account, host and agent fields as the directory
+        /// identity, without the two generations: a reconnect advances those
+        /// legitimately and does not move whose overlay rows these are. Each
+        /// component is length-prefixed so an origin, account or agent that
+        /// contains the separator still yields exactly one key.
+        var stashOverlayScopeKey: String {
+            [serverMode.rawValue, origin, accountId ?? "", hostId, engine ?? ""]
+                .map { "\($0.utf8.count):\($0)" }
+                .joined(separator: "|")
+        }
+    }
+
+    private struct SessionCatalogScope: Hashable, Sendable {
+        let directory: SessionDirectoryIdentity
+        let epoch: Int
+
+        var hostId: String { directory.hostId }
+        var engine: String? { directory.engine }
+    }
+
+    /// A session-catalog request's place in the current scope.
+    private struct SessionCatalogRequest: Equatable, Sendable {
+        let scope: SessionCatalogScope
+        let sequence: UInt64
+        let baselineCursor: String?
+    }
+
+    private enum SessionCatalogApplyOutcome: Sendable {
+        case applied(complete: Bool)
+        case ignored
     }
 
     private(set) var phase: Phase = .launching
@@ -774,6 +849,7 @@ final class AppModel {
     /// - Parameter sessionIds: the sessions to look up.
     func loadTitles(for sessionIds: [String]) async {
         let missing = sessionIds.filter { sessionId in
+            guard !isHistoricalSession(sessionId) else { return false }
             guard titles[sessionId] == nil else { return false }
             // A session with no title and no activity yet has nothing to fetch:
             // `session.stats` would answer with the same `null` the row already
@@ -1121,7 +1197,8 @@ final class AppModel {
         sessionId: String,
         mode: PromptMode = .queue,
     ) async -> SessionQueuedMessage? {
-        guard !isLocalAgentMode,
+        guard !isHistoricalSession(sessionId),
+              !isLocalAgentMode,
               let scope = sessionSettingsScope(for: sessionId) else {
             return nil
         }
@@ -1792,8 +1869,46 @@ final class AppModel {
 
     /// The host's own session list, before stash overlay rows are merged in.
     private var hostSessions: [SessionRow] = []
+    /// Sessions this exact scope can still open from its local body cache, but
+    /// which the host no longer lists as active.
+    private var historicalHostSessions: [SessionRow] = []
+    /// The last catalog position successfully committed with the directory.
+    @ObservationIgnored private var sessionCatalogCursor: String?
+    /// The timestamp carried by the last directory projected from disk or a
+    /// checked write. Reusing it lets `saveChecked` answer `.unchanged` during a
+    /// ten-second poll that learned nothing.
+    @ObservationIgnored private var sessionDirectoryUpdatedAt: Date?
+    /// Scopes that proved `session.catalog` is unavailable on this connection.
+    @ObservationIgnored private var sessionCatalogLegacyScopes: Set<SessionCatalogScope> = []
+    /// Monotonic request order for one connection's catalog reads.
+    @ObservationIgnored private var nextSessionCatalogSequence: UInt64 = 0
+    /// Changes when the exact server/account/host/agent directory below the
+    /// socket changes, including an A → B → A round trip on one connection.
+    @ObservationIgnored private var sessionDirectoryGeneration: UInt64 = 0
+    /// The newest request whose answer has been allowed to publish.
+    @ObservationIgnored private var appliedSessionCatalogSequence: [SessionCatalogScope: UInt64] = [:]
+    /// One checked write at a time. There is no main-actor polling loop while a
+    /// disk store is suspended.
+    @ObservationIgnored private let sessionDirectoryWriteGate = SessionDirectoryWriteGate()
     /// Overlay rows for the open host, kept in memory with the store on disk.
     private var stashOverlayEntries: [StashSessionOverlayEntry] = []
+
+    /// Read-only entries retained for this agent. The sidebar owns their
+    /// presentation, but the model owns scope isolation and the exact cached
+    /// session identity.
+    var historicalSessions: [SessionRow] {
+        Self.surfaced(
+            Self.scoped(historicalHostSessions, to: engineScope),
+            to: surfaceScope,
+        )
+    }
+
+    /// Whether this exact scope has retained the session for read-only offline
+    /// access. Active composition, prompting and runtime evidence deliberately
+    /// never consult this set.
+    func isHistoricalSession(_ sessionId: String) -> Bool {
+        historicalHostSessions.contains { $0.sessionId == sessionId }
+    }
 
     /// When each computer's last stash pull started, for the throttle.
     ///
@@ -2178,6 +2293,55 @@ final class AppModel {
         return HostTag(hostId: hostId, epoch: connectionEpoch)
     }
 
+    /// The exact directory scope for a network reply. `nil` until a socket has
+    /// completed its handshake, because a stored directory is read through the
+    /// host's own store and is not subject to connection ordering.
+    private var sessionCatalogScope: SessionCatalogScope? {
+        guard let tag = currentTag else { return nil }
+        return sessionCatalogScope(hostId: tag.hostId, epoch: tag.epoch)
+    }
+
+    /// The same authorization boundary for a disk read, which may happen before
+    /// the first handshake.
+    private func sessionCatalogScope(hostId: String, epoch: Int) -> SessionCatalogScope? {
+        guard let directory = sessionDirectoryIdentity(for: hostId) else { return nil }
+        return SessionCatalogScope(directory: directory, epoch: epoch)
+    }
+
+    /// The durable directory identity. A reconnect changes the socket epoch,
+    /// but it does not change whose persisted rows these are.
+    private func sessionDirectoryIdentity(for hostId: String) -> SessionDirectoryIdentity? {
+        let serverMode: RemoteServerMode
+        let origin: String
+        let accountId: String?
+        if isLocalAgentMode {
+            serverMode = .local
+            origin = RemoteServerScope.localOrigin
+            accountId = nil
+        } else {
+            switch serverSelection.mode {
+            case .official:
+                serverMode = .official
+                origin = RemoteServerScope.officialOrigin
+                accountId = account.session?.profile.id
+            case .selfHosted:
+                guard let selectedOrigin = selfHostedOrigin else { return nil }
+                serverMode = .selfHosted
+                origin = selectedOrigin
+                accountId = nil
+            }
+        }
+        return SessionDirectoryIdentity(
+            hostId: hostId,
+            engine: engineScope?.rawValue,
+            serverMode: serverMode,
+            origin: origin,
+            accountId: accountId,
+            selectionGeneration: reconnectInvalidation,
+            directoryGeneration: sessionDirectoryGeneration,
+        )
+    }
+
     /// The complete identity required by durable session settings.
     ///
     /// This deliberately remains available while the socket is down: a local
@@ -2238,6 +2402,7 @@ final class AppModel {
             return nil
         }
         let sessionRow = hostSessions.first(where: { $0.sessionId == cleanSession })
+            ?? historicalHostSessions.first(where: { $0.sessionId == cleanSession })
             ?? sessions.first(where: { $0.sessionId == cleanSession })
         // A session id with no agent prefix belongs to a host that fronts one
         // agent. This app's single-agent computers, including the older plugin
@@ -3177,47 +3342,322 @@ final class AppModel {
             log.add(.cache, "index: no exact server scope for \(hostId)")
             return
         }
-        guard let stored = await indexes.load(hostId: hostId) else {
+        guard let storedIdentity = sessionDirectoryIdentity(for: hostId) else {
             hasStoredIndex = false
-            log.add(.cache, "index: nothing stored for this machine yet")
+            log.add(.cache, "index: authorization scope for \(hostId) is incomplete")
             return
         }
+        let stored = await indexes.load(hostId: hostId)
         // After the await: what the phone holds is the first computer's list, and the
         // second computer is the one on screen.
-        guard host?.hostId == hostId else {
-            log.add(.cache, "index: read for \(hostId) abandoned, another machine was opened under it")
+        guard host?.hostId == hostId,
+              sessionDirectoryIdentity(for: hostId) == storedIdentity else {
+            log.add(.cache, "index: read for \(hostId) abandoned, its exact scope changed")
             return
         }
-        hasStoredIndex = !stored.sessions.isEmpty
-        // The phone knows what the computer last said, even when what it said was
-        // "nothing". That is a fact the Live Activity may act on; an array that
-        // was never filled is not.
-        sessionsAreKnown = true
-        log.add(
-            .cache,
-            "index: read \(stored.sessions.count) sessions, \(stored.titles.count) titles"
-                + (stored.workspaces.map { ", \($0.count) workspaces" } ?? ", no workspace list"),
+        let mergedForRecovery: SessionIndex?
+        if let stored {
+            // The file is the old half of the same directory. A live list may
+            // already be in memory after a reconnect, so merge it as the newer
+            // legacy answer instead of letting a disk read roll the screen back.
+            let current = currentSessionIndex(hostId: hostId)
+            let merged = SessionDirectory.mergingLegacy(
+                current.sessions,
+                into: stored,
+                agentId: engineScope?.rawValue,
+            )
+            mergedForRecovery = merged
+            // Publish the reliable directory before any body-cache recovery. A
+            // large confirmed-body pass must never hold the saved session list
+            // off screen.
+            adoptSessionDirectory(merged)
+            log.add(
+                .cache,
+                "index: read \(merged.sessions.count) sessions, "
+                    + "\(merged.historicalSessions?.count ?? 0) historical, "
+                    + "\(merged.titles.count) titles"
+                    + (merged.workspaces.map { ", \($0.count) workspaces" } ?? ", no workspace list"),
+            )
+        } else {
+            mergedForRecovery = nil
+            log.add(.cache, "index: nothing stored for this machine yet")
+        }
+
+        let overlay = await confirmedStashOverlay(
+            hostId: hostId,
+            identity: storedIdentity,
         )
-        // Only ever adds. A stored list that is empty must not be able to wipe
-        // what a live read has already put on screen.
-        //
-        // Filtered on the way out of the cache for the same reason the network
-        // read is: an index written before the phone could choose, or by another
-        // agent on this computer, holds rows this connection cannot open. The
-        // report that started this was a phone showing them -- a list that is
-        // right while connected and wrong on the next launch is not right.
-        let storedSessions = Self.scoped(stored.sessions, to: engineScope)
-        if !storedSessions.isEmpty { hostSessions = storedSessions }
-        stashOverlayEntries = await stashOverlay.load(hostId: hostId)
+        guard host?.hostId == hostId,
+              sessionDirectoryIdentity(for: hostId) == storedIdentity else {
+            log.add(.cache, "index: overlay for \(hostId) abandoned, its exact scope changed")
+            return
+        }
+
+        // The overlay is a row store of its own: a session the host never listed
+        // can still have a stash body. Publish it whether or not an index exists.
+        // The no-index path invents no index, cursor, title or membership.
+        stashOverlayEntries = overlay
         publishMergedSessions()
-        if !stored.titles.isEmpty { titles.merge(stored.titles) { _, stored in stored } }
-        // Not merged: a workspace is not something to accumulate. This is the
-        // host's last answer, whole, and unioning a second answer into it is how
-        // a deleted workspace survives a refresh -- which is the bug this exists
-        // to fix. `nil` stays `nil`: knowing nothing is not the same as knowing
-        // there is nothing.
-        if let storedWorkspaces = stored.workspaces {
+        // The session index and the stash overlay are separate durable records.
+        // A scoped overlay row with a readable body is enough for the failed
+        // connection screen to keep the shell instead of hiding that body.
+        hasStoredIndex = hasStoredIndex || !sessions.isEmpty
+        sessionsAreKnown = sessionsAreKnown || !overlay.isEmpty
+
+        guard let merged = mergedForRecovery else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let recovered = await self.recoveringConfirmedOrphans(in: merged, identity: storedIdentity)
+            guard !recovered.isEmpty,
+                  self.host?.hostId == hostId,
+                  self.sessionDirectoryIdentity(for: hostId) == storedIdentity
+            else { return }
+            var current = self.currentSessionIndex(hostId: hostId)
+            let activeIds = Set(current.sessions.map(\.sessionId))
+            let historicalIds = Set(current.historicalSessions?.map(\.sessionId) ?? [])
+            let additions = recovered.filter {
+                !activeIds.contains($0.sessionId) && !historicalIds.contains($0.sessionId)
+            }
+            guard !additions.isEmpty else { return }
+            current.historicalSessions = ((current.historicalSessions ?? []) + additions)
+                .sorted {
+                    if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
+                    return $0.sessionId < $1.sessionId
+                }
+            _ = await self.commitStoredSessionDirectory(current, identity: storedIdentity)
+        }
+    }
+
+    /// Keep only stash rows whose body is readable through this exact directory
+    /// scope.
+    ///
+    /// The current scoped overlay is trusted metadata. The legacy host-only
+    /// file contributes candidate ids only: each one is adopted solely after its
+    /// body is readable in this exact scope, and its title/time are rebuilt from
+    /// that body rather than copied across scopes.
+    private func confirmedStashOverlay(
+        hostId: String,
+        identity: SessionDirectoryIdentity,
+    ) async -> [StashSessionOverlayEntry] {
+        let scoped = await stashOverlay.load(
+            hostId: hostId,
+            scopeKey: identity.stashOverlayScopeKey,
+        )
+        let legacy = await stashOverlay.loadLegacy(hostId: hostId)
+        var scopedByID: [String: StashSessionOverlayEntry] = [:]
+        for entry in scoped {
+            scopedByID[entry.sessionId] = entry
+        }
+        let startingDirectory = currentSessionIndex(hostId: hostId)
+        var knownDirectoryIDs = Set(startingDirectory.sessions.map(\.sessionId))
+        knownDirectoryIDs.formUnion(startingDirectory.historicalSessions?.map(\.sessionId) ?? [])
+        let legacyIDs = Set(legacy.map(\.sessionId))
+            .subtracting(scopedByID.keys)
+            .subtracting(knownDirectoryIDs)
+        let candidateIDs = Set(scopedByID.keys)
+            .union(legacyIDs)
+            .subtracting(knownDirectoryIDs)
+        var confirmed: [StashSessionOverlayEntry] = []
+        var migrated: [StashSessionOverlayEntry] = []
+        let ordered = candidateIDs.sorted {
+            let left = scopedByID[$0]?.updatedAt ?? 0
+            let right = scopedByID[$1]?.updatedAt ?? 0
+            return left == right ? $0 < $1 : left > right
+        }
+        for (offset, sessionId) in ordered.enumerated() {
+            if offset > 0, offset.isMultiple(of: 32) {
+                await Task.yield()
+            }
+            guard !Task.isCancelled,
+                  host?.hostId == hostId,
+                  sessionDirectoryIdentity(for: hostId) == identity
+            else { return [] }
+            let currentDirectory = currentSessionIndex(hostId: hostId)
+            if currentDirectory.sessions.contains(where: { $0.sessionId == sessionId })
+                || currentDirectory.historicalSessions?.contains(where: {
+                    $0.sessionId == sessionId
+                }) == true {
+                continue
+            }
+            guard let cache = conversationCache(for: sessionId) else {
+                continue
+            }
+            let cached = await cache.load(sessionId: sessionId)
+            guard !Task.isCancelled,
+                  host?.hostId == hostId,
+                  sessionDirectoryIdentity(for: hostId) == identity
+            else { return [] }
+            guard let cached,
+                  cached.sessionId == sessionId,
+                  !cached.items.isEmpty || cached.throughSeq != nil
+            else { continue }
+            if let entry = scopedByID[sessionId] {
+                confirmed.append(entry)
+            } else if let derived = stashOverlayEntry(from: cached, sessionId: sessionId) {
+                confirmed.append(derived)
+                migrated.append(derived)
+            }
+        }
+        guard !migrated.isEmpty else { return confirmed }
+        guard host?.hostId == hostId,
+              sessionDirectoryIdentity(for: hostId) == identity
+        else { return [] }
+        _ = await stashOverlay.upsert(
+            hostId: hostId,
+            scopeKey: identity.stashOverlayScopeKey,
+            newEntries: migrated,
+        )
+        guard host?.hostId == hostId,
+              sessionDirectoryIdentity(for: hostId) == identity
+        else {
+            return []
+        }
+        return confirmed
+    }
+
+    /// Rebuild overlay metadata from a body proved through the current scope.
+    private func stashOverlayEntry(
+        from cached: CachedConversation,
+        sessionId: String,
+    ) -> StashSessionOverlayEntry? {
+        for item in cached.items.reversed() {
+            guard case .message(_, .assistant, let text, let at) = item else {
+                continue
+            }
+            let title = StashSessionOverlay.title(fromAnswerBody: text)
+            guard !title.isEmpty else { continue }
+            return StashSessionOverlayEntry(
+                sessionId: sessionId,
+                updatedAt: cached.syncedUpdatedAt
+                    ?? at.timeIntervalSince1970 * 1000,
+                title: title,
+            )
+        }
+        return nil
+    }
+
+    /// The directory currently visible in this exact agent scope.
+    private func currentSessionIndex(hostId: String) -> SessionIndex {
+        let overlayIds = Set(stashOverlayEntries.map(\.sessionId))
+        var index = SessionIndex(
+            hostId: hostId,
+            sessions: hostSessions,
+            titles: titles.filter { !overlayIds.contains($0.key) },
+            workspaces: workspaces,
+            updatedAt: sessionDirectoryUpdatedAt ?? Date(),
+        )
+        index.historicalSessions = historicalHostSessions.isEmpty
+            ? nil
+            : historicalHostSessions
+        index.catalogCursor = sessionCatalogCursor
+        return index
+    }
+
+    /// Project one checked directory into the model. The caller owns scope and
+    /// persistence checks; this is the one publication point for catalog data.
+    private func adoptSessionDirectory(_ index: SessionIndex) {
+        hostSessions = Self.scoped(index.sessions, to: engineScope)
+        historicalHostSessions = Self.scoped(index.historicalSessions ?? [], to: engineScope)
+        sessionCatalogCursor = index.catalogCursor
+        sessionDirectoryUpdatedAt = index.updatedAt
+        adoptTitles(from: hostSessions + historicalHostSessions)
+        if !index.titles.isEmpty {
+            var next = titles
+            next.merge(index.titles) { _, stored in stored }
+            if next != titles { titles = next }
+        }
+        if let storedWorkspaces = index.workspaces {
             workspaces = Self.scoped(storedWorkspaces, to: engineScope)
+        }
+        hasStoredIndex = !hostSessions.isEmpty
+            || !historicalHostSessions.isEmpty
+            || !(workspaces ?? []).isEmpty
+        sessionsAreKnown = true
+        publishMergedSessions()
+    }
+
+    /// Restore rows proven by this exact scope's persisted workspace membership
+    /// or title index, but only when the corresponding body cache exists.
+    ///
+    /// IDs are never inferred from file names or guessed across agents. The
+    /// recovered rows remain historical: a workspace membership or title entry
+    /// says this identity and body were once known here, not that the host has
+    /// it active now.
+    private func recoveringConfirmedOrphans(
+        in index: SessionIndex,
+        identity: SessionDirectoryIdentity,
+    ) async -> [SessionRow] {
+        var known = Set(index.sessions.map(\.sessionId))
+        known.formUnion(index.historicalSessions?.map(\.sessionId) ?? [])
+        var workspacePath: [String: String] = [:]
+        for workspace in index.workspaces ?? [] {
+            for sessionId in workspace.sessionIds ?? [] where workspacePath[sessionId] == nil {
+                workspacePath[sessionId] = workspace.path
+            }
+        }
+        let candidates = Set(workspacePath.keys)
+            .union(index.titles.keys)
+            .subtracting(known)
+        guard !candidates.isEmpty else { return [] }
+
+        var recovered: [SessionRow] = []
+        let ordered = candidates.sorted()
+        for (offset, sessionId) in ordered.enumerated() {
+            if offset > 0, offset.isMultiple(of: 32) {
+                await Task.yield()
+            }
+            guard !Task.isCancelled,
+                  sessionDirectoryIdentity(for: identity.hostId) == identity
+            else { break }
+            guard let cache = conversationCache(for: sessionId),
+                  let cached = await cache.load(sessionId: sessionId),
+                  cached.sessionId == sessionId,
+                  !cached.items.isEmpty || cached.throughSeq != nil
+            else { continue }
+            guard !Task.isCancelled,
+                  sessionDirectoryIdentity(for: identity.hostId) == identity
+            else { break }
+            let updatedAt = cached.syncedUpdatedAt
+                ?? cached.syncedAt.timeIntervalSince1970 * 1000
+            recovered.append(
+                SessionRow(
+                    sessionId: sessionId,
+                    updatedAt: updatedAt,
+                    running: false,
+                    blank: cached.items.isEmpty,
+                    agentAvailable: true,
+                    cwd: workspacePath[sessionId],
+                    title: index.titles[sessionId],
+                ),
+            )
+            log.add(.cache, "index: recovered confirmed historical session \(sessionId)")
+        }
+        return recovered
+    }
+
+    /// Commit a directory improvement that does not come from a live socket,
+    /// such as confirmed orphan recovery. It participates in the same write
+    /// serialization as catalog answers and may never advance the cursor.
+    private func commitStoredSessionDirectory(
+        _ proposed: SessionIndex,
+        identity: SessionDirectoryIdentity,
+    ) async -> Bool {
+        await withSessionDirectoryWrite { () -> Bool in
+            guard sessionDirectoryIdentity(for: identity.hostId) == identity,
+                  let indexes = sessionIndexStore(for: identity.hostId)
+            else { return false }
+            var next = proposed
+            next.hostId = identity.hostId
+            switch await indexes.saveChecked(next) {
+            case .persisted, .unchanged:
+                guard sessionDirectoryIdentity(for: identity.hostId) == identity else {
+                    return false
+                }
+                adoptSessionDirectory(next)
+                return true
+            case .failed, .unverified:
+                return false
+            }
         }
     }
 
@@ -3226,27 +3666,36 @@ final class AppModel {
     /// Called after every successful update rather than on a timer: the stored
     /// index is then always the last thing the host actually said, and never a
     /// mixture of that and something this app inferred.
-    private func persistIndex() async {
-        guard let hostId = host?.hostId else { return }
-        guard let indexes = sessionIndexStore(for: hostId) else { return }
-        // Overlay titles are inferred from a letter. They stay on screen, and
-        // they stay out of the index: the next launch must not treat them as
-        // something the host said.
-        let overlayIds = Set(stashOverlayEntries.map(\.sessionId))
-        let hostTitles = titles.filter { !overlayIds.contains($0.key) }
-        log.add(
-            .cache,
-            "index: wrote \(hostSessions.count) sessions, \(hostTitles.count) titles"
-                + (workspaces.map { ", \($0.count) workspaces" } ?? ", no workspace list"),
-        )
-        await indexes.save(
-            SessionIndex(
-                hostId: hostId,
-                sessions: hostSessions,
-                titles: hostTitles,
-                workspaces: workspaces,
-            ),
-        )
+    @discardableResult
+    private func persistIndex() async -> Bool {
+        await withSessionDirectoryWrite { () -> Bool in
+            guard let hostId = host?.hostId,
+                  let indexes = sessionIndexStore(for: hostId)
+            else { return false }
+            // Overlay titles are inferred from a letter. They stay on screen,
+            // and they stay out of the index: the next launch must not treat
+            // them as something the host said.
+            let overlayIds = Set(stashOverlayEntries.map(\.sessionId))
+            let hostTitles = titles.filter { !overlayIds.contains($0.key) }
+            log.add(
+                .cache,
+                "index: wrote \(hostSessions.count) sessions, \(hostTitles.count) titles"
+                    + (workspaces.map { ", \($0.count) workspaces" } ?? ", no workspace list"),
+            )
+            var index = currentSessionIndex(hostId: hostId)
+            index.titles = hostTitles
+            switch await indexes.saveChecked(index) {
+            case .persisted, .unchanged:
+                sessionDirectoryUpdatedAt = index.updatedAt
+                return true
+            case .failed:
+                log.add(.cache, "index: checked write failed; keeping the previous directory")
+                return false
+            case .unverified:
+                log.add(.cache, "index: checked write was unverified; cursor not advanced")
+                return false
+            }
+        }
     }
 
     /// Start the first connect once, from a task the view lifecycle cannot cancel.
@@ -3299,8 +3748,9 @@ final class AppModel {
     ///
     /// The account is now the only way in. A pairing whose host id is one of
     /// the account's computers is the same machine and stays (hidden from the
-    /// list, used for a launch connection); every other pairing is deleted
-    /// with its index, remembered session and cached figures.
+    /// list, used for a launch connection). An absent pairing loses its
+    /// credential and ephemeral remembered selection, while its scoped session
+    /// directory remains on disk for an explicit cleanup action.
     private func reconcileLegacyHosts() async {
         // The reconcile rule is an account rule: a pairing whose computer is
         // not on this account is a legacy QR. A self-hosted server has no
@@ -3308,6 +3758,7 @@ final class AppModel {
         // because the roster is empty is the one thing a switch must not do.
         guard !isSelfHosted,
               !Self.showsManualPairing,
+              account.desktopsError == nil,
               !account.desktops.isEmpty else { return }
         let known = Set(account.desktops.map(\.deviceId))
         // A pairing records the *host's* Mizar id, while `/desktops` lists the
@@ -3332,7 +3783,6 @@ final class AppModel {
                 continue
             }
             try? await credentials.remove(host)
-            await sessionIndexStore(for: host.hostId)?.remove(hostId: host.hostId)
             agentSkillStore.delete(hostId: host.hostId)
             UserDefaults.standard.removeObject(forKey: "lastSession.\(host.hostId)")
             UserDefaults.standard.removeObject(forKey: Self.usageCacheKey(host.hostId))
@@ -3468,12 +3918,6 @@ final class AppModel {
             return
         }
         do {
-            // An account desktop list is an account-server answer. A
-            // self-hosted server has no such endpoint, and its pairings come
-            // from the guide's directory instead.
-            if !isSelfHosted, account.isLoggedIn, account.desktops.isEmpty {
-                await account.loadDesktops()
-            }
             hosts = try await credentials.loadAll().sorted { $0.pairedAt < $1.pairedAt }
             log.add(
                 .connection,
@@ -3481,7 +3925,32 @@ final class AppModel {
                     + hosts.map { "\($0.hostId.prefix(8)):\($0.deviceToken.count)" }.joined(separator: ",")
                     + "]",
             )
-            await reconcileLegacyHosts()
+            // A usable local pairing is the authorization this launch already
+            // has. Let the account directory refresh behind it, because a slow
+            // or temporarily failed roster must not stand between the operator
+            // and the session index already on this phone. Only a launch with
+            // nothing local waits for the existing foreground discovery.
+            let hasLocalHost = hostsOnCurrentServer.contains {
+                !$0.deviceToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            let shouldDiscoverDesktopRoster = !isSelfHosted
+                && account.isLoggedIn
+                && account.desktops.isEmpty
+            if shouldDiscoverDesktopRoster {
+                if hasLocalHost {
+                    Task { [weak self] in
+                        guard let self else { return }
+                        await self.account.loadDesktops()
+                        guard self.account.desktopsError == nil else { return }
+                        await self.reconcileLegacyHosts()
+                    }
+                } else {
+                    await account.loadDesktops()
+                    if account.desktopsError == nil {
+                        await reconcileLegacyHosts()
+                    }
+                }
+            }
             // The machine the operator last opened, not the one paired last:
             // with several computers paired, "paired last" is a fact about a past
             // setup step, and opening it leaves the session list, the pending
@@ -3503,6 +3972,13 @@ final class AppModel {
                 return
             }
             host = stored
+            // The background stash pull starts beside the dial and writes
+            // host-scoped overlay rows. Settle the pairing's agent before that
+            // task exists so its authorization scope cannot be captured as
+            // "all agents" and then be discarded by the handshake.
+            engineScope = stored.engine.flatMap(AgentEngine.init(rawValue:))
+                ?? Self.defaultEngine(for: stored)
+            surfaceScope = Self.storedSurface(for: stored.hostId, engine: engineScope)
             // Written back so an install from before this rule starts keeping
             // the memory from the machine it is opening now.
             if storedLastOpenedId == nil || migratedLastOpenedId != nil {
@@ -3639,14 +4115,47 @@ final class AppModel {
     ///   - host: the computer they belong to.
     /// - Returns: how many turns were synthesized into history.
     private func ingestStash(_ bundles: [StashBundle], for host: PairedHost) async -> Int {
+        guard host.hostId == self.host?.hostId else {
+            log.add(.cache, "stash: \(host.hostId) is no longer the open machine; bundles not folded in")
+            return 0
+        }
+        let identity = sessionDirectoryIdentity(for: host.hostId)
         var applied = 0
         var overlayCandidates: [StashSessionOverlayEntry] = []
         let hostSessionIds = Set(hostSessions.map(\.sessionId))
         for bundle in bundles {
+            // Rechecked after every await the loop can contain: a switch during
+            // a fold must not file this machine's turn under the next one.
+            guard host.hostId == self.host?.hostId,
+                  sessionDirectoryIdentity(for: host.hostId) == identity else {
+                log.add(.cache, "stash: \(host.hostId) changed while folding bundles; the rest are dropped")
+                return applied
+            }
+            overlayCandidates.append(
+                contentsOf: StashSessionOverlay.entries(
+                    from: bundle,
+                    excludingHostSessionIds: hostSessionIds,
+                ),
+            )
+            // A bundle carries one session's turn. Fold it into the cache that
+            // session's normal reads use: the scoped store's physical key is a
+            // digest, so writing the raw session id here would leave a body no
+            // scoped read could find.
+            let sessionIds = Set(bundle.turns.map(\.sessionId).filter { !$0.isEmpty })
+            guard sessionIds.count == 1,
+                  let sessionId = sessionIds.first,
+                  let cache = conversationCache(for: sessionId)
+            else {
+                log.add(
+                    .cache,
+                    "stash: \(bundle.bundleId) has no single exact conversation scope; turns not folded in",
+                )
+                continue
+            }
             let result = await StashIngest.apply(
                 bundle: bundle,
                 hostId: host.hostId,
-                conversations: conversations,
+                conversations: cache,
                 process: stashReplays,
             )
             applied += result.synthesized.count
@@ -3656,18 +4165,27 @@ final class AppModel {
                     "stash: session \(session) gained \(result.synthesized.count) replayed turns",
                 )
             }
-            overlayCandidates.append(
-                contentsOf: StashSessionOverlay.entries(
-                    from: bundle,
-                    excludingHostSessionIds: hostSessionIds,
-                ),
-            )
         }
-        if !overlayCandidates.isEmpty, host.hostId == self.host?.hostId {
-            stashOverlayEntries = await stashOverlay.upsert(
+        if !overlayCandidates.isEmpty,
+           let identity,
+           host.hostId == self.host?.hostId,
+           sessionDirectoryIdentity(for: host.hostId) == identity {
+            _ = await stashOverlay.upsert(
                 hostId: host.hostId,
+                scopeKey: identity.stashOverlayScopeKey,
                 newEntries: overlayCandidates,
             )
+            guard host.hostId == self.host?.hostId,
+                  sessionDirectoryIdentity(for: host.hostId) == identity
+            else { return applied }
+            let confirmed = await confirmedStashOverlay(
+                hostId: host.hostId,
+                identity: identity,
+            )
+            guard host.hostId == self.host?.hostId,
+                  sessionDirectoryIdentity(for: host.hostId) == identity
+            else { return applied }
+            stashOverlayEntries = confirmed
             publishMergedSessions()
         }
         return applied
@@ -3675,9 +4193,20 @@ final class AppModel {
 
     /// Read overlay rows for the open host and fold them into the list.
     private func reloadStashOverlay(for hostId: String) async {
-        guard host?.hostId == hostId else { return }
+        guard host?.hostId == hostId,
+              let identity = sessionDirectoryIdentity(for: hostId)
+        else { return }
         let known = Set(hostSessions.map(\.sessionId))
-        stashOverlayEntries = await stashOverlay.prune(hostId: hostId, knownSessionIds: known)
+        _ = await stashOverlay.prune(
+            hostId: hostId,
+            scopeKey: identity.stashOverlayScopeKey,
+            knownSessionIds: known,
+        )
+        let pruned = await confirmedStashOverlay(hostId: hostId, identity: identity)
+        guard host?.hostId == hostId,
+              sessionDirectoryIdentity(for: hostId) == identity
+        else { return }
+        stashOverlayEntries = pruned
         publishMergedSessions()
     }
 
@@ -3692,6 +4221,7 @@ final class AppModel {
         var visibleHost = Self.scoped(hostSessions, to: engineScope)
         visibleHost = Self.surfaced(visibleHost, to: surfaceScope)
         let hostIds = Set(visibleHost.map(\.sessionId))
+            .union(historicalSessions.map(\.sessionId))
         let overlayRows = stashOverlayEntries
             .filter { !hostIds.contains($0.sessionId) }
             .map { StashSessionOverlay.sessionRow(for: $0) }
@@ -3748,7 +4278,23 @@ final class AppModel {
         // machine, where it is still this session's last instruction.
         if leaving { modelChoice = [:] }
         host = next
-        stashOverlayEntries = await stashOverlay.load(hostId: next.hostId)
+        // The overlay file is filed under the pairing's exact agent. Settle that
+        // choice before reading it, rather than after the handshake, so this read
+        // cannot ask for an "all agents" scope that no write ever used.
+        engineScope = next.engine.flatMap(AgentEngine.init(rawValue:))
+            ?? Self.defaultEngine(for: next)
+        surfaceScope = Self.storedSurface(for: next.hostId, engine: engineScope)
+        guard let overlayIdentity = sessionDirectoryIdentity(for: next.hostId) else {
+            return
+        }
+        let overlay = await confirmedStashOverlay(
+            hostId: next.hostId,
+            identity: overlayIdentity,
+        )
+        guard host?.hostId == next.hostId,
+              sessionDirectoryIdentity(for: next.hostId) == overlayIdentity
+        else { return }
+        stashOverlayEntries = overlay
         // The next launch opens this one. Remembered here, when the operator
         // chose it, rather than when a connection happens to succeed: where they
         // chose to be is the question the next launch asks.
@@ -3854,6 +4400,10 @@ final class AppModel {
         guard let forgottenHost = hostsOnCurrentServer.first(where: {
             $0.hostId == hostId
         }) ?? hosts.first(where: { $0.hostId == hostId }) else { return }
+        // Captured before any pairing state is torn down: the overlay file is
+        // keyed by the stable scope this selection derives, and only that exact
+        // file may be removed.
+        let forgottenOverlayScope = sessionDirectoryIdentity(for: hostId)?.stashOverlayScopeKey
         revokeLiveActivityAuthorization(for: [hostId])
         hosts.removeAll {
             $0.credentialStorageIdentity == forgottenHost.credentialStorageIdentity
@@ -3878,12 +4428,16 @@ final class AppModel {
         // The machine is gone, so what this phone remembers of it is gone too.
         // Leaving it would show one computer's sessions under another's name the next
         // time somebody paired a machine that reused the id.
-        await sessionIndexStore(for: hostId)?.remove(hostId: hostId)
+        await withSessionDirectoryWrite { () -> Void in
+            await sessionIndexStore(for: hostId)?.remove(hostId: hostId)
+        }
         agentSkillStore.delete(hostId: hostId)
         // Letters pulled for this machine describe turns of a pairing that no
         // longer exists; the next host to reuse the id must not inherit them.
         await stashReplays.remove(hostId: hostId)
-        await stashOverlay.remove(hostId: hostId)
+        if let forgottenOverlayScope {
+            await stashOverlay.remove(hostId: hostId, scopeKey: forgottenOverlayScope)
+        }
         guard host?.hostId == hostId else { return }
         disconnectCurrent()
         if let next = hosts.last {
@@ -4122,15 +4676,54 @@ final class AppModel {
         phase = .ready
         LastOpenedHostStore.store(host.hostId)
 
-        var index = snapshot.sessionIndex
-        index.hostId = host.hostId
-        await sessionIndexStore(for: host.hostId)?.save(index)
-        hasStoredIndex = !index.sessions.isEmpty
-        sessionsAreKnown = true
-        hostSessions = Self.scoped(index.sessions, to: engineScope)
-        titles.merge(index.titles) { _, stored in stored }
-        workspaces = index.workspaces.map { Self.scoped($0, to: engineScope) }
-        stashOverlayEntries = await stashOverlay.load(hostId: host.hostId)
+        var snapshotIndex = snapshot.sessionIndex
+        snapshotIndex.hostId = host.hostId
+        let snapshotIdentity = sessionDirectoryIdentity(for: host.hostId)
+        let store = sessionIndexStore(for: host.hostId)
+        let stored = await store?.load(hostId: host.hostId)
+        guard let snapshotIdentity,
+              self.host?.hostId == host.hostId,
+              sessionDirectoryIdentity(for: host.hostId) == snapshotIdentity
+        else {
+            log.add(.cache, "onboarding: cached first screen discarded; its exact scope changed")
+            return false
+        }
+        var merged = SessionDirectory.mergingLegacy(
+            snapshotIndex.sessions,
+            into: stored ?? SessionIndex(hostId: host.hostId),
+            agentId: snapshot.scope.agentId,
+        )
+        merged.titles.merge(snapshotIndex.titles) { _, snapshot in snapshot }
+        // Readiness proved the workspace snapshot complete. Keep its deletion
+        // semantics, but retain historical bodies and catalog position from the
+        // exact store already on this phone.
+        if let workspaces = snapshotIndex.workspaces {
+            merged.workspaces = mergingLegacyWorkspaceMembership(
+                workspaces,
+                into: merged.workspaces,
+                listedSessionIds: Set(snapshotIndex.sessions.map(\.sessionId)),
+                retainedSessionIds: Set(merged.sessions.map(\.sessionId)),
+            )
+        }
+        let persisted = await commitStoredSessionDirectory(
+            merged,
+            identity: snapshotIdentity,
+        )
+        guard persisted else {
+            log.add(.cache, "onboarding: checked directory write failed; first screen not published")
+            return false
+        }
+        let overlay = await confirmedStashOverlay(
+            hostId: host.hostId,
+            identity: snapshotIdentity,
+        )
+        guard self.host?.hostId == host.hostId,
+              sessionDirectoryIdentity(for: host.hostId) == snapshotIdentity
+        else {
+            log.add(.cache, "onboarding: overlay discarded; its exact scope changed")
+            return false
+        }
+        stashOverlayEntries = overlay
         publishMergedSessions()
 
         if case .supported(let overview) = snapshot.usage {
@@ -4143,7 +4736,8 @@ final class AppModel {
         }
         log.add(
             .cache,
-            "onboarding: opened \(host.hostId) from \(index.sessions.count) cached sessions while "
+            "onboarding: opened \(host.hostId) from \(merged.sessions.count) cached sessions and "
+                + "\(merged.historicalSessions?.count ?? 0) historical rows while "
                 + (connection == nil ? "offline" : "online"),
         )
         return true
@@ -4152,6 +4746,7 @@ final class AppModel {
     /// Tear the live connection down without touching what is stored.
     private func disconnectCurrent(preserveSelection: Bool = false) {
         stopSessionQueuePump()
+        sessionDirectoryGeneration &+= 1
         if !preserveSelection { historySyncInvalidation &+= 1 }
         if connection != nil { log.add(.connection, "closing the connection") }
         // Every path that drops a connection drops the mode with it: a pairing,
@@ -4179,6 +4774,11 @@ final class AppModel {
         // different computer, is a new picture.
         linkFailure = nil
         hostSessions = []
+        historicalHostSessions = []
+        sessionCatalogCursor = nil
+        sessionDirectoryUpdatedAt = nil
+        sessionCatalogLegacyScopes.removeAll()
+        appliedSessionCatalogSequence.removeAll()
         sessions = []
         stashOverlayEntries = []
         sessionsAreKnown = false
@@ -4474,50 +5074,292 @@ final class AppModel {
         )
     }
 
+    /// Read and commit one session directory from a live socket.
+    ///
+    /// The forward path negotiates `session.catalog`. A known
+    /// `NOT_IMPLEMENTED`, including the on-device kernel's answer, pins the
+    /// legacy fallback for this exact scope and connection. Every answer still
+    /// passes through the checked directory commit below, so
+    /// foreground refresh, reconnect, push, foreground return and the running
+    /// poll share ordering, authorization and persistence rules.
+    private func refreshSessionCatalog(
+        on connection: MizarConnection,
+        includeLegacyWorkspaces: Bool,
+        historyValidity: (@MainActor () -> Bool)? = nil,
+    ) async throws -> SessionCatalogApplyOutcome {
+        guard let request = beginSessionCatalogRequest(),
+              historyValidity?() ?? true
+        else { return .ignored }
+
+        if !sessionCatalogLegacyScopes.contains(request.scope) {
+            do {
+                let payload: JSONValue
+                if let cursor = request.baselineCursor {
+                    payload = .object(["cursor": .string(cursor)])
+                } else {
+                    payload = .object([:])
+                }
+                let response = try await loggedCall(
+                    "session.catalog",
+                    payload: payload,
+                    on: connection,
+                    as: SessionCatalogResult.self,
+                )
+                guard historyValidity?() ?? true else { return .ignored }
+                guard !response.complete || response.reset || request.baselineCursor != nil else {
+                    log.add(
+                        .sync,
+                        "catalog: complete delta without its request baseline cursor was ignored",
+                    )
+                    return .ignored
+                }
+                let committed = await commitSessionDirectory(
+                    for: request,
+                    allowCursorAdvance: response.complete,
+                ) { baseline in
+                    var proposed = SessionDirectory.applyingCatalog(
+                        response,
+                        to: baseline,
+                        agentId: request.scope.engine,
+                    )
+                    if !response.complete {
+                        // An incomplete page may merge the rows it did send,
+                        // but it cannot prove removals or advance beyond the
+                        // unknown gap.
+                        proposed.catalogCursor = baseline.catalogCursor
+                    }
+                    return proposed
+                }
+                return committed ? .applied(complete: response.complete) : .ignored
+            } catch let error as MizarError where error.known == .notImplemented {
+                guard request.scope == sessionCatalogScope else { return .ignored }
+                sessionCatalogLegacyScopes.insert(request.scope)
+                log.add(.sync, "catalog: session.catalog.v1 unavailable; using legacy merge for this connection")
+            }
+        }
+
+        let result = try await loggedCall(
+            "session.list",
+            on: connection,
+            as: SessionListResult.self,
+        )
+        guard historyValidity?() ?? true,
+              request.scope == sessionCatalogScope else { return .ignored }
+        var workspaceResult: WorkspaceListResult?
+        if includeLegacyWorkspaces {
+            // Workspace is optional after the session list. A failure leaves the
+            // last complete registry, while a complete answer keeps the old
+            // membership when an older host omits `sessionIds`.
+            workspaceResult = try? await loggedCall(
+                "workspace.list",
+                on: connection,
+                as: WorkspaceListResult.self,
+            )
+            guard historyValidity?() ?? true,
+                  request.scope == sessionCatalogScope else { return .ignored }
+        }
+        let committed = await commitSessionDirectory(
+            for: request,
+            allowCursorAdvance: false,
+        ) { baseline in
+            var proposed = SessionDirectory.mergingLegacy(
+                result.items,
+                into: baseline,
+                agentId: request.scope.engine,
+            )
+            if let workspaceResult, workspaceResult.complete {
+                proposed.workspaces = mergingLegacyWorkspaceMembership(
+                    workspaceResult.items,
+                    into: proposed.workspaces,
+                    listedSessionIds: Set(result.items.map(\.sessionId)),
+                    retainedSessionIds: Set(proposed.sessions.map(\.sessionId)),
+                )
+            }
+            return proposed
+        }
+        return committed ? .applied(complete: true) : .ignored
+    }
+
+    /// Claim a request before its first suspension. The cursor is part of the
+    /// request so a delta can only land on the directory it was computed from.
+    private func beginSessionCatalogRequest() -> SessionCatalogRequest? {
+        guard let scope = sessionCatalogScope else { return nil }
+        nextSessionCatalogSequence &+= 1
+        return SessionCatalogRequest(
+            scope: scope,
+            sequence: nextSessionCatalogSequence,
+            baselineCursor: sessionCatalogCursor,
+        )
+    }
+
+    /// Run one main-actor directory mutation and checked write while holding
+    /// the cross-await store lease.
+    private func withSessionDirectoryWrite<T>(
+        _ operation: @MainActor () async -> T,
+    ) async -> T {
+        await sessionDirectoryWriteGate.acquire()
+        let result = await operation()
+        await sessionDirectoryWriteGate.release()
+        return result
+    }
+
+    /// Publish and persist one directory transaction.
+    private func commitSessionDirectory(
+        for request: SessionCatalogRequest,
+        allowCursorAdvance: Bool,
+        transform: @MainActor (SessionIndex) -> SessionIndex,
+    ) async -> Bool {
+        let committed = await withSessionDirectoryWrite { () -> Bool in
+            guard request.scope == sessionCatalogScope,
+                  request.sequence > (appliedSessionCatalogSequence[request.scope] ?? 0),
+                  request.baselineCursor == sessionCatalogCursor,
+                  let indexes = sessionIndexStore(for: request.scope.hostId)
+            else {
+                log.add(.cache, "catalog: answer dropped before commit; its scope or cursor baseline changed")
+                return false
+            }
+
+            let baseline = currentSessionIndex(hostId: request.scope.hostId)
+            var next = transform(baseline)
+            next.hostId = request.scope.hostId
+            if !allowCursorAdvance {
+                next.catalogCursor = request.baselineCursor
+            }
+            switch await indexes.saveChecked(next) {
+            case .persisted, .unchanged:
+                break
+            case .failed, .unverified:
+                log.add(.cache, "catalog: checked write did not persist; rows, removals and cursor stay uncommitted")
+                return false
+            }
+            guard request.scope == sessionCatalogScope,
+                  request.baselineCursor == sessionCatalogCursor
+            else { return false }
+            adoptSessionDirectory(next)
+            appliedSessionCatalogSequence[request.scope] = request.sequence
+            // The catalog is the only thing that can hand this phone a trusted
+            // content revision; schedule the body re-stage from exactly what
+            // was just adopted, in exactly this directory identity.
+            scheduleContentRevisionSyncs(
+                directory: request.scope.directory,
+                activeRows: hostSessions,
+            )
+            return true
+        }
+        guard committed else { return false }
+
+        guard request.scope == sessionCatalogScope else { return false }
+        guard !stashOverlayEntries.isEmpty else { return true }
+        let hostId = request.scope.hostId
+        let known = Set(hostSessions.map(\.sessionId))
+        guard stashOverlayEntries.contains(where: { known.contains($0.sessionId) }) else {
+            return true
+        }
+        _ = await stashOverlay.prune(
+            hostId: hostId,
+            scopeKey: request.scope.directory.stashOverlayScopeKey,
+            knownSessionIds: known,
+        )
+        let pruned = await confirmedStashOverlay(
+            hostId: hostId,
+            identity: request.scope.directory,
+        )
+        guard request.scope == sessionCatalogScope else { return false }
+        stashOverlayEntries = pruned
+        publishMergedSessions()
+        return true
+    }
+
+    /// Complete legacy workspace answers are authoritative, with one narrow
+    /// exception: an old `session.list` can be short or empty, so a workspace's
+    /// empty membership cannot prove that every retained, previously known
+    /// member disappeared. Preserve only those old IDs that were absent from
+    /// this session list, remain in the merged active directory, and were not
+    /// explicitly assigned to another fresh workspace. A workspace absent from
+    /// the complete list is still a real deletion and is not restored.
+    private func mergingLegacyWorkspaceMembership(
+        _ fresh: [WorkspaceRow],
+        into current: [WorkspaceRow]?,
+        listedSessionIds: Set<String>,
+        retainedSessionIds: Set<String>,
+    ) -> [WorkspaceRow] {
+        var previous: [String: WorkspaceRow] = [:]
+        for workspace in current ?? [] {
+            previous[workspace.workspaceId] = workspace
+        }
+        var assignedByFresh: [String: Set<String>] = [:]
+        for workspace in fresh {
+            for sessionId in workspace.sessionIds ?? [] {
+                assignedByFresh[sessionId, default: []].insert(workspace.workspaceId)
+            }
+        }
+        return fresh.map { row in
+            guard let oldMembership = previous[row.workspaceId]?.sessionIds else {
+                return row
+            }
+            let sessionIds: [String]
+            if let explicit = row.sessionIds {
+                if explicit.isEmpty {
+                    sessionIds = oldMembership.filter { sessionId in
+                        !listedSessionIds.contains(sessionId)
+                            && retainedSessionIds.contains(sessionId)
+                            && assignedByFresh[sessionId]?.contains(where: {
+                                $0 != row.workspaceId
+                            }) != true
+                    }
+                } else {
+                    sessionIds = explicit
+                }
+            } else {
+                sessionIds = oldMembership.filter { sessionId in
+                    assignedByFresh[sessionId]?.contains(where: {
+                        $0 != row.workspaceId
+                    }) != true
+                }
+            }
+            return WorkspaceRow(
+                workspaceId: row.workspaceId,
+                path: row.path,
+                title: row.title,
+                sessionIds: sessionIds,
+                engine: row.engine,
+            )
+        }
+    }
+
     /// One read of the world the poll exists for: the session list.
     ///
     /// Deliberately not ``refreshSessions(reconnectingIfNeeded:)``. That is the
     /// foreground refresh: it re-reads the workspace registry, writes the stored
     /// index, and its call reconnects a socket that failed. On a ten-second
-    /// clock, each of those turns a computer that is asleep into work nobody asked
-    /// for -- a handshake every tick, and a disk write every tick -- and the
-    /// whole reason this poll is allowed to exist is that it costs almost
-    /// nothing. So a tick is exactly one `session.list` on the connection the
-    /// app already has, with no reconnect and no retry of its own. A failure is
-    /// left in the request log, the screen keeps what it had, and the next tick
-    /// is the retry.
+    /// clock, each of those turns a computer that is asleep into work nobody
+    /// asked for. A tick is one `session.catalog` on the connection already
+    /// open (or the once-per-scope `session.list` fallback), with no reconnect
+    /// and no retry of its own. The checked store elides an unchanged tick, so
+    /// an idle poll costs no index write. A failure stays in the request log,
+    /// the screen keeps what it had, and the next tick is the retry.
     ///
     /// What it must do is the half of the answer the screen and the island read:
     /// the list, and the Live Activity decision made from it -- the same
     /// controller call the foreground refresh makes, because a finished turn
     /// should end the activity through one path, not two.
     ///
-    /// The poll's one request: what is running, as the host answers now.
+    /// The poll's one directory read: what is running, as the host answers now.
     ///
     /// Silent on failure by design. A failed tick is not a new problem for the
     /// operator -- the banner over the list already carries the last failure
     /// they can act on -- and a poll that flashed an error every ten seconds
     /// while the computer slept would be the app complaining about its own timer.
     private func refreshRunningSessionList() async -> RunningPollCoordinator.ReadOutcome {
-        guard let tag = currentTag else { return .ignored }
         guard let connection else {
             return .ignored
         }
         do {
-            let result = try await loggedCall("session.list", on: connection, as: SessionListResult.self)
-            guard tag == currentTag else {
-                log.add(.cache, "running poll: list for \(tag.hostId) dropped, the machine changed under it")
-                return .ignored
-            }
-            let listed = Self.scoped(result.items, to: engineScope)
-            replaceHostSessions(listed)
-            stashOverlayEntries = await stashOverlay.prune(
-                hostId: tag.hostId,
-                knownSessionIds: Set(listed.map(\.sessionId)),
+            let outcome = try await refreshSessionCatalog(
+                on: connection,
+                includeLegacyWorkspaces: false,
             )
-            publishMergedSessions()
-            sessionsAreKnown = true
-            lastError = nil
+            guard case .applied = outcome else { return .ignored }
             // Read after the list, with the clock at the same instant: which
             // sessions are running is half of what the activity shows, and this
             // is the read that knows. It is the controller's existing entry
@@ -5167,7 +6009,9 @@ final class AppModel {
     /// - Returns: whether the host accepted it.
     @discardableResult
     func sendPrompt(_ text: String, to sessionId: String, mode: PromptMode = .queue) async -> Bool {
-        guard let connection, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard !isHistoricalSession(sessionId),
+              let connection,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return false
         }
         // A fresh key per submission: the host uses it to make a retry of the
@@ -5227,7 +6071,7 @@ final class AppModel {
         guard !attachmentIds.isEmpty else {
             return await sendPrompt(text, to: sessionId, mode: mode)
         }
-        guard let connection else { return false }
+        guard !isHistoricalSession(sessionId), let connection else { return false }
         guard attachmentIds.count <= 8 else {
             lastError = String(localized: "At most 8 attachments can be sent at once.")
             return false
@@ -5300,7 +6144,7 @@ final class AppModel {
     @discardableResult
     func holdPrompt(_ text: String, for sessionId: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
+        guard !trimmed.isEmpty, !isHistoricalSession(sessionId) else { return false }
         if var held = pendingPrompts[sessionId] {
             held.append(trimmed)
             pendingPrompts[sessionId] = held
@@ -5516,6 +6360,12 @@ final class AppModel {
         sessionId: String,
         progress: (@Sendable (Double) -> Void)? = nil,
     ) async throws -> AttachmentRef {
+        guard !isHistoricalSession(sessionId) else {
+            throw MizarError(
+                code: "SESSION_HISTORICAL",
+                message: "a retained session is read-only",
+            )
+        }
         guard let connection else {
             throw MizarError(
                 code: "SOCKET_CLOSED",
@@ -5789,24 +6639,40 @@ final class AppModel {
     private func adoptEngineScope(_ engine: AgentEngine?) async {
         let engine = engine ?? host.map(Self.defaultEngine(for:)) ?? .dsh
         guard engine != engineScope else { return }
+        sessionDirectoryGeneration &+= 1
         engineScope = engine
-        // The lists on screen were filtered by the old answer. Re-filter rather
-        // than wait for the next refresh: one of them may be wrong now, and the
-        // other is already in memory.
+        // The old lists were already filtered before this correction arrived.
+        // Re-filtering them cannot recover rows discarded under the wrong
+        // engine and would carry another agent's rows across the boundary.
+        hostSessions = []
+        historicalHostSessions = []
+        workspaces = nil
+        titles = [:]
+        sessionCatalogCursor = nil
+        sessionDirectoryUpdatedAt = nil
+        sessions = []
+        hasStoredIndex = false
+        sessionsAreKnown = false
         publishMergedSessions()
-        if let workspaces { self.workspaces = Self.scoped(workspaces, to: engine) }
-        guard var current = host else { return }
+        guard let selectedHost = host else { return }
+        var current = selectedHost
         let wire = engine.rawValue
-        guard current.engine != wire else { return }
-        current = current.opened(on: wire)
-        host = current
-        if let index = hosts.firstIndex(where: {
-            $0.credentialStorageIdentity == current.credentialStorageIdentity
-        }) {
-            hosts[index] = current
+        if current.engine != wire {
+            current = current.opened(on: wire)
+            host = current
+            if let index = hosts.firstIndex(where: {
+                $0.credentialStorageIdentity == current.credentialStorageIdentity
+            }) {
+                hosts[index] = current
+            }
+            try? await credentials.save(current)
+            log.add(.connection, "agent: this connection is \(engine.title)")
         }
-        try? await credentials.save(current)
-        log.add(.connection, "agent: this connection is \(engine.title)")
+        // The corrected agent selects a different persisted directory. Load
+        // that exact directory instead of re-filtering rows already discarded
+        // under the earlier answer, then refresh the live catalog for it.
+        await loadIndex(for: current.hostId)
+        await refreshSessions(reconnectingIfNeeded: false)
     }
 
     /// The agents this computer offers a choice of.
@@ -6858,7 +7724,8 @@ final class AppModel {
     /// - Returns: whether the host accepted it.
     @discardableResult
     func archiveSession(_ sessionId: String) async -> Bool {
-        guard let connection else {
+        guard !isHistoricalSession(sessionId) else { return false }
+        guard let connection, let tag = currentTag, let hostId = host?.hostId else {
             lastError = String(localized: "Not connected to the computer.")
             return false
         }
@@ -6876,13 +7743,26 @@ final class AppModel {
             log.add(.request, "archive refused for \(sessionId)")
             return false
         }
-        // The host is the authority, and `refreshSessions` below is its answer.
-        // Removing first is what lets the row leave while that read is in flight.
-        if selectedSessionId == sessionId { selectedSessionId = nil }
-        titles.removeValue(forKey: sessionId)
-        hostSessions.removeAll { $0.sessionId == sessionId }
-        publishMergedSessions()
-        await persistIndex()
+        guard tag == currentTag else {
+            log.add(.cache, "archive for \(sessionId) finished after its scope was left")
+            return false
+        }
+        // Archive is an authoritative move, unlike an omitted row in a partial
+        // list. Keep the body and title and publish the row in the historical
+        // projection immediately; a stale legacy list cannot reactivate it.
+        let archived = SessionDirectory.archiving(
+            sessionId: sessionId,
+            in: currentSessionIndex(hostId: hostId),
+        )
+        let persisted: Bool
+        if let identity = sessionDirectoryIdentity(for: hostId) {
+            persisted = await commitStoredSessionDirectory(archived, identity: identity)
+        } else {
+            persisted = false
+        }
+        if !persisted {
+            log.add(.cache, "archive: checked write failed; the active row remains on screen")
+        }
         await refreshSessions()
         return true
     }
@@ -6896,6 +7776,16 @@ final class AppModel {
         defer { isUnpairing = false }
         let isRunningLocalAgent = isLocalAgentMode
         let forgettingHosts = hosts
+        // Captured before any pairing or connection state is cleared: the
+        // overlay file is keyed by the stable server/account/host/agent scope,
+        // and only those exact files are deleted below.
+        let forgottenOverlayScopes = Dictionary(
+            forgettingHosts.compactMap { paired in
+                sessionDirectoryIdentity(for: paired.hostId)
+                    .map { (paired.hostId, $0.stashOverlayScopeKey) }
+            },
+            uniquingKeysWith: { first, _ in first },
+        )
         revokeLiveActivityAuthorization(for: forgettingHosts.map(\.hostId))
         liveActivityUnpairRevision &+= 1
         let relayHeaders = liveActivityRelayHeaders
@@ -6943,6 +7833,11 @@ final class AppModel {
         clearConnection()
         welcome = nil
         hostSessions = []
+        historicalHostSessions = []
+        sessionCatalogCursor = nil
+        sessionDirectoryUpdatedAt = nil
+        sessionCatalogLegacyScopes.removeAll()
+        appliedSessionCatalogSequence.removeAll()
         sessions = []
         stashOverlayEntries = []
         selectedSessionId = nil
@@ -6950,14 +7845,18 @@ final class AppModel {
         // array, so "start over" left every stored session list on disk.
         try? await credentials.clear()
         for forgotten in forgetting {
-            await sessionIndexStore(for: forgotten)?.remove(hostId: forgotten)
+            await withSessionDirectoryWrite { () -> Void in
+                await sessionIndexStore(for: forgotten)?.remove(hostId: forgotten)
+            }
             // The pairing is gone, so the skills read through it are gone too.
             // An id paired again later must start from the host's answer, not
             // from this phone's memory of a previous pairing.
             agentSkillStore.delete(hostId: forgotten)
             // The same for what the offline stash left behind.
             await stashReplays.remove(hostId: forgotten)
-            await stashOverlay.remove(hostId: forgotten)
+            if let scopeKey = forgottenOverlayScopes[forgotten] {
+                await stashOverlay.remove(hostId: forgotten, scopeKey: scopeKey)
+            }
         }
         titles = [:]
         workspaces = nil
@@ -7122,13 +8021,13 @@ final class AppModel {
     struct SessionRebuildProgress: Equatable, Sendable {
         /// Where the rebuild is. The order is the order the work happens in.
         enum Phase: Equatable, Sendable {
-            /// The pages and the session index are being deleted.
-            case clearing
             /// The session list is being read from the computer again.
             case listing
+            /// The active targets are being snapshotted before any body is read.
+            case preparing
             /// Every conversation page is being read again.
             case rebuilding
-            /// The index is being written back.
+            /// Completed replacements are being settled into the index.
             case finishing
             /// Everything that was asked for was rebuilt.
             case done
@@ -7138,7 +8037,7 @@ final class AppModel {
             /// Whether this phase still has work behind it.
             var isRunning: Bool {
                 switch self {
-                case .clearing, .listing, .rebuilding, .finishing: true
+                case .listing, .preparing, .rebuilding, .finishing: true
                 case .done, .failed: false
                 }
             }
@@ -7186,21 +8085,13 @@ final class AppModel {
         await reloadSessionData(clearingIndex: false)
     }
 
-    /// Throw away every stored answer about the sessions -- the list and the
-    /// workspaces as well -- and read them again from the desktop.
+    /// Rebuild every active top-level conversation without deleting the copies
+    /// already on this phone.
     ///
-    /// The destructive sibling of ``reloadSessionMetadata()``. It is only
-    /// destructive *after* the desktop has answered a list read: with no
-    /// computer behind the request it keeps the pages, the index and the rows,
-    /// because a refresh that cannot rebuild has no right to delete.
-    ///
-    /// This one empties the session index too and drops the rows built from it,
-    /// so a phone carrying a list from an older build shows what the desktop says
-    /// today with nothing of the old one left underneath.
-    ///
-    /// The remembered session is kept. Which conversation is open is not session
-    /// data, and closing it would turn a refresh into a redirect; the page behind
-    /// it is re-read like every other cached page.
+    /// This keeps the old API as a compatibility entry point for the guide and
+    /// older callers. It uses the same safe, targeted replacement path as the
+    /// settings rebuild: a failed list read changes nothing, and each later
+    /// session failure leaves that session's existing copy intact.
     ///
     /// - Returns: what the desktop answered, and whether it answered at all.
     func clearSessionDataAndReload() async -> MetadataReload {
@@ -7215,42 +8106,51 @@ final class AppModel {
     /// only writer; this forwards its value the way ``syncProgress`` forwards
     /// the history pass's.
     private let sessionRebuildCoordinator = SessionRebuildCoordinator()
+    private let conversationCacheWriteCoordinator = ConversationWriteCoordinator()
 
     /// How far the rebuild that is running -- or the last one -- has got.
     var sessionRebuild: SessionRebuildProgress? { sessionRebuildCoordinator.progress }
 
-    /// Throw away every stored session answer and rebuild all of it from the
-    /// computer.
+    /// Rebuild every active top-level conversation from the computer.
     ///
-    /// The same clearing as ``clearSessionDataAndReload()``, and then the whole
-    /// history pass rather than only the open conversation: "rebuild" is the
-    /// promise that every conversation page on this phone was read again, not
-    /// that the list and whatever page happened to be open were.
-    ///
-    /// The clearing still waits for the session list to answer (see
-    /// ``SessionRebuildCoordinator``): a computer that cannot be reached leaves
-    /// every stored page where it is and ends the run `.failed`.
+    /// Preparation snapshots only the rows the current host scope still lists as
+    /// active. Each target is then staged and committed through
+    /// ``ConversationSyncCoordinator/replaceConversation(using:)``; the stored
+    /// copy remains readable until a successful checked commit replaces or
+    /// merges it.
     ///
     /// Runs as a task of its own, and a second call while one is running is
     /// ignored. Both of those are the contract the page draws: the operator can
     /// leave settings while it runs, come back, and still find the count; and
-    /// two rebuilds over one list would clear each other's work.
-    func rebuildLocalSessionData() {
+    /// two rebuilds over one list would compete for the same targets.
+    @discardableResult
+    func rebuildLocalSessionData() -> Task<Void, Never>? {
+        let prepared = SessionRebuildPlanBox()
         let started = sessionRebuildCoordinator.start(
             SessionRebuildCoordinator.Steps(
                 preflight: { [weak self] in
-                    guard let self else { return false }
-                    return await self.refreshSessions(reconnectingIfNeeded: true)
-                },
-                clear: { [weak self] in
-                    await self?.clearLocalSessionStorage(clearingIndex: true)
+                    await self?.sessionRebuildPreflight() ?? false
                 },
                 list: { [weak self] in
-                    self?.sessions.count ?? 0
+                    self?.hostSessions.filter { !$0.isSubagent }.count ?? 0
+                },
+                prepare: { [weak self] in
+                    guard let self,
+                          let plan = self.sessionRebuildPlan()
+                    else { return 0 }
+                    prepared.plan = plan
+                    return plan.targets.count
                 },
                 rebuild: { [weak self] report in
-                    guard let self else { return 0 }
-                    return await self.rebuildConversationPages(reporting: report)
+                    guard let self,
+                          let plan = prepared.plan
+                    else { return 0 }
+                    let completed = await self.rebuildConversationTargets(
+                        plan,
+                        reporting: report,
+                    )
+                    prepared.completed = completed
+                    return completed
                 },
                 finish: { [weak self] in
                     guard let self else {
@@ -7260,52 +8160,544 @@ final class AppModel {
                     await self.refreshLiveActivity()
                     return MetadataReload(
                         sessions: self.sessions.count,
-                        conversations: self.sessions.filter { !$0.isSubagent }.count,
+                        conversations: prepared.completed,
                         reached: self.connection != nil,
                     )
                 },
             ),
         )
-        guard started == nil else { return }
-        log.add(.settings, "session rebuild: already running, second request ignored")
+        guard started != nil else {
+            log.add(.settings, "session rebuild: already running, second request ignored")
+            return nil
+        }
+        return started
     }
 
-    /// Re-read every conversation page, mirroring the history pass's numbers.
-    ///
-    /// ``syncAllConversations()`` already publishes what it is doing through
-    /// ``syncProgress``; the rebuild shows the same numbers in the files page's
-    /// own words, so this reads them rather than changing that path. The mirror
-    /// is a task because the pass is one: it runs alongside the sync and is
-    /// cancelled when the sync returns.
-    ///
-    /// - Parameter reporting: told the completed count, the total and the
-    ///   session being read, each time the pass moves.
-    /// - Returns: how many sessions the pass finished.
-    private func rebuildConversationPages(
-        reporting: @MainActor (Int, Int, String?) -> Void,
-    ) async -> Int {
-        let finished = SessionRebuildCompletion()
-        let sync = Task { [weak self] in
-            await self?.syncAllConversations()
-            finished.isDone = true
+    /// Prove the computer can list before any target is touched.
+    private func sessionRebuildPreflight() async -> Bool {
+        guard await refreshSessions(reconnectingIfNeeded: true),
+              connection != nil,
+              currentSessionRebuildRunIdentity != nil
+        else {
+            let message = String(localized: "Your computer did not answer. Your saved sessions are kept.")
+            lastError = message
+            connectionError = message
+            log.add(.cache, "rebuild: kept the local session data; the computer did not answer")
+            return false
         }
-        var completed = 0
-        while !finished.isDone, !Task.isCancelled {
-            if let progress = syncProgress {
-                completed = progress.completed
-                reporting(
-                    progress.completed,
-                    progress.total,
-                    progress.current.isEmpty ? nil : progress.current,
-                )
+        return true
+    }
+
+    /// Snapshot the current active top-level rows and their exact durable scopes.
+    private func sessionRebuildPlan() -> SessionRebuildPlan? {
+        guard let identity = currentSessionRebuildRunIdentity else { return nil }
+        let targets = hostSessions.compactMap { row -> SessionRebuildTarget? in
+            guard !row.isSubagent,
+                  !isHistoricalSession(row.sessionId),
+                  let targetScope = sessionRebuildTargetScope(for: row, in: identity)
+            else { return nil }
+            return SessionRebuildTarget(
+                row: row,
+                targetScope: targetScope,
+                scopeId: Self.sessionRebuildScopeId(for: targetScope),
+            )
+        }
+        return SessionRebuildPlan(identity: identity, targets: targets)
+    }
+
+    private var currentSessionRebuildRunIdentity: SessionRebuildRunIdentity? {
+        guard connection != nil,
+              let history = currentHistorySyncIdentity,
+              let directory = sessionDirectoryIdentity(for: history.hostId)
+        else { return nil }
+
+        if isLocalAgentMode {
+            guard history.hostId == Self.localHostId,
+                  let agent = sessionSettingsScope(for: "__scope__")?.agent,
+                  Self.sessionRebuildAgent(agent, matchesDirectory: directory)
+            else { return nil }
+            return SessionRebuildRunIdentity(
+                history: history,
+                directory: directory,
+                access: .scoped(agent),
+            )
+        }
+
+        guard let selectedHost = currentSessionRebuildSelectedHost(namedBy: history) else {
+            return nil
+        }
+
+        if let agent = sessionSettingsScope(for: "__scope__")?.agent,
+           sessionRebuildAgent(agent, matches: selectedHost, directory: directory) {
+            return SessionRebuildRunIdentity(
+                history: history,
+                directory: directory,
+                access: .scoped(agent),
+            )
+        }
+
+        guard let directDirectory = currentDirectSessionRebuildDirectoryIdentity(),
+              directDirectory == directory
+        else { return nil }
+        return SessionRebuildRunIdentity(
+            history: history,
+            directory: directDirectory,
+            access: .direct,
+        )
+    }
+
+    private func currentSessionRebuildSelectedHost(
+        namedBy history: ConversationSyncCoordinator.RunIdentity,
+    ) -> PairedHost? {
+        guard let selectedHost = host,
+              history.hostId == selectedHost.hostId
+        else { return nil }
+        let matches = hostsOnCurrentServer.filter {
+            $0.credentialStorageIdentity == selectedHost.credentialStorageIdentity
+        }
+        guard Set(matches.map(\.credentialStorageIdentity)).count == 1,
+              let current = matches.first,
+              current.hostId == selectedHost.hostId
+        else { return nil }
+        return current
+    }
+
+    private func currentDirectSessionRebuildDirectoryIdentity() -> SessionDirectoryIdentity? {
+        guard connection != nil,
+              !isLocalAgentMode,
+              serverSelection.mode == .official,
+              account.session == nil,
+              directPairingStoresUnscoped,
+              let history = currentHistorySyncIdentity,
+              let selectedHost = currentSessionRebuildSelectedHost(namedBy: history),
+              sessionRebuildSelectedHostIsUnambiguous(selectedHost),
+              let directory = sessionDirectoryIdentity(for: history.hostId),
+              directory.serverMode == .official,
+              directory.accountId == nil
+        else { return nil }
+        return directory
+    }
+
+    private func sessionRebuildSelectedHostIsUnambiguous(_ selectedHost: PairedHost) -> Bool {
+        let matches = hostsOnCurrentServer.filter { candidate in
+            candidate.credentialStorageIdentity == selectedHost.credentialStorageIdentity
+                || candidate.hostId == selectedHost.hostId
+                || candidate.deviceId == selectedHost.deviceId
+        }
+        let identities = Set(matches.map(\.credentialStorageIdentity))
+        guard identities.count == 1 else { return false }
+        return identities.contains(selectedHost.credentialStorageIdentity)
+    }
+
+    private nonisolated static func sessionRebuildAgent(
+        _ agent: RemoteAgentScope,
+        matchesDirectory directory: SessionDirectoryIdentity,
+    ) -> Bool {
+        agent.serverMode == directory.serverMode
+            && agent.canonicalOrigin == directory.origin
+            && agent.accountId == directory.accountId
+    }
+
+    private func sessionRebuildAgent(
+        _ agent: RemoteAgentScope,
+        matches selectedHost: PairedHost,
+        directory: SessionDirectoryIdentity,
+    ) -> Bool {
+        guard Self.sessionRebuildAgent(agent, matchesDirectory: directory) else {
+            return false
+        }
+        if agent.hostId == selectedHost.hostId { return true }
+
+        guard directory.serverMode == .official,
+              agent.serverMode == .official,
+              let accountId = account.session?.profile.id,
+              agent.accountId == accountId,
+              let canonical = sessionRebuildVerifiedCanonicalHostId(
+                  for: selectedHost,
+                  accountId: accountId,
+              ),
+              canonical == agent.hostId
+        else { return false }
+        return sessionRebuildCanonicalHostIsUnambiguous(
+            canonical,
+            selectedHost: selectedHost,
+            accountId: accountId,
+        )
+    }
+
+    private func sessionRebuildVerifiedCanonicalHostId(
+        for host: PairedHost,
+        accountId: String,
+    ) -> String? {
+        var canonicalIds = Set<String>()
+        for directoryId in [host.hostId, host.deviceId] {
+            if let canonical = OnboardingCanonicalHostMap.canonicalHostId(
+                accountId: accountId,
+                directoryDeviceId: directoryId,
+            ) {
+                canonicalIds.insert(canonical)
             }
-            try? await Task.sleep(for: .milliseconds(120))
         }
-        await sync.value
+        if let binding = LiveActivityHostIdentityStore.shared.binding(for: host),
+           binding.matches(host) {
+            canonicalIds.insert(binding.canonicalHostId)
+        }
+        return canonicalIds.count == 1 ? canonicalIds.first : nil
+    }
+
+    private func sessionRebuildCanonicalHostIsUnambiguous(
+        _ canonicalHostId: String,
+        selectedHost: PairedHost,
+        accountId: String,
+    ) -> Bool {
+        let matches = hostsOnCurrentServer.filter { candidate in
+            candidate.credentialStorageIdentity == selectedHost.credentialStorageIdentity
+                || candidate.hostId == canonicalHostId
+                || sessionRebuildVerifiedCanonicalHostId(
+                    for: candidate,
+                    accountId: accountId,
+                ) == canonicalHostId
+        }
+        let identities = Set(matches.map(\.credentialStorageIdentity))
+        guard identities.count == 1 else { return false }
+        return identities.contains(selectedHost.credentialStorageIdentity)
+    }
+
+    private func sessionRebuildTargetScope(
+        for row: SessionRow,
+        in identity: SessionRebuildRunIdentity?,
+    ) -> SessionRebuildTargetScope? {
+        if let identity {
+            switch identity.access {
+            case .scoped(let agent):
+                guard let scope = sessionSettingsScope(for: row.sessionId),
+                      scope.agent == agent
+                else { return nil }
+                return .scoped(scope)
+            case .direct:
+                guard sessionSettingsScope(for: row.sessionId) == nil,
+                      let directory = currentDirectSessionRebuildDirectoryIdentity(),
+                      directory == identity.directory
+                else { return nil }
+                return .direct(directory)
+            }
+        }
+
+        if let scope = sessionSettingsScope(for: row.sessionId) {
+            return .scoped(scope)
+        }
+        guard let directory = currentDirectSessionRebuildDirectoryIdentity() else {
+            return nil
+        }
+        return .direct(directory)
+    }
+
+    private func sessionRebuildCache(
+        for sessionId: String,
+        targetScope: SessionRebuildTargetScope,
+    ) -> (any ConversationCache)? {
+        switch targetScope {
+        case .scoped(let scope):
+            guard sessionSettingsScope(for: sessionId) == scope else { return nil }
+        case .direct(let directory):
+            guard sessionSettingsScope(for: sessionId) == nil,
+                  currentDirectSessionRebuildDirectoryIdentity() == directory
+            else {
+                return nil
+            }
+        }
+        return conversationCache(for: sessionId)
+    }
+
+    private nonisolated static func sessionRebuildRowsMatchSource(
+        _ current: SessionRow,
+        _ captured: SessionRow,
+    ) -> Bool {
+        guard current.sessionId == captured.sessionId,
+              current.origin == captured.origin,
+              current.parentSessionId == captured.parentSessionId,
+              current.isSubagent == captured.isSubagent
+        else { return false }
+
+        let currentRevision = verifiedContentRevision(current.contentRevision)
+        let capturedRevision = verifiedContentRevision(captured.contentRevision)
+        switch (currentRevision, capturedRevision) {
+        case let (.some(current), .some(captured)):
+            return current == captured
+        case (nil, nil):
+            return current.updatedAt == captured.updatedAt
+        default:
+            return false
+        }
+    }
+
+    private func sessionRebuildIdentity(
+        for identity: SessionRebuildRunIdentity,
+    ) -> ConversationSyncCoordinator.RunIdentity? {
+        guard currentSessionRebuildRunIdentity == identity else { return nil }
+        return identity.history
+    }
+
+    private func isSessionRebuildTargetCurrent(
+        _ target: SessionRebuildTarget,
+        in plan: SessionRebuildPlan,
+    ) -> Bool {
+        guard currentSessionRebuildRunIdentity == plan.identity,
+              !isHistoricalSession(target.row.sessionId),
+              let row = hostSessions.first(where: { $0.sessionId == target.row.sessionId }),
+              Self.sessionRebuildRowsMatchSource(row, target.row),
+              !row.isSubagent,
+              let currentScope = sessionRebuildTargetScope(
+                  for: row,
+                  in: plan.identity,
+              ),
+              currentScope == target.targetScope
+        else { return false }
+        return Self.sessionRebuildScopeId(for: currentScope) == target.scopeId
+    }
+
+    /// Rebuild each captured target once. Only durable replacement/merge commits
+    /// count as completed; every other outcome keeps the existing cached copy.
+    private func rebuildConversationTargets(
+        _ plan: SessionRebuildPlan,
+        reporting: @MainActor (Int, Int, String?, String?) -> Void,
+    ) async -> Int {
+        let total = plan.targets.count
+        var completed = 0
+        for target in plan.targets {
+            if Task.isCancelled {
+                let message = String(localized: "Session rebuild was cancelled.")
+                lastError = message
+                log.add(.cache, "rebuild: cancelled after \(completed) durable commits")
+                reporting(completed, total, nil, message)
+                break
+            }
+            guard currentSessionRebuildRunIdentity == plan.identity,
+                  connection != nil
+            else {
+                let message = String(localized: "Session rebuild stopped because the active computer, account, agent, or session scope changed.")
+                lastError = message
+                log.add(.cache, "rebuild: stopped; the active run scope changed")
+                reporting(completed, total, nil, message)
+                break
+            }
+            guard isSessionRebuildTargetCurrent(target, in: plan) else {
+                let message = String(localized: "One session changed before it could be rebuilt. Its saved copy was kept.")
+                lastError = message
+                log.add(.cache, "rebuild: target \(target.row.sessionId) is no longer current; kept its cached copy")
+                reporting(completed, total, target.row.title, message)
+                return completed
+            }
+
+            let outcome = await replaceConversationStaged(
+                row: target.row,
+                in: plan.identity,
+                target: target,
+            )
+            switch outcome {
+            case .replaced, .merged:
+                completed += 1
+                reporting(completed, total, target.row.title, nil)
+            case .preserved(let failure):
+                if currentSessionRebuildRunIdentity != plan.identity
+                    || connection == nil
+                    || !isSessionRebuildTargetCurrent(target, in: plan)
+                {
+                    let message = String(localized: "Session rebuild stopped because the active computer, account, agent, or session scope changed.")
+                    lastError = message
+                    log.add(.cache, "rebuild: scope changed while rebuilding \(target.row.sessionId)")
+                    reporting(completed, total, target.row.title, message)
+                    return completed
+                }
+                let message = Self.sessionRebuildFailureText(failure)
+                lastError = message
+                log.add(.cache, "rebuild: \(target.row.sessionId) kept its cached copy (\(message))")
+                reporting(completed, total, target.row.title, message)
+                if case .cancelled = failure { break }
+            }
+        }
         return completed
     }
 
-    /// The one reload, with or without the session index.
+    /// The one staged fetch and checked commit path for one exact session row.
+    ///
+    /// A later verified server `contentRevision` belongs here: its source
+    /// target selects `.verifiedFull(revision:)`, while a legacy row whose
+    /// revision is nil keeps `.merge` and preserves local-only records.
+    ///
+    /// The rebuild passes its run identity, which keeps exactly that run's
+    /// scope rules. The revision scheduler passes none and supplies `validity`
+    /// instead: it is driven by the catalog's own exact directory identity and
+    /// row token, not by a rebuild that is not running.
+    private func replaceConversationStaged(
+        row: SessionRow,
+        in identity: SessionRebuildRunIdentity?,
+        target: SessionRebuildTarget? = nil,
+        validity: (@MainActor () -> Bool)? = nil,
+    ) async -> ConversationSyncCoordinator.ReplacementOutcome {
+        guard connection != nil,
+              !isHistoricalSession(row.sessionId),
+              let currentRow = hostSessions.first(where: { $0.sessionId == row.sessionId }),
+              Self.sessionRebuildRowsMatchSource(currentRow, row),
+              !currentRow.isSubagent
+        else {
+            return .preserved(.staleIdentity)
+        }
+        if let identity {
+            guard currentSessionRebuildRunIdentity == identity else {
+                return .preserved(.staleIdentity)
+            }
+        }
+
+        let targetScope: SessionRebuildTargetScope
+        if let target {
+            guard let identity,
+                  Self.sessionRebuildRowsMatchSource(target.row, row),
+                  let currentScope = sessionRebuildTargetScope(for: row, in: identity),
+                  currentScope == target.targetScope,
+                  Self.sessionRebuildScopeId(for: currentScope) == target.scopeId
+            else { return .preserved(.staleIdentity) }
+            targetScope = currentScope
+        } else {
+            guard let currentScope = sessionRebuildTargetScope(for: row, in: identity) else {
+                return .preserved(.staleIdentity)
+            }
+            targetScope = currentScope
+        }
+
+        let scopeId = Self.sessionRebuildScopeId(for: targetScope)
+        guard let cache = sessionRebuildCache(
+            for: row.sessionId,
+            targetScope: targetScope,
+        ) else { return .preserved(.staleIdentity) }
+
+        let replacementIdentity = identity?.history
+            ?? ConversationSyncCoordinator.RunIdentity(
+                hostId: targetScope.hostId,
+                invalidation: 0,
+            )
+        let targetIsCurrent: @MainActor () -> Bool = { [weak self] in
+            guard let self,
+                  validity?() ?? true,
+                  self.connection != nil,
+                  !self.isHistoricalSession(row.sessionId),
+                  let current = self.hostSessions.first(where: { $0.sessionId == row.sessionId }),
+                  Self.sessionRebuildRowsMatchSource(current, row),
+                  !current.isSubagent
+            else { return false }
+            if let identity {
+                guard self.currentSessionRebuildRunIdentity == identity else { return false }
+            }
+            guard let currentScope = self.sessionRebuildTargetScope(
+                for: row,
+                in: identity,
+            ) else { return false }
+            return currentScope == targetScope
+                && Self.sessionRebuildScopeId(for: currentScope) == scopeId
+        }
+        guard targetIsCurrent() else { return .preserved(.staleIdentity) }
+
+        // A row that names a content revision is trusted to that exact source
+        // body; a row the host could not name one for keeps the merge that
+        // preserves local-only records.
+        let sourceRevision = Self.verifiedContentRevision(row.contentRevision)
+        let logPrefix = identity == nil ? "history revision" : "session rebuild"
+        let replacement = ConversationSyncCoordinator.ReplacementOperations(
+            identity: { [weak self] in
+                guard let self, targetIsCurrent() else { return nil }
+                return replacementIdentity
+            },
+            cache: cache,
+            leases: conversationCacheWriteCoordinator,
+            target: ConversationReplacementTarget(
+                sessionId: row.sessionId,
+                scopeId: scopeId,
+                sourceUpdatedAt: row.updatedAt,
+                sourceContentRevision: sourceRevision,
+            ),
+            mode: sourceRevision.map { .verifiedFull(revision: $0) } ?? .merge,
+            loadPage: { [weak self] request, valid in
+                guard let self else { throw CancellationError() }
+                let historyValidity: ConversationSyncCoordinator.Validity = {
+                    valid() && targetIsCurrent()
+                }
+                guard historyValidity() else { throw CancellationError() }
+                let page: SessionMessagesResult
+                switch request {
+                case .head:
+                    page = try await self.messages(
+                        sessionId: row.sessionId,
+                        afterSeq: .empty,
+                        historyValidity: historyValidity,
+                    )
+                case .before(let beforeSeq):
+                    page = try await self.messages(
+                        sessionId: row.sessionId,
+                        beforeSeq: beforeSeq,
+                        afterSeq: .empty,
+                        historyValidity: historyValidity,
+                    )
+                }
+                guard historyValidity() else { throw CancellationError() }
+                return page
+            },
+            log: { [weak self] message in
+                self?.log.add(.sync, "\(logPrefix): \(message)")
+            },
+        )
+        return await conversationSyncCoordinator.replaceConversation(using: replacement)
+    }
+
+    private nonisolated static func sessionRebuildScopeId(
+        for target: SessionRebuildTargetScope,
+    ) -> String {
+        switch target {
+        case .scoped(let scope):
+            let agent = scope.agent
+            return [
+                agent.serverMode.rawValue,
+                agent.canonicalOrigin,
+                agent.accountId ?? "",
+                agent.hostId,
+                agent.agentId,
+            ]
+            .map { "\($0.utf8.count):\($0)" }
+            .joined(separator: "|")
+        case .direct(let directory):
+            return [
+                "direct",
+                directory.serverMode.rawValue,
+                directory.origin,
+                directory.accountId ?? "",
+                directory.hostId,
+                directory.engine ?? "",
+                String(directory.selectionGeneration),
+                String(directory.directoryGeneration),
+            ]
+            .map { "\($0.utf8.count):\($0)" }
+            .joined(separator: "|")
+        }
+    }
+
+    private nonisolated static func sessionRebuildFailureText(
+        _ failure: ConversationSyncCoordinator.ReplacementFailure,
+    ) -> String {
+        switch failure {
+        case .cancelled:
+            String(localized: "Session rebuild was cancelled.")
+        case .staleIdentity:
+            String(localized: "One session changed while it was being rebuilt. Its saved copy was kept.")
+        case .pageFailed(let message):
+            String(localized: "One conversation page failed to load. Its saved copy was kept. \(message)")
+        case .stageFailed(let error):
+            String(localized: "One conversation failed validation. Its saved copy was kept. \(String(describing: error))")
+        case .commitRefused:
+            String(localized: "One conversation changed before commit. Its saved copy was kept.")
+        }
+    }
+
+    /// The one reload. The metadata path stays incremental; the compatibility
+    /// "clear" path is now a safe full targeted rebuild.
     ///
     /// **Ask before deleting.** The phone's cached pages and session index are
     /// the only answer an operator has when the computer is unreachable, so the
@@ -7314,29 +8706,37 @@ final class AppModel {
     /// the rows on screen exactly as they were, and the caller gets
     /// `reached == false` with the reason on ``lastError``.
     ///
-    /// The soft reload (the guide's) does not delete stored pages at all:
-    /// ``syncConversation(for:)`` merges the host's answer over what is
-    /// stored, so re-reading in place is both safer and sufficient. Only the
-    /// hard reload (``clearSessionDataAndReload()``) replaces the local copy,
-    /// and only once the computer has proved it can list the sessions.
+    /// Neither path deletes stored pages first.
     ///
-    /// - Parameter clearingIndex: whether the stored session list goes too.
+    /// - Parameter clearingIndex: compatibility name for running the full
+    ///   targeted rebuild instead of the selected-session metadata refresh.
     /// - Returns: what the desktop answered.
     private func reloadSessionData(clearingIndex: Bool) async -> MetadataReload {
-        // The proof this reload can rebuild what it is about to delete.
+        if clearingIndex {
+            guard await sessionRebuildPreflight() else {
+                return MetadataReload(sessions: sessions.count, conversations: 0, reached: false)
+            }
+            guard let plan = sessionRebuildPlan() else {
+                let message = String(localized: "Your computer did not answer. Your saved sessions are kept.")
+                lastError = message
+                connectionError = message
+                return MetadataReload(sessions: sessions.count, conversations: 0, reached: false)
+            }
+            let completed = await rebuildConversationTargets(plan, reporting: { _, _, _, _ in })
+            await persistIndex()
+            await refreshLiveActivity()
+            return MetadataReload(
+                sessions: plan.targets.count,
+                conversations: completed,
+                reached: connection != nil,
+            )
+        }
         guard await refreshSessions(reconnectingIfNeeded: true) else {
             let message = String(localized: "Your computer did not answer. Your saved sessions are kept.")
             lastError = message
             connectionError = message
             log.add(.cache, "reload: kept the local session data; the computer did not answer")
             return MetadataReload(sessions: sessions.count, conversations: 0, reached: false)
-        }
-        if clearingIndex {
-            await clearLocalSessionStorage(clearingIndex: true)
-            // The list read above was the proof, not the answer the screen
-            // keeps: the clear just dropped the rows and the index it wrote,
-            // so read the list once more now that there is something to write.
-            _ = await refreshSessions(reconnectingIfNeeded: false)
         }
         var reloaded = 0
         if let sessionId = selectedSessionId {
@@ -7348,39 +8748,6 @@ final class AppModel {
             conversations: reloaded,
             reached: connection != nil,
         )
-    }
-
-    /// Empty what this phone built from the desktop, after reading it again.
-    ///
-    /// Split out of ``reloadSessionData(clearingIndex:)`` so the rebuild can run
-    /// exactly the same clearing without going through the single-conversation
-    /// read that follows it. The cached pages always go, the session index only
-    /// when asked.
-    ///
-    /// **Only call this once a list read has answered.** Deleting first was how
-    /// a phone with no network lost the only copy of its history: the read that
-    /// was supposed to replace these pages never came back.
-    ///
-    /// - Parameter clearingIndex: whether the stored session list goes too.
-    private func clearLocalSessionStorage(clearingIndex: Bool) async {
-        await conversations.clear()
-        guard clearingIndex else { return }
-        await indexStore.clear()
-        // The rows built from the index are stale the moment it is gone:
-        // leaving them up until the read lands would draw a list that this
-        // phone has already deleted.
-        let overlayIds = Set(stashOverlayEntries.map(\.sessionId))
-        for id in overlayIds {
-            titles.removeValue(forKey: id)
-        }
-        if let hostId = host?.hostId {
-            await stashOverlay.remove(hostId: hostId)
-        }
-        hostSessions = []
-        sessions = []
-        stashOverlayEntries = []
-        workspaces = []
-        sessionsAreKnown = false
     }
 
     // MARK: - The operator's own network
@@ -7883,34 +9250,31 @@ final class AppModel {
         }
         guard connection != nil, let tag = currentTag else { return false }
         do {
-            let result = try await call("session.list", as: SessionListResult.self, historyValidity: historyValidity)
+            guard let connection else { return false }
+            let outcome = try await refreshSessionCatalog(
+                on: connection,
+                includeLegacyWorkspaces: true,
+                historyValidity: historyValidity,
+            )
             guard historyValidity?() ?? true else { return false }
             guard tag == currentTag else {
-                log.add(.cache, "session list for \(tag.hostId) dropped, the machine changed under it")
+                log.add(.cache, "session catalog for \(tag.hostId) dropped, the machine changed under it")
                 return false
             }
-            let listed = Self.scoped(result.items, to: engineScope)
-            replaceHostSessions(listed)
-            stashOverlayEntries = await stashOverlay.prune(
-                hostId: tag.hostId,
-                knownSessionIds: Set(listed.map(\.sessionId)),
-            )
-            publishMergedSessions()
-            sessionsAreKnown = true
-            // The rows carry their own titles now. Taking them here is what
-            // keeps the sidebar from asking `session.stats` once per row just to
-            // learn a name the host sent in the list it already read.
-            adoptTitles(from: listed)
-            await refreshWorkspaces(historyValidity: historyValidity)
-            guard historyValidity?() ?? true else { return false }
-            lastError = nil
-            // Written after the workspaces, so the two halves of one answer land
-            // together rather than as a list with the previous workspace set.
-            await persistIndex()
-            guard historyValidity?() ?? true else { return false }
-            // Which sessions are running is half of what the island shows, and
-            // this is the read that knows.
+            guard case .applied(let complete) = outcome else { return false }
+            // Which sessions are running is half of what the island shows. A
+            // partial catalog can still carry trustworthy status rows, so update
+            // the existing activity path before deciding rebuild completeness.
             await refreshLiveActivity()
+            guard tag == currentTag else { return false }
+            // A modern incomplete catalog is a valuable non-destructive merge
+            // but not proof that a later clear-and-rebuild can reproduce every
+            // session. Keep the rows and make the preflight fail closed.
+            guard complete else {
+                lastError = String(localized: "The computer returned only part of the session catalog.")
+                return false
+            }
+            lastError = nil
             return true
         } catch {
             guard historyValidity?() ?? true else { return false }
@@ -7927,39 +9291,6 @@ final class AppModel {
             guard tag == currentTag else { return false }
             lastError = Self.describe(error).isEmpty ? nil : Self.describe(error)
             return false
-        }
-    }
-
-    /// Re-read which workspaces DSH has.
-    ///
-    /// Best effort, and deliberately silent on failure. The session list can be
-    /// drawn without this, so a host that does not answer leaves the previous
-    /// answer in place rather than emptying the screen.
-    ///
-    /// What is *not* best effort is acting on the answer. `complete` is the
-    /// host saying "this is all of them", and only then may a workspace that is
-    /// absent be dropped — including when the list comes back empty, which is
-    /// what "the operator deleted their last workspace" looks like. Treating an
-    /// empty answer as no answer is precisely how deleted workspaces stayed on
-    /// this screen: the phone kept the old list and drew it forever.
-    private func refreshWorkspaces(historyValidity: (@MainActor () -> Bool)? = nil) async {
-        // `connection.call`, not `call`: the shared helper reconnects the whole
-        // socket when a request fails, and this is a best-effort read of a
-        // method an older host does not implement. Going through it meant one
-        // unimplemented method tore down the connection every time the session
-        // list refreshed -- which the context figure above the composer noticed
-        // before anything else did.
-        guard let connection, let tag = currentTag, historyValidity?() ?? true else { return }
-        do {
-            let result = try await loggedCall("workspace.list", on: connection, as: WorkspaceListResult.self)
-            guard historyValidity?() ?? true else { return }
-            guard result.complete else { return }
-            // The stored list is *this* computer's registry: "the host has no such
-            // workspace" is only an answer about the host that said it.
-            guard tag == currentTag else { return }
-            workspaces = Self.scoped(result.items, to: engineScope)
-        } catch {
-            // Left alone on purpose. See above.
         }
     }
 
@@ -8336,6 +9667,7 @@ final class AppModel {
         historyValidity: (@MainActor () -> Bool)? = nil,
     ) async -> Int? {
         guard historyValidity?() ?? true else { return nil }
+        guard !isHistoricalSession(sessionId) else { return nil }
         guard connection != nil else { return nil }
         guard let cache = suppliedCache ?? conversationCache(for: sessionId),
               let cached = await cache.load(sessionId: sessionId),
@@ -8349,6 +9681,11 @@ final class AppModel {
         // `hasMore` was written by an older host that answered from a short
         // cache, and only a read can replace that stale false with the truth.
         guard cached.hasMore || force else { return 0 }
+        // The revision this request is being made under. Captured before the
+        // round trip: if a verified replacement lands while the page is in
+        // flight, this page is from before it, and the atomic write below sees
+        // a different token and drops it.
+        let baseline = Self.literalRevision(cached.contentRevision)
 
         do {
             let result = try await messages(
@@ -8376,13 +9713,35 @@ final class AppModel {
             // Folded in as one step, so a reload landing at the same moment
             // cannot have its write undone by this one.
             guard historyValidity?() ?? true else { return nil }
+            let admission = PageAdmission()
             let stored = await cache.update(sessionId: sessionId) { current in
                 // `current` rather than the `cached` read before the request:
                 // that one is several round trips old by now, and anything the
                 // time it took fetched would be thrown away.
-                Self.folding(older: result, into: current ?? cached, sessionId: sessionId)
+                guard let current else {
+                    // Nothing is stored now, so there is no revision to defend.
+                    // Fold into the copy read before the request, as before.
+                    return Self.folded(older: result, into: cached, sessionId: sessionId)
+                }
+                guard let admitted = Self.adoptingOlderPage(
+                    result,
+                    into: current,
+                    baseline: baseline,
+                    sessionId: sessionId,
+                ) else {
+                    admission.refuse()
+                    return current
+                }
+                return admitted
             }
             guard historyValidity?() ?? true else { return nil }
+            guard !admission.isRefused else {
+                log.add(
+                    .cache,
+                    "session \(sessionId): dropped an older page read before the verified revision",
+                )
+                return nil
+            }
             lastError = nil
             log.add(
                 .cache,
@@ -8447,28 +9806,100 @@ final class AppModel {
     /// page's cut and `hasMore` describe the older end, which is this page's
     /// whole subject.
     ///
+    /// The revision is the admission. A page read before a verified replacement
+    /// echoes the older token; folding it in would restore corrected same-id
+    /// rows to their stale text while carrying the verified marker, so the
+    /// corruption would look verified. Refusing returns `known` byte for byte:
+    /// no item, turn, cursor, stat or marker changes.
+    ///
     /// - Parameters:
     ///   - page: one page the host returned for `beforeSeq`.
     ///   - known: what the phone holds for the session.
+    ///   - baseline: the revision the cache held before the page was requested,
+    ///     when one was held.
     ///   - sessionId: the session the page belongs to.
-    /// - Returns: the conversation with the page folded in.
-    private nonisolated static func folding(
+    /// - Returns: the conversation with the page folded in, or `known` unchanged
+    ///   when the page was read before the revision this copy was verified at.
+    nonisolated static func folding(
+        older page: SessionMessagesResult,
+        into known: CachedConversation,
+        baseline: String? = nil,
+        sessionId: String,
+    ) -> CachedConversation {
+        adoptingOlderPage(
+            page,
+            into: known,
+            baseline: baseline,
+            sessionId: sessionId,
+        ) ?? known
+    }
+
+    /// Fold an older page in, or `nil` when the whole page must be dropped.
+    ///
+    /// `nil` is the caller's "no progress": ``loadOlder(sessionId:force:cache:historyValidity:)``
+    /// returns `nil` for it, and backfill therefore stops instead of claiming a
+    /// page it did not take.
+    ///
+    /// - Parameters:
+    ///   - page: one page the host returned for `beforeSeq`.
+    ///   - known: the stored copy the deciding write read.
+    ///   - baseline: the revision held before the request, when one was held.
+    ///   - sessionId: the session the page belongs to.
+    /// - Returns: the conversation to store, or `nil` when the page was refused.
+    nonisolated static func adoptingOlderPage(
+        _ page: SessionMessagesResult,
+        into known: CachedConversation,
+        baseline: String?,
+        sessionId: String,
+    ) -> CachedConversation? {
+        switch pageVerdict(page, over: known, baseline: baseline) {
+        case .refused:
+            return nil
+        case .fresh:
+            return folded(older: page, into: known, sessionId: sessionId)
+        case .unknown:
+            return folded(
+                older: page,
+                into: known,
+                sessionId: sessionId,
+                preservingKnownItems: true,
+            )
+        }
+    }
+
+    /// The merge itself, once the page has been admitted.
+    ///
+    /// - Parameter preservingKnownItems: `true` for a page that echoes no
+    ///   revision: its same-id items cannot win, only ids the cache lacks are
+    ///   added.
+    private nonisolated static func folded(
         older page: SessionMessagesResult,
         into known: CachedConversation,
         sessionId: String,
+        preservingKnownItems: Bool = false,
     ) -> CachedConversation {
-        CachedConversation(
+        let fresh = page.conversationItems()
+        return CachedConversation(
             sessionId: sessionId,
-            items: mergeConversations(cached: known.items, fresh: page.conversationItems()),
+            items: preservingKnownItems
+                ? mergingUnknownEcho(cached: known.items, fresh: fresh)
+                : mergeConversations(cached: known.items, fresh: fresh),
             throughSeq: known.throughSeq,
             hasMore: page.hasMore,
-            turns: mergeTurns(cached: known.turns ?? [], fresh: page.conversationTurns()),
+            turns: preservingKnownItems
+                ? mergeTurns(
+                    cached: known.turns ?? [],
+                    fresh: page.conversationTurns(),
+                    preservingKnownItems: true,
+                )
+                : mergeTurns(cached: known.turns ?? [], fresh: page.conversationTurns()),
             oldestSeq: [known.oldestSeq, page.oldestSeq].compactMap { $0 }.min(),
             historyCursor: [known.historyCursor, page.oldestRawSeq ?? page.oldestSeq]
                 .compactMap { $0 }
                 .min(),
             stats: statsFrame(carrying: page.context, over: known.stats),
             deliveredSeq: known.deliveredSeq,
+            contentRevision: known.contentRevision,
         )
     }
 
@@ -8503,6 +9934,411 @@ final class AppModel {
     /// - Returns: the cached conversation, or `nil` when none is stored.
     func cachedConversation(for sessionId: String) async -> CachedConversation? {
         await loadScopedConversation(sessionId)
+    }
+
+    // MARK: - Trusted content revisions
+
+    /// One exact body re-stage: this directory, this session, this revision.
+    ///
+    /// The revision is part of the identity on purpose. A newer token is a
+    /// different piece of work, not a retry of the older one, so a task still
+    /// staging revision A can never swallow revision B.
+    private struct ContentRevisionSyncKey: Hashable, Sendable {
+        let directory: SessionDirectoryIdentity
+        let sessionId: String
+        let revision: String
+    }
+
+    /// How many revision re-stages may run at once.
+    ///
+    /// Three: each one is a whole conversation of pages, and this runs behind
+    /// the catalog, not on a screen the operator is waiting for.
+    private static let contentRevisionSyncConcurrency = 3
+
+    /// The directory whose tokens are in ``observedContentRevisionTokens``.
+    @ObservationIgnored private var contentRevisionSyncDirectory: SessionDirectoryIdentity?
+    /// The last catalog token each active session showed in this scope, so a
+    /// tick that changed nothing schedules nothing.
+    @ObservationIgnored private var observedContentRevisionTokens: [String: String] = [:]
+    /// Bodies a catalog answer asked for and no checked commit has proven yet.
+    @ObservationIgnored private var pendingContentRevisionSyncs: Set<ContentRevisionSyncKey> = []
+    /// Pending keys in discovery order, so the pump has a stable queue.
+    @ObservationIgnored private var contentRevisionSyncOrder: [ContentRevisionSyncKey] = []
+    /// Keys currently staging. A second schedule for one of these coalesces.
+    @ObservationIgnored private var activeContentRevisionSyncs: Set<ContentRevisionSyncKey> = []
+    @ObservationIgnored private var isDrainingContentRevisionSyncs = false
+
+    /// A revision is a token only when it has text. Whitespace is the host
+    /// saying "no revision", never a revision of blanks.
+    private nonisolated static func verifiedContentRevision(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+
+    /// Whether a returned page may be folded into what the cache holds now, and
+    /// how much of it may win.
+    ///
+    /// Three answers, and each is load-bearing:
+    ///
+    /// - A stored token with a page that names the same token: the page belongs
+    ///   to the revision this cache was verified at, so it is folded in with the
+    ///   ordinary fresh-wins merge, whichever revision the request started from.
+    /// - A stored token with a page that names a different one: the page was
+    ///   read before a verified replacement, and folding it in would restore
+    ///   corrected same-id rows to their stale text while the verified marker
+    ///   kept saying the result is trustworthy. Refused whole.
+    /// - A stored token with a page that names nothing: an older host, or a read
+    ///   with no revision to echo. It is admitted only when the token captured
+    ///   before the request is still the stored one -- otherwise it is exactly
+    ///   the stale page above, just quieter. An admitted nil echo still cannot
+    ///   prove it is newer than a verified copy, so it only contributes item ids
+    ///   the cache does not already hold.
+    ///
+    /// No stored token is an older host, or a cache no verified commit has
+    /// touched: there is no proven revision to defend, so every page is admitted
+    /// with the legacy fresh-wins merge.
+    ///
+    /// Matching is literal. The only normalisation is trimming to decide whether
+    /// a value names a revision at all: tokens are compared as strings, with no
+    /// case folding and no other rewriting.
+    ///
+    /// - Parameters:
+    ///   - page: the page the host returned.
+    ///   - known: the stored copy the deciding write read, never an older one.
+    ///   - baseline: the token the request started from, when one was held.
+    /// - Returns: the merge rule the page earns.
+    private nonisolated static func pageVerdict(
+        _ page: SessionMessagesResult,
+        over known: CachedConversation?,
+        baseline: String?,
+    ) -> PageRevisionVerdict {
+        guard let current = literalRevision(known?.contentRevision) else { return .fresh }
+        guard let echoed = literalRevision(page.contentRevision) else {
+            return literalRevision(baseline) == current ? .unknown : .refused
+        }
+        return echoed == current ? .fresh : .refused
+    }
+
+    /// A revision token with whitespace removed from the decision, not the value.
+    ///
+    /// `nil` (or all whitespace) means the host named no revision. Anything with
+    /// text is returned byte for byte, so two tokens are equal only when they
+    /// are the same string.
+    private nonisolated static func literalRevision(_ value: String?) -> String? {
+        guard let value,
+              !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return value
+    }
+
+    /// How a page stands against the verified revision stored now.
+    private enum PageRevisionVerdict: Sendable, Equatable {
+        /// Fold in with the ordinary fresh-wins merge.
+        case fresh
+        /// Fold in only the item ids the cache does not already hold.
+        case unknown
+        /// Drop the whole page; nothing it carries may change.
+        case refused
+    }
+
+    /// Fold a page that echoes no revision without letting it overwrite proof.
+    ///
+    /// The cache's same-id value wins: an echoed copy cannot demonstrate it is
+    /// newer than the verified one, so only ids the phone does not already hold
+    /// are appended. Turns still use ``mergeTurns(cached:fresh:)``: a turn is a
+    /// union by id, and a still-open turn may legitimately gain events from a
+    /// page even when its items are held back.
+    private nonisolated static func mergingUnknownEcho(
+        cached: [ConversationItem],
+        fresh: [ConversationItem],
+    ) -> [ConversationItem] {
+        var byId: [String: ConversationItem] = [:]
+        for item in cached { byId[item.id] = item }
+        for item in fresh where byId[item.id] == nil { byId[item.id] = item }
+        return byId.values.sorted(by: ConversationItem.precedes)
+    }
+
+    /// Records one page's refusal from inside a synchronous cache transform.
+    ///
+    /// The transform cannot return a decision beside its value, and a captured
+    /// mutable `var` is not sendable. The lock makes the hand-off honest: the
+    /// transform runs once, and the caller reads this after its `await`.
+    private final class PageAdmission: @unchecked Sendable {
+        private let lock = NSLock()
+        private var refused = false
+
+        var isRefused: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return refused
+        }
+
+        func refuse() {
+            lock.lock()
+            refused = true
+            lock.unlock()
+        }
+    }
+
+    /// Schedule the body re-stages one checked catalog write proves.
+    ///
+    /// Called only for an answer that is already adopted and sequenced, so the
+    /// rows and the identity are the ones this phone will actually draw. The
+    /// first answer for a scope enqueues every nonblank token it carries --
+    /// that is how a cold launch discovers revisions the directory already
+    /// persisted, including an answer whose delta added no rows.
+    ///
+    /// - Parameters:
+    ///   - directory: the exact directory identity of the committed answer.
+    ///   - activeRows: the active rows adopted from it.
+    private func scheduleContentRevisionSyncs(
+        directory: SessionDirectoryIdentity,
+        activeRows: [SessionRow],
+    ) {
+        // A different directory is a different world. Nothing queued for the
+        // old one may read this one's bodies, and its tokens say nothing here.
+        if contentRevisionSyncDirectory != directory {
+            contentRevisionSyncDirectory = directory
+            observedContentRevisionTokens.removeAll()
+            pendingContentRevisionSyncs.removeAll()
+            contentRevisionSyncOrder.removeAll()
+            // A proof belongs to the directory it was read in. Keeping it
+            // across a switch would let the next directory's page draw it.
+            contentRevisionCompletions.removeAll()
+        }
+        let previous = observedContentRevisionTokens
+        let firstObservation = previous.isEmpty
+        var observed = previous
+        var live: Set<String> = []
+        for row in activeRows where !row.isSubagent {
+            live.insert(row.sessionId)
+            guard let revision = Self.verifiedContentRevision(row.contentRevision) else {
+                observed.removeValue(forKey: row.sessionId)
+                continue
+            }
+            let changed = firstObservation || observed[row.sessionId] != revision
+            observed[row.sessionId] = revision
+            guard changed else { continue }
+            let key = ContentRevisionSyncKey(
+                directory: directory,
+                sessionId: row.sessionId,
+                revision: revision,
+            )
+            // Already staging this exact triple: the refresh coalesces into it.
+            guard !activeContentRevisionSyncs.contains(key) else { continue }
+            if pendingContentRevisionSyncs.insert(key).inserted {
+                contentRevisionSyncOrder.append(key)
+            }
+        }
+        observed = observed.filter { live.contains($0.key) }
+        observedContentRevisionTokens = observed
+        // A failed or conflicted attempt stays pending. It is not a token
+        // change, so the loop above cannot reach it; this same-scope refresh is
+        // its next chance.
+        var queued = Set(contentRevisionSyncOrder)
+        for key in pendingContentRevisionSyncs.sorted(by: {
+            ($0.sessionId, $0.revision) < ($1.sessionId, $1.revision)
+        }) {
+            guard key.directory == directory,
+                  !queued.contains(key),
+                  !activeContentRevisionSyncs.contains(key)
+            else { continue }
+            contentRevisionSyncOrder.append(key)
+            queued.insert(key)
+        }
+        startContentRevisionSyncsIfNeeded()
+    }
+
+    private func startContentRevisionSyncsIfNeeded() {
+        guard !isDrainingContentRevisionSyncs, !contentRevisionSyncOrder.isEmpty else {
+            return
+        }
+        isDrainingContentRevisionSyncs = true
+        Task { [weak self] in
+            guard let self else { return }
+            await self.drainContentRevisionSyncs()
+            self.isDrainingContentRevisionSyncs = false
+            // A catalog answer can land while the last task finishes. Its queue
+            // entry must not wait for the next answer.
+            self.startContentRevisionSyncsIfNeeded()
+        }
+    }
+
+    private func drainContentRevisionSyncs() async {
+        await withTaskGroup(of: Void.self) { group in
+            var running = 0
+            while !Task.isCancelled {
+                if running >= Self.contentRevisionSyncConcurrency {
+                    _ = await group.next()
+                    running -= 1
+                    continue
+                }
+                guard let key = nextContentRevisionSync() else {
+                    guard running > 0 else { break }
+                    _ = await group.next()
+                    running -= 1
+                    continue
+                }
+                activeContentRevisionSyncs.insert(key)
+                group.addTask { [weak self] in
+                    guard let self else { return }
+                    await self.runContentRevisionSync(key)
+                }
+                running += 1
+            }
+        }
+    }
+
+    private func nextContentRevisionSync() -> ContentRevisionSyncKey? {
+        while !contentRevisionSyncOrder.isEmpty {
+            let key = contentRevisionSyncOrder.removeFirst()
+            guard pendingContentRevisionSyncs.contains(key),
+                  !activeContentRevisionSyncs.contains(key)
+            else { continue }
+            return key
+        }
+        return nil
+    }
+
+    /// Re-stage one body for one exact catalog revision.
+    ///
+    /// The directory identity and the row token are checked before any blob is
+    /// read and again after every await, so a task that outlives its catalog
+    /// answer discards itself instead of writing a body from another scope.
+    private func runContentRevisionSync(_ key: ContentRevisionSyncKey) async {
+        defer { activeContentRevisionSyncs.remove(key) }
+        guard pendingContentRevisionSyncs.contains(key),
+              contentRevisionSyncRow(for: key) != nil,
+              let cache = conversationCache(for: key.sessionId)
+        else {
+            pendingContentRevisionSyncs.remove(key)
+            return
+        }
+        guard let cached = await cache.load(sessionId: key.sessionId) else {
+            // The row is active but this phone has no body for it yet. Keep the
+            // token queued: a later catalog refresh re-stages it once the
+            // ordinary history pass has persisted a body.
+            return
+        }
+        guard pendingContentRevisionSyncs.contains(key),
+              let currentRow = contentRevisionSyncRow(for: key)
+        else {
+            pendingContentRevisionSyncs.remove(key)
+            return
+        }
+        guard !cached.items.isEmpty || cached.throughSeq != nil else { return }
+        guard cached.contentRevision != key.revision else {
+            // An earlier pass already proved this exact revision into the body;
+            // there is nothing to fetch, and the visible page can draw it from
+            // the local copy alone.
+            pendingContentRevisionSyncs.remove(key)
+            publishContentRevisionCompletion(for: key)
+            return
+        }
+        _ = await replaceConversationStaged(
+            row: currentRow,
+            in: nil,
+            validity: { [weak self] in self?.contentRevisionSyncRow(for: key) != nil },
+        )
+        // Only the body itself can prove the step: reload what the checked
+        // commit left on disk and believe its revision, not the outcome value.
+        guard pendingContentRevisionSyncs.contains(key),
+              let persisted = await cache.load(sessionId: key.sessionId),
+              persisted.contentRevision == key.revision
+        else { return }
+        pendingContentRevisionSyncs.remove(key)
+        publishContentRevisionCompletion(for: key)
+        log.add(
+            .sync,
+            "history revision: session \(key.sessionId) verified at its catalog revision",
+        )
+    }
+
+    /// The active row for this key, when the catalog still says exactly what
+    /// the task was scheduled for.
+    private func contentRevisionSyncRow(
+        for key: ContentRevisionSyncKey,
+    ) -> SessionRow? {
+        guard sessionDirectoryIdentity(for: key.directory.hostId) == key.directory,
+              !isHistoricalSession(key.sessionId),
+              let row = hostSessions.first(where: { $0.sessionId == key.sessionId }),
+              !row.isSubagent,
+              Self.verifiedContentRevision(row.contentRevision) == key.revision
+        else { return nil }
+        return row
+    }
+
+    // MARK: - Proven content revisions
+
+    /// A durable proof that one session's stored body carries one exact
+    /// catalog revision.
+    ///
+    /// `sequence` makes two proofs of the same revision distinct: a body that
+    /// was corrected to a token the page already drew still has to be read
+    /// back, and the page watches this value rather than the revision string.
+    struct ContentRevisionCompletion: Equatable, Sendable {
+        let revision: String
+        let sequence: UInt64
+    }
+
+    /// The exact directory and session a completion belongs to.
+    private struct ContentRevisionCompletionKey: Hashable, Sendable {
+        let directory: SessionDirectoryIdentity
+        let sessionId: String
+    }
+
+    /// Proofs read back from the durable body cache, for the directory whose
+    /// catalog was last adopted.
+    ///
+    /// Observable on purpose: this is the only thing a visible page watches to
+    /// learn that a corrected body can be drawn without a request. It is
+    /// cleared with the scope in ``scheduleContentRevisionSyncs(directory:activeRows:)``,
+    /// and a lookup is answered only for the adopted directory, so a proof from
+    /// another host, account or agent cannot refresh the wrong page.
+    private var contentRevisionCompletions: [ContentRevisionCompletionKey: ContentRevisionCompletion] = [:]
+    /// Monotonic order of published proofs. Never reset: a proof left over from
+    /// another directory must not compare equal to a later one.
+    @ObservationIgnored private var contentRevisionCompletionSequence: UInt64 = 0
+
+    /// The durable correction proven for one session in the adopted directory.
+    ///
+    /// Reading this from a view registers the observation; a session from
+    /// another directory simply has no completion to return.
+    ///
+    /// - Parameter sessionId: the session whose page is asking.
+    /// - Returns: the proven revision and its sequence, or `nil`.
+    func contentRevisionCompletion(for sessionId: String) -> ContentRevisionCompletion? {
+        // Read once even before a directory or a proof exists. A page that
+        // asked during launch must observe the later catalog commit and the
+        // first proof, or it would never be told when the durable correction
+        // finally lands.
+        let completions = contentRevisionCompletions
+        guard let directory = contentRevisionSyncDirectory,
+              sessionDirectoryIdentity(for: directory.hostId) == directory
+        else { return nil }
+        return completions[
+            ContentRevisionCompletionKey(directory: directory, sessionId: sessionId)
+        ]
+    }
+
+    /// Publish a completion only for the exact directory and row still adopted.
+    ///
+    /// The checks repeat after the staging awaits because a catalog answer may
+    /// have replaced either one while the body was being read or written.
+    ///
+    /// - Parameter key: the exact revision whose marker was read back.
+    private func publishContentRevisionCompletion(for key: ContentRevisionSyncKey) {
+        guard key.directory == contentRevisionSyncDirectory,
+              contentRevisionSyncRow(for: key) != nil
+        else { return }
+        contentRevisionCompletionSequence &+= 1
+        contentRevisionCompletions[
+            ContentRevisionCompletionKey(directory: key.directory, sessionId: key.sessionId)
+        ] = ContentRevisionCompletion(
+            revision: key.revision,
+            sequence: contentRevisionCompletionSequence,
+        )
     }
 
     /// How many conversation pages a history sync may have in flight.
@@ -8719,6 +10555,7 @@ final class AppModel {
             for: entry.session.sessionId,
             page: page,
             delta: entry.cursor.isDelta,
+            baseline: entry.baselineRevision,
             historyValidity: historyValidity,
         )
         guard historyValidity?() ?? true else { return false }
@@ -8781,6 +10618,7 @@ final class AppModel {
                 stats: base.stats,
                 deliveredSeq: base.deliveredSeq,
                 syncedUpdatedAt: updatedAt,
+                contentRevision: base.contentRevision,
             )
         }
         return historyValidity?() ?? true
@@ -8825,7 +10663,14 @@ final class AppModel {
 
     /// Fetch one session's page and fold it into the cache.
     ///
-    /// - Parameter sessionId: the session to sync.
+    /// - Parameters:
+    ///   - sessionId: the session to sync.
+    ///   - page: a page already fetched by the batch pass, or `nil` to read one.
+    ///   - delta: whether `page` came from a delta read.
+    ///   - baseline: the verified revision the batch captured when it chose the
+    ///     cursor. Ignored when `page` is `nil`, where the pre-request load below
+    ///     is the capture.
+    ///   - historyValidity: whether the request that asked for this still stands.
     /// - Returns: the items now known and the usage frame the cache holds after
     ///   the page's context figure was folded in.
     @discardableResult
@@ -8833,10 +10678,23 @@ final class AppModel {
         for sessionId: String,
         page: SessionMessagesResult? = nil,
         delta: Bool? = nil,
+        baseline: String? = nil,
         historyValidity: (@MainActor () -> Bool)? = nil,
     ) async -> SyncedConversation {
         guard let cache = conversationCache(for: sessionId) else {
             return SyncedConversation(items: [], stats: nil, succeeded: false)
+        }
+        // A retained row is an offline reading surface. Its scope is still the
+        // exact one that wrote the body, which is what makes this cache lookup
+        // safe, but its archived state must not turn the page into a live sync
+        // or a send target.
+        if isHistoricalSession(sessionId) {
+            let cached = await cache.load(sessionId: sessionId)
+            return SyncedConversation(
+                items: cached?.items ?? [],
+                stats: cached?.stats,
+                succeeded: cached != nil,
+            )
         }
         // The page's own read is the other publish point: every refresh of the
         // conversation folds the page's context figure into the frame (see
@@ -8850,9 +10708,15 @@ final class AppModel {
             // trip the fan-out just removed.
             let result: SessionMessagesResult
             let isDelta: Bool
+            // What the request was read under, captured before it was issued.
+            // A nil echo is admitted only while this is still the stored token
+            // at write time; a verified replacement landing mid-flight changes
+            // the stored token and makes the page stale.
+            let baselineRevision: String?
             if let page {
                 result = page
                 isDelta = delta ?? false
+                baselineRevision = Self.literalRevision(baseline)
             } else {
                 // What this phone holds decides what the host sends. A refresh
                 // used to download the whole tail every time -- the phone already
@@ -8862,6 +10726,7 @@ final class AppModel {
                 guard historyValidity?() ?? true else { throw CancellationError() }
                 let cursor = Self.nextCursor(for: known)
                 isDelta = cursor.isDelta
+                baselineRevision = Self.literalRevision(known?.contentRevision)
                 result = try await messages(sessionId: sessionId, afterSeq: cursor, historyValidity: historyValidity)
             }
             guard historyValidity?() ?? true else { throw CancellationError() }
@@ -8874,10 +10739,25 @@ final class AppModel {
             // two overlapping read-modify-writes of one file lose one of them,
             // and what is lost is a page somebody just asked for.
             guard historyValidity?() ?? true else { throw CancellationError() }
+            let admission = PageAdmission()
             let stored = await cache.update(sessionId: sessionId) { cached in
-                CachedConversation(
+                // The latest value this write read, not the copy loaded before
+                // the request: a verified replacement may have landed while the
+                // page was in flight. A page from before that revision is
+                // refused rather than folded over the corrected body.
+                let verdict = Self.pageVerdict(result, over: cached, baseline: baselineRevision)
+                if verdict == .refused, let cached {
+                    admission.refuse()
+                    return cached
+                }
+                return CachedConversation(
                     sessionId: sessionId,
-                    items: mergeConversations(cached: cached?.items ?? [], fresh: fresh),
+                    // A nil echo that can only prove it is a copy of the
+                    // revision stored now adds item ids the phone lacks; it
+                    // never rewrites a same-id value.
+                    items: verdict == .unknown
+                        ? Self.mergingUnknownEcho(cached: cached?.items ?? [], fresh: fresh)
+                        : mergeConversations(cached: cached?.items ?? [], fresh: fresh),
                     throughSeq: result.asOfSeq,
                     // A delta read does not get to say whether older history
                     // exists: it asked for new records, and the host answers
@@ -8888,8 +10768,15 @@ final class AppModel {
                     // Grouped on the fresh page and kept beside it, because a
                     // page is where the turn boundaries are -- they are in the
                     // records, and the merged item list has already lost which
-                    // step belonged to what.
-                    turns: mergeTurns(cached: cached?.turns ?? [], fresh: freshTurns),
+                    // step belonged to what. An unknown echo preserves same-id
+                    // prompt and step values in the turns the screen draws too.
+                    turns: verdict == .unknown
+                        ? mergeTurns(
+                            cached: cached?.turns ?? [],
+                            fresh: freshTurns,
+                            preservingKnownItems: true,
+                        )
+                        : mergeTurns(cached: cached?.turns ?? [], fresh: freshTurns),
                     // The older of the two: this page may not reach as far back as
                     // what is already stored, and paging from the wrong end would
                     // re-fetch what is already here.
@@ -8909,9 +10796,19 @@ final class AppModel {
                     deliveredSeq: [cached?.deliveredSeq, result.newestDeliveredSeq]
                         .compactMap { $0 }
                         .max(),
+                    // Carried, never written from this page: an ordinary or
+                    // stale delta cannot prove a revision. Only the staged
+                    // verified commit may advance it.
+                    contentRevision: cached?.contentRevision,
                 )
             }
             guard historyValidity?() ?? true else { throw CancellationError() }
+            guard !admission.isRefused else {
+                // Not an answer: the cache already holds the verified body, and
+                // the caller must not record this page as covered history.
+                log.add(.cache, "session \(sessionId): dropped a page read before the verified revision")
+                return SyncedConversation(items: stored.items, stats: stored.stats, succeeded: false)
+            }
             lastError = nil
             conversationError = nil
             log.add(.cache, "session \(sessionId): stored \(stored.items.count) items")
@@ -9065,6 +10962,11 @@ final class AppModel {
                        !BackgroundSync.mayStartRequest(now: Date(), expiresAt: deadline) {
                         break
                     }
+                    // The revision the repair request is made under. Captured
+                    // before the round trip, for the same reason as in
+                    // `loadOlder`: a replacement landing mid-flight makes this
+                    // page stale, and the atomic write must see that.
+                    let baseline = Self.literalRevision(cached.contentRevision)
                     do {
                         let page = try await messages(
                             sessionId: sessionId,
@@ -9087,7 +10989,12 @@ final class AppModel {
                                 throughSeq: nil,
                                 turns: [],
                             )
-                            return Self.folding(older: page, into: known, sessionId: sessionId)
+                            return Self.folding(
+                                older: page,
+                                into: known,
+                                baseline: baseline,
+                                sessionId: sessionId,
+                            )
                         }
                         guard historyValidity?() ?? true else { return changed }
                         if staleRunningTurn(in: stored.turns ?? []) == nil {
@@ -9185,6 +11092,7 @@ final class AppModel {
                 oldestSeq: known?.oldestSeq,
                 stats: known?.stats,
                 deliveredSeq: known?.deliveredSeq,
+                contentRevision: known?.contentRevision,
             )
         }
     }
@@ -9218,6 +11126,7 @@ final class AppModel {
                 oldestSeq: existing?.oldestSeq,
                 stats: frame,
                 deliveredSeq: existing?.deliveredSeq,
+                contentRevision: existing?.contentRevision,
             )
         }
         if let scope = sessionSettingsScope(for: sessionId) {
@@ -11066,15 +12975,46 @@ extension MizarConnection: LinkWatchdogCoordinator.Connection {
     }
 }
 
-/// A one-way flag a task sets when it returns.
-///
-/// The rebuild has to know when the history pass has finished so its mirror can
-/// stop, and `Task` has no "is finished" to ask. Isolated to the main actor
-/// because both tasks here are: the flag is read in a loop that must see the
-/// write.
+private struct SessionRebuildRunIdentity: Equatable, Sendable {
+    let history: ConversationSyncCoordinator.RunIdentity
+    let directory: AppModel.SessionDirectoryIdentity
+    let access: SessionRebuildRunAccess
+}
+
+private enum SessionRebuildRunAccess: Equatable, Sendable {
+    case scoped(RemoteAgentScope)
+    case direct
+}
+
+private enum SessionRebuildTargetScope: Equatable, Sendable {
+    case scoped(RemoteSessionScope)
+    case direct(AppModel.SessionDirectoryIdentity)
+
+    var hostId: String {
+        switch self {
+        case .scoped(let scope):
+            scope.agent.hostId
+        case .direct(let directory):
+            directory.hostId
+        }
+    }
+}
+
+private struct SessionRebuildTarget: Sendable, Equatable {
+    let row: SessionRow
+    let targetScope: SessionRebuildTargetScope
+    let scopeId: String
+}
+
+private struct SessionRebuildPlan: Sendable, Equatable {
+    let identity: SessionRebuildRunIdentity
+    let targets: [SessionRebuildTarget]
+}
+
 @MainActor
-final class SessionRebuildCompletion {
-    var isDone = false
+private final class SessionRebuildPlanBox {
+    var plan: SessionRebuildPlan?
+    var completed = 0
 }
 
 /// Runs one rebuild of the local session data, phase by phase.
@@ -11092,20 +13032,20 @@ final class SessionRebuildCoordinator {
     /// What the rebuild asks the model to do, in the order it asks.
     struct Steps {
         /// Ask the computer whether it can answer at all, before anything is
-        /// deleted. `false` aborts the run `.failed` with every stored page,
-        /// the session index and the rows still in place -- a rebuild that
-        /// cannot see the computer has nothing to put back.
+        /// read. `false` aborts the run `.failed` with every stored page and
+        /// the session index still in place.
         var preflight: @MainActor () async -> Bool
-        /// Delete what this phone kept -- the pages and the session index.
-        ///
-        /// Only ever called after ``preflight`` answered `true`.
-        var clear: @MainActor () async -> Void
         /// How many sessions the list the preflight read holds.
         var list: @MainActor () async -> Int
+        /// Snapshot the active eligible targets after the list proof.
+        var prepare: @MainActor () async -> Int
         /// Re-read every conversation page. The report carries the completed
-        /// count, the total and the session being read, as the pass knows them.
-        var rebuild: @MainActor (_ report: @MainActor (Int, Int, String?) -> Void) async -> Int
-        /// Write the index back and settle the Live Activity.
+        /// count, the captured total, the session that settled, and any failure
+        /// text that should make the run settle `.failed`.
+        var rebuild: @MainActor (
+            _ report: @MainActor (Int, Int, String?, String?) -> Void
+        ) async -> Int
+        /// Persist the ordinary list refresh and settle the Live Activity.
         var finish: @MainActor () async -> AppModel.MetadataReload
     }
 
@@ -11119,7 +13059,8 @@ final class SessionRebuildCoordinator {
     ///   - now: the clock, injectable so a test can pin the elapsed time.
     /// - Returns: the run, or `nil` when one was already running. The second
     ///   request is ignored rather than queued: two rebuilds over one list would
-    ///   clear each other's work, and the first is what the operator waits on.
+    ///   compete for the same targets, and the first is what the operator waits
+    ///   on.
     @discardableResult
     func start(
         _ steps: Steps,
@@ -11127,13 +13068,12 @@ final class SessionRebuildCoordinator {
     ) -> Task<Void, Never>? {
         guard progress?.isRunning != true else { return nil }
         // Asking first is the whole contract: the phase order is the order in
-        // which the work is safe, and deleting before the computer answered is
-        // what made a rebuild over an unreachable computer destructive.
+        // which the work is safe.
         progress = AppModel.SessionRebuildProgress(phase: .listing, startedAt: now())
 
         return Task { [weak self] in
             guard let self else { return }
-            guard await steps.preflight() else {
+            guard !Task.isCancelled, await steps.preflight() else {
                 self.update {
                     $0.phase = .failed
                     $0.finishedAt = now()
@@ -11142,17 +13082,33 @@ final class SessionRebuildCoordinator {
                 return
             }
 
-            self.update { $0.phase = .clearing }
-            await steps.clear()
             let listed = await steps.list()
             self.update { $0.total = max($0.total, listed) }
 
+            self.update { $0.phase = .preparing }
+            let prepared = await steps.prepare()
+            self.update {
+                $0.total = prepared
+                $0.completed = 0
+                $0.currentTitle = nil
+            }
+
+            guard !Task.isCancelled else {
+                self.update {
+                    $0.phase = .failed
+                    $0.finishedAt = now()
+                    $0.failure = String(localized: "Session rebuild was cancelled.")
+                }
+                return
+            }
+
             self.update { $0.phase = .rebuilding }
-            let completed = await steps.rebuild { completed, total, title in
+            let completed = await steps.rebuild { completed, total, title, failure in
                 self.update {
                     $0.completed = completed
-                    $0.total = max($0.total, total)
+                    $0.total = total
                     $0.currentTitle = title
+                    if let failure { $0.failure = failure }
                 }
             }
             self.update {
@@ -11166,11 +13122,11 @@ final class SessionRebuildCoordinator {
             self.update {
                 $0.result = result
                 $0.finishedAt = now()
-                if result.reached {
+                if result.reached, $0.failure == nil {
                     $0.phase = .done
                 } else {
                     $0.phase = .failed
-                    $0.failure = String(localized: "Your computer did not answer.")
+                    $0.failure = $0.failure ?? String(localized: "Your computer did not answer.")
                 }
             }
         }

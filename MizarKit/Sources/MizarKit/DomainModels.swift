@@ -400,6 +400,11 @@ public struct SessionRow: Codable, Sendable, Equatable, Identifiable {
     /// `nil` is "this host cannot say", not zero. Additive: it is the third
     /// field that used to cost one `session.stats` request per row.
     public let context: ContextPressure?
+    /// An opaque revision for this session's source content, when the host
+    /// supplies one. A different value on a later row means the cached
+    /// conversation is stale even if `updatedAt` did not move; `nil` (or an
+    /// older host) adds no requirement. Additive.
+    public let contentRevision: String?
 
     public var id: String { sessionId }
 
@@ -417,6 +422,7 @@ public struct SessionRow: Codable, Sendable, Equatable, Identifiable {
         model: String? = nil,
         context: ContextPressure? = nil,
         turnStartedAt: Double? = nil,
+        contentRevision: String? = nil,
     ) {
         self.sessionId = sessionId
         self.updatedAt = updatedAt
@@ -431,6 +437,7 @@ public struct SessionRow: Codable, Sendable, Equatable, Identifiable {
         self.title = title
         self.model = model
         self.context = context
+        self.contentRevision = contentRevision
     }
 
     /// Last activity as a date.

@@ -4,10 +4,10 @@
 //
 //  One rebuild of the local session data, as the files page draws it.
 //
-//  This used to be a sheet with a spinner: the settings button threw the stored
-//  sessions away and showed "Loading your sessions…" until the read returned.
-//  Over a relay that is minutes, and the page could not say what it was doing or
-//  how much was left.
+//  This used to be a sheet with a spinner. The rebuild keeps saved pages
+//  readable while each conversation is staged, commits each successful page
+//  after it completes, and leaves a failed session's existing pages unchanged.
+//  Over a relay that takes minutes, the page also needs to say how much is left.
 //
 //  A leaf view on purpose -- one value in, no model, no environment -- for two
 //  reasons that point the same way. The snapshot suite can render its three
@@ -46,7 +46,7 @@ struct SessionRebuildStatusView: View {
     @ViewBuilder
     private func content(at instant: Date) -> some View {
         switch progress.phase {
-        case .clearing, .listing, .rebuilding, .finishing:
+        case .preparing, .listing, .rebuilding, .finishing:
             running(at: instant)
         case .done:
             done
@@ -85,8 +85,8 @@ struct SessionRebuildStatusView: View {
     @ViewBuilder
     private var phaseText: some View {
         switch progress.phase {
-        case .clearing:
-            Text("Clearing the local cache")
+        case .preparing:
+            Text("Preparing a safe rebuild")
         case .listing:
             Text("Reading the session list")
         case .rebuilding:
@@ -97,7 +97,7 @@ struct SessionRebuildStatusView: View {
                 Text("Rebuilding conversation pages \(progress.completed)/\(progress.total)")
             }
         case .finishing:
-            Text("Writing the local index")
+            Text("Saving completed conversation pages")
         case .done, .failed:
             EmptyView()
         }
@@ -123,10 +123,10 @@ struct SessionRebuildStatusView: View {
 
     private var done: some View {
         VStack(alignment: .leading, spacing: Theme.Space.sm) {
-            Text("\(progress.result?.sessions ?? 0) sessions rebuilt")
+            Text("\(successfulConversations) conversations rebuilt")
                 .font(.headline)
                 .accessibilityIdentifier("settings.sessions.done")
-            Text("The session list and every conversation page now match your computer.")
+            Text("The updated conversations are available offline.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -142,11 +142,15 @@ struct SessionRebuildStatusView: View {
 
     private var failed: some View {
         VStack(alignment: .leading, spacing: Theme.Space.sm) {
-            Text("Your computer did not answer. The \(progress.completed) sessions already rebuilt were kept.")
+            Text(progress.failure ?? String(localized: "The rebuild could not finish."))
                 .font(.footnote)
                 .foregroundStyle(Theme.failed)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("settings.sessions.failed")
+            Text("\(successfulConversations) conversations rebuilt. Your saved copies are still available.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: Theme.Space.xl) {
                 Button("Retry") { onRetry?() }
                     .accessibilityIdentifier("settings.sessions.retry")
@@ -157,6 +161,11 @@ struct SessionRebuildStatusView: View {
         }
         .padding(.vertical, Theme.Space.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Conversations successfully saved by this run.
+    private var successfulConversations: Int {
+        progress.result?.conversations ?? progress.completed
     }
 }
 

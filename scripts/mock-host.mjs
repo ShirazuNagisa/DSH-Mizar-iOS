@@ -97,6 +97,7 @@ let deliverablesPresent = false
 // Optional official-account fixture. Existing tests stay on an old plugin and
 // therefore cannot accidentally issue balance queries or expose account data.
 let balanceVariant = 'old'
+let shortReaderFixture = false
 /**
  * Explicit fresh-onboarding fixture.
  *
@@ -201,6 +202,52 @@ function onboardingReadError(frame, message) {
 
 let longReaderFixture = false
 let hideSessionFromList = false
+/**
+ * The session.list answer without changing the separate workspace registry.
+ *
+ * `empty` is the connected-host response that used to erase every row from the
+ * phone, while workspaces still named them. `partial` keeps the first row only.
+ * `/reset` restores the full list.
+ */
+let sessionListVariant = 'full'
+/**
+ * Opt-in modern `session.catalog` directory fixture.
+ *
+ * Off by default so every existing suite keeps the historical
+ * `NOT_IMPLEMENTED` answer and therefore the legacy `session.list` path.
+ * `/session-catalog?on=1` turns it on; the first complete answer carries one
+ * row for the older fixture session with a content revision, and the matching
+ * `session.messages` pages echo that revision. A test uses it to prove a
+ * catalog delta re-reads exactly the one body whose revision moved.
+ *
+ * `/reset` turns it off and restores the original body, so a later test in the
+ * same suite process cannot inherit either.
+ */
+const BASELINE_CURSOR = 'mock-catalog-baseline-c0'
+const REVISION_CURSOR = 'mock-catalog-revision-c1'
+const MODERN_CATALOG_TARGET_REVISION = 'mock-target-rev-2'
+const ORPHAN_ORIGINAL_ANSWER = 'A different session, a different answer.'
+const ORPHAN_REVISED_ANSWER = 'The older conversation body was reread and revised.'
+let modernCatalogEnabled = false
+/**
+ * The retained catalog snapshots a real desktop serves:
+ *
+ *   no cursor               -> complete reset of the current snapshot
+ *   exactly BASELINE_CURSOR -> the same one-row delta on every replay
+ *   exactly REVISION_CURSOR -> complete empty delta
+ *   unknown cursor          -> complete reset of the current snapshot
+ *
+ * A cursor names a retained projection. C0 therefore remains replayable after
+ * C1 exists, which is what catches a racing client request whose first delta
+ * was discarded. Only the current C1 is a no-op.
+ */
+let revisionDelivered = false
+let revisionDeltaResponses = 0
+let emptyDeltaResponses = 0
+let cursorlessResets = 0
+let unknownCursorResets = 0
+let modernCatalogRevisionActive = false
+let modernCatalogLastReset = null
 let markdownReaderFixture = false
 let menuTallReaderFixture = false
 const performanceMarkdown = (turn, role) => `# 固定性能样本 ${turn} ${role}\n\n正文 **强调** 与中文，保持布局可重复。\n\n- 第一项\n- 第二项\n\n\`\`\`swift\nlet value = ${turn}\n\`\`\`\n\n| 列A | 列B |\n| --- | --- |\n| 甲 | 乙 |`
@@ -459,6 +506,19 @@ const methodCounts = {}
 const hostInfoPayloads = []
 /** Methods sent by sockets that subscribed to the primary state feed. */
 const primaryMethodCounts = {}
+/**
+ * `session.list` answers the mock has actually put on the wire, and successful
+ * `session.messages` answers per session.
+ *
+ * `methodCounts` is counted on arrival, which is enough for "was the app asked"
+ * but not for "had the app received the answer" -- the offline test must not
+ * take the host away while the connected list answer is still in flight. These
+ * are incremented after `socket.send`, so a test can wait for the answer rather
+ * than for a stale cached row. The per-session reads are how the revision test
+ * says the one revised body was re-read and the unrelated body was not.
+ */
+let sessionListAnswers = 0
+const sessionMessageReads = {}
 
 /**
  * One method whose answers are stalled, while the rest answer immediately.
@@ -588,6 +648,81 @@ const ORPHANED_SESSION = {
   agentAvailable: false,
   parentSessionId: null,
   origin: null,
+}
+
+/**
+ * Put the opt-in modern catalog back to its initial phase.
+ *
+ * Shared by `/reset` and `/session-catalog?on=0`, so neither can leave the
+ * revision delta armed, a counter behind, or the revised body active for the
+ * next test.
+ */
+function resetModernCatalogPhase(enabled = false) {
+  modernCatalogEnabled = enabled
+  revisionDelivered = false
+  modernCatalogRevisionActive = false
+  modernCatalogLastReset = null
+  cursorlessResets = 0
+  revisionDeltaResponses = 0
+  emptyDeltaResponses = 0
+  unknownCursorResets = 0
+}
+
+/**
+ * A complete reset of the current retained snapshot.
+ *
+ * It records the body-read counts at the instant the reset is served, which is
+ * how a test proves the baseline itself caused no body read even when the
+ * phone's follow-up refresh immediately asks for the C0 delta.
+ */
+function modernCatalogResetAnswer(id, requestCursor) {
+  const includeRevision = revisionDelivered
+  const items = includeRevision
+    ? [
+        { ...SESSION, running: sessionRunning },
+        {
+          ...ORPHANED_SESSION,
+          contentRevision: MODERN_CATALOG_TARGET_REVISION,
+        },
+      ]
+    : [
+        { ...SESSION, running: sessionRunning },
+        { ...ORPHANED_SESSION },
+      ]
+  modernCatalogLastReset = {
+    cursor: includeRevision ? REVISION_CURSOR : BASELINE_CURSOR,
+    requestCursor: requestCursor ?? null,
+    rowCount: items.length,
+    contentRevisionCount: items.filter((row) => row.contentRevision !== undefined).length,
+    reads: { ...sessionMessageReads },
+  }
+  return {
+    v: 1,
+    type: 'ok',
+    id,
+    result: {
+      cursor: includeRevision ? REVISION_CURSOR : BASELINE_CURSOR,
+      complete: true,
+      reset: true,
+      items,
+      workspaceItems: [
+        {
+          workspaceId: 'ws-demo',
+          path: SESSION.cwd,
+          title: includeRevision ? 'demo' : 'Modern baseline',
+          sessionIds: [SESSION.sessionId],
+        },
+        {
+          workspaceId: 'ws-fresh',
+          path: '/Users/you/projects/fresh',
+          title: 'fresh',
+          sessionIds: [],
+        },
+      ],
+      retiredSessionIds: [],
+      removedWorkspaceIds: [],
+    },
+  }
 }
 
 /**
@@ -741,6 +876,12 @@ function forkedSessions() {
  */
 function orphanMessages(beforeSeq) {
   const now = Date.now()
+  // The modern catalog fixture names one revision for this session, and the
+  // staged replacement requires every page it reads to echo exactly that. The
+  // legacy fixture omits the field, which is "no revision requirement".
+  const revisionFields = modernCatalogRevisionActive
+    ? { contentRevision: MODERN_CATALOG_TARGET_REVISION }
+    : {}
   // Positions descend as the pages get older, so the client's `oldestSeq`
   // arithmetic -- and its decision to stop -- sees what a real log looks like.
   let counter = beforeSeq === null ? 900 : 780
@@ -758,6 +899,7 @@ function orphanMessages(beforeSeq) {
       sessionId: ORPHANED_SESSION.sessionId,
       asOfSeq: 790,
       hasMore: false,
+      ...revisionFields,
       records: [
         record('turn/start', { turn: 1 }),
         record('step/start', { turn: 1, step: 1 }),
@@ -783,6 +925,7 @@ function orphanMessages(beforeSeq) {
     sessionId: ORPHANED_SESSION.sessionId,
     asOfSeq: 910,
     hasMore: true,
+    ...revisionFields,
     records: [
       record('turn/start', { turn: 2 }),
       record('step/start', { turn: 2, step: 1 }),
@@ -797,7 +940,12 @@ function orphanMessages(beforeSeq) {
         step: 1,
         message: {
           role: 'assistant',
-          content: [{ type: 'text', text: 'A different session, a different answer.' }],
+          content: [{
+            type: 'text',
+            // Same sequence, different body: the only thing a catalog-led
+            // re-read is supposed to change on this target.
+            text: modernCatalogRevisionActive ? ORPHAN_REVISED_ANSWER : ORPHAN_ORIGINAL_ANSWER,
+          }],
         },
       }),
       record('turn/end', { turn: 2, reason: { kind: 'completed' } }),
@@ -1258,6 +1406,68 @@ function answer(frame, context = {}) {
         },
       }
     }
+    case 'session.catalog': {
+      if (!modernCatalogEnabled) {
+        // The default for the whole UI suite: a host old enough that the phone
+        // must keep using the legacy `session.list` path.
+        return { v: 1, type: 'error', id, code: 'NOT_IMPLEMENTED', message: 'Legacy fixture host' }
+      }
+      const requestedCursor = typeof frame.payload?.cursor === 'string'
+        ? frame.payload.cursor.trim()
+        : ''
+      if (requestedCursor === '') {
+        // A cursorless read resets to the current retained snapshot. Before the
+        // revision exists that is the two-row C0 baseline.
+        cursorlessResets += 1
+        return modernCatalogResetAnswer(id, null)
+      }
+      if (requestedCursor === BASELINE_CURSOR) {
+        // C0 is a retained snapshot. Replaying it always produces the same
+        // one-row delta, even after C1 exists.
+        revisionDeltaResponses += 1
+        revisionDelivered = true
+        modernCatalogRevisionActive = true
+        return {
+          v: 1,
+          type: 'ok',
+          id,
+          result: {
+            cursor: REVISION_CURSOR,
+            complete: true,
+            reset: false,
+            items: [{
+              ...ORPHANED_SESSION,
+              contentRevision: MODERN_CATALOG_TARGET_REVISION,
+            }],
+            workspaceItems: [],
+            retiredSessionIds: [],
+            removedWorkspaceIds: [],
+          },
+        }
+      }
+      if (requestedCursor === REVISION_CURSOR) {
+        // The current C1 is the only no-op cursor.
+        emptyDeltaResponses += 1
+        return {
+          v: 1,
+          type: 'ok',
+          id,
+          result: {
+            cursor: requestedCursor,
+            complete: true,
+            reset: false,
+            items: [],
+            workspaceItems: [],
+            retiredSessionIds: [],
+            removedWorkspaceIds: [],
+          },
+        }
+      }
+      // An unknown cursor resets to the current snapshot. It never rolls the
+      // fixture back to C0 or discards the revision already in effect.
+      unknownCursorResets += 1
+      return modernCatalogResetAnswer(id, requestedCursor)
+    }
     case 'session.list':
       if (onboardingVariant === 'empty' && scopedBootstrapEngine === 'dsh') {
         return {
@@ -1270,28 +1480,33 @@ function answer(frame, context = {}) {
       // Two sessions, one of them in a directory `workspace.list` does not
       // mention, so a test can tell "filtered by the host's workspace list"
       // apart from "grouped by working directory".
+      const listedSessions = [
+        ...createdSessions
+          .filter((c) => !archivedSessionIds.has(c.sessionId))
+          .map(({ prompts, ...row }) => row),
+        // An archived session is gone from the list, exactly as an archived
+        // one is gone from the workspace that held it.
+        ...(archivedSessionIds.has(SESSION.sessionId) || hideSessionFromList
+          ? []
+          : [{ ...SESSION, running: sessionRunning }]),
+        ...(archivedSessionIds.has(ORPHANED_SESSION.sessionId) ? [] : [ORPHANED_SESSION]),
+        // A forked conversation and a delegated child, both optional. The
+        // fork is a top-level session with a parent and no `origin`; the
+        // subagent is the same parent *with* the host's mark. They are
+        // absent by default so every other suite measures exactly the
+        // fixture it measured before.
+        ...forkedSessions().filter((session) => !archivedSessionIds.has(session.sessionId)),
+      ]
       return {
         v: 1,
         type: 'ok',
         id,
         result: {
-          items: [
-            ...createdSessions
-              .filter((c) => !archivedSessionIds.has(c.sessionId))
-              .map(({ prompts, ...row }) => row),
-            // An archived session is gone from the list, exactly as an archived
-            // one is gone from the workspace that held it.
-            ...(archivedSessionIds.has(SESSION.sessionId) || hideSessionFromList
-              ? []
-              : [{ ...SESSION, running: sessionRunning }]),
-            ...(archivedSessionIds.has(ORPHANED_SESSION.sessionId) ? [] : [ORPHANED_SESSION]),
-            // A forked conversation and a delegated child, both optional. The
-            // fork is a top-level session with a parent and no `origin`; the
-            // subagent is the same parent *with* the host's mark. They are
-            // absent by default so every other suite measures exactly the
-            // fixture it measured before.
-            ...forkedSessions().filter((session) => !archivedSessionIds.has(session.sessionId)),
-          ],
+          items: sessionListVariant === 'empty'
+            ? []
+            : sessionListVariant === 'partial'
+              ? listedSessions.slice(0, 1)
+              : listedSessions,
         },
       }
     case 'usage.overview':
@@ -2050,19 +2265,25 @@ function answer(frame, context = {}) {
         },
       }
     case 'session.messages':
-      if (longReaderFixture) {
+      if (shortReaderFixture || longReaderFixture) {
         const records = []
         let seq = 0
+        const short = shortReaderFixture
+        const turnCount = short ? 1 : 24
         const userText = (turn) => {
+          if (short) return `Reader prompt ${turn}. Short session.`
           if (menuTallReaderFixture && turn === 24) return menuTallUserMarkdown(turn)
           return markdownReaderFixture
             ? performanceMarkdown(turn, 'user')
             : `Reader prompt ${turn}. ` + 'Earlier conversation body. '.repeat(10)
         }
-        const assistantText = (turn) => markdownReaderFixture
-          ? performanceMarkdown(turn, 'assistant')
-          : `Reader answer ${turn}. ` + 'Stable visible message anchor. '.repeat(10)
-        for (let turn = 1; turn <= 24; turn += 1) {
+        const assistantText = (turn) => {
+          if (short) return `Reader answer ${turn}. Short session.`
+          return markdownReaderFixture
+            ? performanceMarkdown(turn, 'assistant')
+            : `Reader answer ${turn}. ` + 'Stable visible message anchor. '.repeat(10)
+        }
+        for (let turn = 1; turn <= turnCount; turn += 1) {
           const rec = (type, data) => ({ type: 'event', event: { type, seq: seq++, time: Date.now() - (25 - turn) * 60000, data } })
           records.push(
             rec('turn/start', { turn }),
@@ -3206,6 +3427,11 @@ const server = createServer((request, response) => {
       methods: { ...methodCounts },
       hostInfoPayloads: hostInfoPayloads.slice(),
       primaryMethods: { ...primaryMethodCounts },
+      // Counted after `socket.send`, not on arrival: a test that takes the
+      // host away must wait for the connected list *answer*, not merely for
+      // the request to have reached this process.
+      sessionListAnswers,
+      sessionMessageReads: { ...sessionMessageReads },
       refusedMethods: { ...refusedCounts },
       modelSets: modelSets.slice(),
       forks: forkRequests.slice(),
@@ -3229,6 +3455,8 @@ const server = createServer((request, response) => {
       messagesInFlight = 0
       messagesPeak = 0
       activityPageRequests = 0
+      sessionListAnswers = 0
+      for (const key of Object.keys(sessionMessageReads)) delete sessionMessageReads[key]
       for (const key of Object.keys(methodCounts)) delete methodCounts[key]
       for (const key of Object.keys(primaryMethodCounts)) delete primaryMethodCounts[key]
     }
@@ -3247,7 +3475,45 @@ const server = createServer((request, response) => {
     response.end(JSON.stringify({ ok: true, activityCount: activityLongCount }))
     return
   }
-  if (request.url?.startsWith('/session')) {
+  if (request.url?.startsWith('/session-list')) {
+    // This fixture changes only `session.list`. The workspace registry keeps its
+    // complete membership, which is the connected-host state that left a phone
+    // with workspaces but no selectable session rows.
+    const params = new URL(request.url, `http://127.0.0.1:${port}`).searchParams
+    const requested = params.get('items')
+    sessionListVariant = requested === 'empty' || requested === 'partial'
+      ? requested
+      : 'full'
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ ok: true, items: sessionListVariant }))
+    return
+  }
+  if ((request.url ?? '').split('?')[0] === '/session-catalog') {
+    // Opt in to (or out of) the modern directory fixture, and report the exact
+    // wire facts the test needs. `on=0` restores the initial phase as well, so
+    // a test that turns the fixture off cannot leave a delta armed.
+    const params = new URL(request.url, `http://127.0.0.1:${port}`).searchParams
+    if (params.has('on')) {
+      resetModernCatalogPhase(params.get('on') === '1')
+    }
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({
+      ok: true,
+      enabled: modernCatalogEnabled,
+      baselineCursor: BASELINE_CURSOR,
+      revisionCursor: REVISION_CURSOR,
+      revisionDelivered,
+      cursorlessResets,
+      revisionDeltaResponses,
+      emptyDeltaResponses,
+      unknownCursorResets,
+      lastReset: modernCatalogLastReset,
+      sessionListAnswers,
+      sessionMessageReads: { ...sessionMessageReads },
+    }))
+    return
+  }
+  if ((request.url ?? '').split('?')[0] === '/session') {
     // Whether the session in the fixture is running, from now on. See
     // `sessionRunning`.
     sessionRunning = !(request.url ?? '').includes('running=0')
@@ -3309,12 +3575,13 @@ const server = createServer((request, response) => {
   }
   if (request.url?.startsWith('/reader')) {
     menuTallReaderFixture = (request.url ?? '').includes('menuTall=1')
+    shortReaderFixture = (request.url ?? '').includes('short=1')
     longReaderFixture = (request.url ?? '').includes('long=1') || menuTallReaderFixture
     markdownReaderFixture = (request.url ?? '').includes('markdown=1') || menuTallReaderFixture
     const texts = markdownReaderFixture ? Array.from({ length: 24 }, (_, i) => [performanceMarkdown(i + 1, 'user'), performanceMarkdown(i + 1, 'assistant')]).flat() : []
     if (menuTallReaderFixture) texts[texts.length - 2] = menuTallUserMarkdown(24)
     response.writeHead(200, { 'content-type': 'application/json' })
-    response.end(JSON.stringify({ ok: true, long: longReaderFixture, markdown: markdownReaderFixture, menuTall: menuTallReaderFixture, markdownMessages: texts.length, utf8Bytes: texts.reduce((n, text) => n + Buffer.byteLength(text, 'utf8'), 0) }))
+    response.end(JSON.stringify({ ok: true, short: shortReaderFixture, long: longReaderFixture, markdown: markdownReaderFixture, menuTall: menuTallReaderFixture, markdownMessages: texts.length, utf8Bytes: texts.reduce((n, text) => n + Buffer.byteLength(text, 'utf8'), 0) }))
     return
   }
   if (request.url?.startsWith('/balance')) {
@@ -3536,6 +3803,7 @@ const server = createServer((request, response) => {
     sentPromptModes.length = 0
     createdSessions.length = 0
     forkRequests.length = 0
+    shortReaderFixture = false
     longReaderFixture = false
     markdownReaderFixture = false
     menuTallReaderFixture = false
@@ -3606,6 +3874,7 @@ const server = createServer((request, response) => {
     // `?states=1` plays one live state sequence for the fixture session; the
     // phone's stream is empty without the binary channel.
     hideSessionFromList = (request.url ?? '').includes('hideSession=1')
+    sessionListVariant = 'full'
     stateStream = (request.url ?? '').includes('states=long')
       ? 'long'
       : (request.url ?? '').includes('states=1') ? 'short' : ''
@@ -3630,6 +3899,12 @@ const server = createServer((request, response) => {
     messagesPeak = 0
     holdingMessages = false
     heldMessages = []
+    // The modern catalog fixture is opt-in only, and its revised body is part
+    // of it: a later test must get the same legacy answer and the same target
+    // text every suite run has always measured.
+    resetModernCatalogPhase()
+    sessionListAnswers = 0
+    for (const key of Object.keys(sessionMessageReads)) delete sessionMessageReads[key]
     for (const key of Object.keys(methodCounts)) delete methodCounts[key]
     for (const key of Object.keys(primaryMethodCounts)) delete primaryMethodCounts[key]
     for (const key of Object.keys(refusedCounts)) delete refusedCounts[key]
@@ -3818,7 +4093,20 @@ function handleSocket(socket, onPrimaryConnection, initialContext = {}) {
     }
     const finish = () => {
       if (isLogRead) messagesInFlight -= 1
-      socket.send(JSON.stringify(answer(frame, socketContext)))
+      const payload = answer(frame, socketContext)
+      socket.send(JSON.stringify(payload))
+      // Counted after the send, because the offline test must know the phone
+      // received the connected list answer -- a request still sitting in this
+      // process is not something to take the host away under.
+      if (payload.type === 'ok') {
+        if (frame.type === 'session.list') sessionListAnswers += 1
+        if (isLogRead) {
+          const sessionId = frame.payload?.sessionId
+          if (typeof sessionId === 'string') {
+            sessionMessageReads[sessionId] = (sessionMessageReads[sessionId] ?? 0) + 1
+          }
+        }
+      }
     }
     const delay = slowMethod === null || slowMethod === frame.type ? answerDelayMs : 0
     if (isLogRead && holdingMessages) {

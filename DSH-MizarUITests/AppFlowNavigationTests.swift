@@ -6,6 +6,7 @@
 //
 
 import XCTest
+import UIKit
 
 final class AppFlowNavigationTests: AppFlowTestBase {
     /// This class's own mock-host pair, from the MockPorts table.
@@ -833,19 +834,81 @@ final class AppFlowNavigationTests: AppFlowTestBase {
         }
     }
 
-    /// The session's title is a button that opens the same index.
+    /// The session's title is a button that opens the same index. A one-turn
+    /// list is the short-content case: it must be visible immediately, not
+    /// blank until a filter change forces the list to lay out again.
+    ///
+    /// The proof is rendered pixels, not existence alone: the row's title area
+    /// must have real light/dark contrast both when the drawer opens and after
+    /// `All` restores it. A blurred row can still satisfy `exists`.
     func testTheTitleOpensTheTurnIndex() {
-        let app = launch(pending: false)
+        Self.resetMockHost(pending: false, running: false)
+        XCTAssertTrue(setReaderFixture("short=1"), "the one-turn fixture did not load")
+        let app = XCUIApplication()
+        app.launchArguments = Self.arguments(
+            pairing: true,
+            session: "first",
+            language: "en",
+            freshStart: true,
+        )
+        app.launch()
+        dismissSystemAlertIfPresent(app)
+        let onboarding = app.descendants(matching: .any)["onboarding.step"]
+        let signIn = app.buttons["welcome.gate.signIn"]
+        let deadline = Date().addingTimeInterval(2)
+        while !onboarding.exists, !signIn.exists, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        if onboarding.exists || signIn.exists {
+            app.terminate()
+            app.launch()
+            dismissSystemAlertIfPresent(app)
+        }
+
         let title = app.buttons["session.turnIndex"]
         expect(title, "the title is not a way to the turns")
-        XCTAssertTrue(labelLands(title, containing: "4"), "the title does not say how many turns there are")
+        XCTAssertTrue(labelLands(title, containing: "1"), "the title does not say there is one turn")
         title.tap()
-        let panel = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "turnIndex.entry.")).firstMatch
+
+        let panel = app.descendants(matching: .any)["turnIndex.panel"].firstMatch
         XCTAssertTrue(panel.waitForExistence(timeout: Self.patience), "tapping the title did not open the turn index")
+        let all = app.buttons.matching(NSPredicate(format: "label == %@", "All")).firstMatch
+        let unfinished = app.buttons.matching(NSPredicate(format: "label == %@", "Unfinished 0")).firstMatch
+        let row = app.buttons["turnIndex.entry.1"]
+        XCTAssertTrue(row.waitForExistence(timeout: Self.patience), "the index has no turn row")
+        expect(unfinished, "the filter for an empty state is missing")
+        Thread.sleep(forTimeInterval: 1.2)
+
+        XCTAssertGreaterThan(
+            titleContrastPixels(row, in: XCUIScreen.main.screenshot()),
+            1_000,
+            "the first row's title is blurred or blank when the short index opens",
+        )
+
+        unfinished.tap()
+        let emptied = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"),
+            object: row,
+        )
+        XCTAssertEqual(
+            XCTWaiter().wait(for: [emptied], timeout: Self.patience),
+            .completed,
+            "the Unfinished 0 filter still drew a row",
+        )
+
+        all.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: Self.patience), "All did not restore the one turn")
+        Thread.sleep(forTimeInterval: 1.2)
+        XCTAssertGreaterThan(
+            titleContrastPixels(row, in: XCUIScreen.main.screenshot()),
+            1_000,
+            "the restored one-turn row's title is still blurred or blank",
+        )
+
         let dismiss = app.buttons["shell.dismissSidebar"]
         expect(dismiss, "the conversation pushed aside cannot be tapped to come back")
         dismiss.tap()
-        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false OR hittable == false"), object: panel)
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false OR hittable == false"), object: row)
         XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: Self.patience), .completed, "the index did not go away")
     }
 
@@ -896,6 +959,71 @@ final class AppFlowNavigationTests: AppFlowTestBase {
             dismiss.tap()
         }
         return field
+    }
+
+    private func setReaderFixture(_ query: String) -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:\(Self.mockPort)/reader?\(query)") else {
+            return false
+        }
+        let done = DispatchSemaphore(value: 0)
+        final class Result: @unchecked Sendable {
+            var ok = false
+        }
+        let result = Result()
+        URLSession.shared.dataTask(with: url) { _, response, error in
+            result.ok = error == nil && (response as? HTTPURLResponse)?.statusCode == 200
+            done.signal()
+        }.resume()
+        return done.wait(timeout: .now() + 5) == .success && result.ok
+    }
+
+    /// Strong light/dark contrast in the row's title area, away from its rail.
+    ///
+    /// The iPhone 18 Pro iOS 27.2 light-mode comparison produced 0 contrast
+    /// pixels for the blurred one/four-turn baseline and 14,397 / 11,175 for
+    /// the fixed title crop at a threshold of 80 from the median channel.
+    private func titleContrastPixels(_ row: XCUIElement, in screenshot: XCUIScreenshot) -> Int {
+        let frame = row.frame
+        let region = CGRect(
+            x: frame.minX + 44,
+            y: frame.minY + 6,
+            width: max(1, frame.width - 64),
+            height: min(56, max(1, frame.height - 12)),
+        )
+        guard let image = screenshot.image.cgImage else { return 0 }
+        let scale = CGFloat(image.width) / max(screenshot.image.size.width, 1)
+        let pixels = CGRect(
+            x: region.minX * scale,
+            y: region.minY * scale,
+            width: region.width * scale,
+            height: region.height * scale,
+        ).integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard pixels.width >= 1, pixels.height >= 1,
+              let crop = image.cropping(to: pixels)
+        else { return 0 }
+
+        let width = crop.width
+        let height = crop.height
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        guard let context = CGContext(
+            data: &bytes,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue,
+        ) else { return 0 }
+        context.draw(crop, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        var values: [UInt8] = []
+        values.reserveCapacity(width * height)
+        for index in stride(from: 0, to: bytes.count, by: 4) {
+            values.append(max(bytes[index], bytes[index + 1], bytes[index + 2]))
+        }
+        values.sort()
+        let background = values[values.count / 2]
+        return values.count { abs(Int($0) - Int(background)) > 80 }
     }
 
 }

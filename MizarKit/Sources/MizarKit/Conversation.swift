@@ -58,6 +58,10 @@ public struct SessionMessagesResult: Decodable, Sendable, Equatable {
     /// means the host did not send one (an older plugin, or a deployment with no
     /// token-meter projection): unknown, never zero.
     public let context: ContextPressure?
+    /// The source content revision this page was read at, when the host supplies
+    /// one. Target-directed replacement requires every page to echo the same
+    /// value; absent on older hosts, which adds no requirement.
+    public let contentRevision: String?
 }
 
 /// The answer to a `session.sync` batch.

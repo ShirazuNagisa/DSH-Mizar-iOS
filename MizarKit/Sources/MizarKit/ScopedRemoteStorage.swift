@@ -363,6 +363,31 @@ public actor ScopedConversationCache: ConversationCache {
         return stored.renamed(to: sessionId)
     }
 
+    public func compareAndWrite(
+        sessionId: String,
+        expected: CachedConversation?,
+        replacement: CachedConversation,
+    ) async -> ConversationCacheWriteResult {
+        guard replacement.sessionId == sessionId,
+              expected?.sessionId == nil || expected?.sessionId == sessionId
+        else { return .failed }
+        let key = storageKey(sessionId)
+        knownKeys.insert(key)
+        let result = await base.compareAndWrite(
+            sessionId: key,
+            expected: expected?.renamed(to: key),
+            replacement: replacement.renamed(to: key),
+        )
+        switch result {
+        case .stored(let stored):
+            return .stored(stored.renamed(to: sessionId))
+        case .changed(let current):
+            return .changed(current?.renamed(to: sessionId))
+        case .failed:
+            return .failed
+        }
+    }
+
     public func remove(sessionId: String) async {
         let key = storageKey(sessionId)
         knownKeys.remove(key)
@@ -452,7 +477,12 @@ public actor ScopedSessionIndexStore: SessionIndexStore {
     /// Keep only the rows and names that still make sense for this agent.
     private func scopedIndex(_ legacy: SessionIndex, hostId: String) -> SessionIndex {
         let sessions = WorkspaceCatalog.scoped(legacy.sessions, to: scope.agentId)
-        let sessionIds = Set(sessions.map(\.sessionId))
+        let activeIds = Set(sessions.map(\.sessionId))
+        let historicalSessions = WorkspaceCatalog.scoped(
+            legacy.historicalSessions ?? [],
+            to: scope.agentId,
+        ).filter { !activeIds.contains($0.sessionId) }
+        let sessionIds = activeIds.union(historicalSessions.map(\.sessionId))
         let workspaces = legacy.workspaces.map {
             WorkspaceCatalog.scoped($0, to: scope.agentId)
         }
@@ -462,15 +492,24 @@ public actor ScopedSessionIndexStore: SessionIndexStore {
             titles: legacy.titles.filter { sessionIds.contains($0.key) },
             workspaces: workspaces,
             updatedAt: legacy.updatedAt,
+            historicalSessions: legacy.historicalSessions == nil
+                ? nil
+                : historicalSessions,
+            // Only the issuing catalog scope can resume an opaque cursor.
+            catalogCursor: nil,
         )
     }
 
     public func save(_ index: SessionIndex) async {
+        _ = await saveChecked(index)
+    }
+
+    public func saveChecked(_ index: SessionIndex) async -> SessionIndexWriteResult {
         let key = storageKey(index.hostId)
         knownKeys.insert(key)
         var stored = index
         stored.hostId = key
-        await base.save(stored)
+        return await base.saveChecked(stored)
     }
 
     public func remove(hostId: String) async {
@@ -685,6 +724,7 @@ private extension CachedConversation {
             stats: stats,
             deliveredSeq: deliveredSeq,
             syncedUpdatedAt: syncedUpdatedAt,
+            contentRevision: contentRevision,
         )
     }
 }

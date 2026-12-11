@@ -151,6 +151,108 @@ struct SessionIndexTests {
         #expect(read.sessions.first?.isSubagent == true)
         #expect(read.workspaces?.first?.path == "/Users/you/项目/emoji 😀")
     }
+
+    @Test("old JSON decodes with no history or cursor, and new fields round trip")
+    func indexCompatibilityAndRoundTrip() throws {
+        let old = Data(
+            """
+            {"hostId":"host-1","sessions":[],"titles":{},"workspaces":null,"updatedAt":0}
+            """.utf8,
+        )
+        let decoded = try JSONDecoder().decode(SessionIndex.self, from: old)
+        #expect(decoded.historicalSessions == nil)
+        #expect(decoded.catalogCursor == nil)
+        #expect(SessionIndex(hostId: "host-2").historicalSessions == nil)
+        #expect(SessionIndex(hostId: "host-2").catalogCursor == nil)
+
+        let original = SessionIndex(
+            hostId: "host-1",
+            sessions: [row("s1")],
+            updatedAt: Date(timeIntervalSince1970: 123),
+            historicalSessions: [row("old")],
+            catalogCursor: "sc1.opaque.7",
+        )
+        let roundTripped = try JSONDecoder().decode(
+            SessionIndex.self,
+            from: JSONEncoder().encode(original),
+        )
+        #expect(roundTripped == original)
+    }
+
+    @Test("checked file writes do not replace bytes for an unchanged index")
+    func fileCheckedWrites() async throws {
+        let dir = directory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = FileSessionIndexStore(directory: dir)
+        let first = SessionIndex(
+            hostId: "host-1",
+            sessions: [row("s1")],
+            updatedAt: Date(timeIntervalSince1970: 10),
+        )
+        #expect(await store.saveChecked(first) == .persisted)
+        let url = dir.appendingPathComponent("host-1.json")
+
+        func inode() throws -> NSNumber? {
+            try FileManager.default.attributesOfItem(atPath: url.path)[.systemFileNumber] as? NSNumber
+        }
+
+        let before = try #require(try inode())
+        #expect(await store.saveChecked(first) == .unchanged)
+        #expect(try inode() == before)
+
+        let changed = SessionIndex(
+            hostId: "host-1",
+            sessions: [row("s1"), row("s2")],
+            updatedAt: Date(timeIntervalSince1970: 11),
+        )
+        #expect(await store.saveChecked(changed) == .persisted)
+        #expect(try inode() != before)
+        #expect(await store.load(hostId: "host-1") == changed)
+    }
+
+    @Test("in-memory and scoped checked writes distinguish changed from unchanged")
+    func inMemoryAndScopedCheckedWrites() async throws {
+        let memory = InMemorySessionIndexStore()
+        let first = SessionIndex(
+            hostId: "host-1",
+            sessions: [row("s1")],
+            updatedAt: Date(timeIntervalSince1970: 20),
+        )
+        #expect(await memory.saveChecked(first) == .persisted)
+        #expect(await memory.saveChecked(first) == .unchanged)
+
+        let server = try #require(
+            RemoteServerScope(
+                serverMode: .selfHosted,
+                canonicalOrigin: "https://relay-a.example.com",
+            ),
+        )
+        let scope = try #require(
+            RemoteStorageScope(
+                server: server,
+                hostId: "host-1",
+                agentId: "dsh",
+            ),
+        )
+        let scoped = ScopedSessionIndexStore(base: memory, scope: scope)
+        #expect(await scoped.saveChecked(first) == .persisted)
+        #expect(await scoped.load(hostId: "host-1") == first)
+        #expect(await scoped.saveChecked(first) == .unchanged)
+    }
+
+    @Test("a directory obstructed by a file reports the failed write")
+    func obstructedDirectoryFailsCheckedWrite() async throws {
+        let dir = directory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // `createDirectory` cannot replace a regular file, so the store can neither
+        // write nor claim the index is stored. It reports that instead of throwing.
+        try Data("not a directory".utf8).write(to: dir)
+        let store = FileSessionIndexStore(directory: dir)
+        #expect(
+            await store.saveChecked(SessionIndex(hostId: "host-1", sessions: [row("s1")]))
+                == .failed,
+        )
+    }
 }
 
 @Suite("Conversation cache updates")

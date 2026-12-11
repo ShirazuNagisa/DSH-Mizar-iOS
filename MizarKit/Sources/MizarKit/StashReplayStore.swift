@@ -320,6 +320,7 @@ public enum StashIngest {
                     stats: cached?.stats,
                     deliveredSeq: cached?.deliveredSeq,
                     syncedUpdatedAt: cached?.syncedUpdatedAt,
+                    contentRevision: cached?.contentRevision,
                 )
             }
         }

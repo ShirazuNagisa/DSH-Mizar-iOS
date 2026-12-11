@@ -86,6 +86,11 @@ public struct CachedConversation: Codable, Sendable, Equatable {
     /// this existed still decode, and so an older host's rows still sync.
     public let syncedUpdatedAt: Double?
 
+    /// The source content revision this cache was verified against, when one
+    /// was proven durable. Optional so caches written before this existed still
+    /// decode; `nil` means "not proven", never "empty revision".
+    public let contentRevision: String?
+
     public init(
         sessionId: String,
         items: [ConversationItem],
@@ -98,6 +103,7 @@ public struct CachedConversation: Codable, Sendable, Equatable {
         stats: SessionStatsFrame? = nil,
         deliveredSeq: Int? = nil,
         syncedUpdatedAt: Double? = nil,
+        contentRevision: String? = nil,
     ) {
         self.turns = turns
         self.oldestSeq = oldestSeq
@@ -105,6 +111,7 @@ public struct CachedConversation: Codable, Sendable, Equatable {
         self.stats = stats
         self.deliveredSeq = deliveredSeq
         self.syncedUpdatedAt = syncedUpdatedAt
+        self.contentRevision = contentRevision
         self.sessionId = sessionId
         self.items = items
         self.throughSeq = throughSeq
@@ -120,10 +127,35 @@ public struct CachedConversation: Codable, Sendable, Equatable {
 /// after the row's last change.
 public enum HistorySyncPolicy {
     /// Whether `cached` is at least as new as the row's `updatedAt`.
-    public static func isCurrent(_ cached: CachedConversation?, updatedAt: Double) -> Bool {
-        guard let synced = cached?.syncedUpdatedAt else { return false }
-        return synced >= updatedAt
+    ///
+    /// A nonempty row `contentRevision` adds one requirement: the cached
+    /// revision must match it exactly. `nil` or whitespace adds nothing, so an
+    /// older host and an older cache keep their previous behaviour.
+    public static func isCurrent(
+        _ cached: CachedConversation?,
+        updatedAt: Double,
+        contentRevision: String? = nil,
+    ) -> Bool {
+        guard let cached, let synced = cached.syncedUpdatedAt, synced >= updatedAt else {
+            return false
+        }
+        guard let contentRevision,
+              !contentRevision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return true }
+        return cached.contentRevision == contentRevision
     }
+}
+
+/// What one compare-and-write did.
+public enum ConversationCacheWriteResult: Sendable, Equatable {
+    /// The replacement is what the cache now holds.
+    case stored(CachedConversation)
+    /// The cache no longer held the expected value. Nothing was written; the
+    /// current value travels back so the caller can retry against it or notice
+    /// that the conversation was removed.
+    case changed(CachedConversation?)
+    /// The write could not be proven durable.
+    case failed
 }
 
 /// Storage for cached conversations.
@@ -136,6 +168,29 @@ public protocol ConversationCache: Sendable {
     /// Replace a cached conversation.
     /// - Parameter conversation: what to store.
     func save(_ conversation: CachedConversation) async
+
+    /// Replace a cached conversation only while the stored value is still
+    /// `expected`.
+    ///
+    /// This is the checked write a staged replacement needs: the caller read a
+    /// baseline, built a value from it, and must not install that value over a
+    /// different one that arrived while it was working. An implementation that
+    /// cannot promise the read and the write happen as one step must not claim
+    /// success -- see the default implementation.
+    ///
+    /// A replacement equal to the current value is reported as ``stored(_:)``
+    /// without rewriting it.
+    ///
+    /// - Parameters:
+    ///   - sessionId: the session to change.
+    ///   - expected: the value that must still be current.
+    ///   - replacement: what to store.
+    /// - Returns: what happened.
+    func compareAndWrite(
+        sessionId: String,
+        expected: CachedConversation?,
+        replacement: CachedConversation,
+    ) async -> ConversationCacheWriteResult
 
     /// Read one session, change it, and write it back as one step.
     ///
@@ -170,6 +225,125 @@ public protocol ConversationCache: Sendable {
 
     /// How many sessions are cached.
     func count() async -> Int
+}
+
+public extension ConversationCache {
+    /// Fail closed for conformers that have not promised atomicity.
+    ///
+    /// A read-then-save written here would be two steps, and the value could
+    /// move between them -- which is exactly what the checked write exists to
+    /// prevent. Reporting ``ConversationCacheWriteResult/failed`` writes
+    /// nothing, so it can neither overwrite a newer value nor bring back a
+    /// removed one.
+    func compareAndWrite(
+        sessionId: String,
+        expected: CachedConversation?,
+        replacement: CachedConversation,
+    ) async -> ConversationCacheWriteResult {
+        .failed
+    }
+}
+
+/// Conversation writers that share the per-session mutex.
+public enum ConversationWritePurpose: String, Sendable, Equatable {
+    case page
+    case olderPage
+    case stash
+    case replacement
+}
+
+public struct ConversationWriteLease: Sendable, Equatable {
+    public let scopeId: String
+    public let sessionId: String
+    public let purpose: ConversationWritePurpose
+    public let token: UUID
+}
+
+/// Serialize cache writers by scope and session.
+///
+/// A replacement holds this lease across page staging and the checked commit.
+/// Page folds, older-page merges and stash writes that use the same coordinator
+/// cannot append to the old copy or race the replacement.
+public actor ConversationWriteCoordinator {
+    private struct Key: Hashable, Sendable {
+        let scopeId: String
+        let sessionId: String
+    }
+
+    private struct Waiter {
+        let id: UUID
+        let purpose: ConversationWritePurpose
+        let continuation: CheckedContinuation<Void, Never>
+    }
+
+    private var active: [Key: ConversationWriteLease] = [:]
+    private var queue: [Key: [Waiter]] = [:]
+
+    public init() {}
+
+    public func acquire(
+        scopeId: String,
+        sessionId: String,
+        purpose: ConversationWritePurpose,
+    ) async -> ConversationWriteLease? {
+        guard !Task.isCancelled else { return nil }
+        let key = Key(scopeId: scopeId, sessionId: sessionId)
+        if active[key] == nil { return install(key, purpose: purpose) }
+
+        let waiterID = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                queue[key, default: []].append(
+                    Waiter(id: waiterID, purpose: purpose, continuation: continuation),
+                )
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(waiterID, key: key) }
+        }
+        guard !Task.isCancelled else {
+            if let lease = active[key] { release(lease) }
+            return nil
+        }
+        return active[key]
+    }
+
+    public func release(_ lease: ConversationWriteLease) {
+        let key = Key(scopeId: lease.scopeId, sessionId: lease.sessionId)
+        guard active[key] == lease else { return }
+        active[key] = nil
+        guard var waiting = queue[key], !waiting.isEmpty else { return }
+        let waiter = waiting.removeFirst()
+        queue[key] = waiting.isEmpty ? nil : waiting
+        _ = install(key, purpose: waiter.purpose)
+        waiter.continuation.resume()
+    }
+
+    public func isCurrent(_ lease: ConversationWriteLease) -> Bool {
+        active[Key(scopeId: lease.scopeId, sessionId: lease.sessionId)] == lease
+    }
+
+    private func cancelWaiter(_ id: UUID, key: Key) {
+        guard var waiting = queue[key],
+              let index = waiting.firstIndex(where: { $0.id == id })
+        else { return }
+        let waiter = waiting.remove(at: index)
+        queue[key] = waiting.isEmpty ? nil : waiting
+        waiter.continuation.resume()
+    }
+
+    private func install(
+        _ key: Key,
+        purpose: ConversationWritePurpose,
+    ) -> ConversationWriteLease {
+        let lease = ConversationWriteLease(
+            scopeId: key.scopeId,
+            sessionId: key.sessionId,
+            purpose: purpose,
+            token: UUID(),
+        )
+        active[key] = lease
+        return lease
+    }
 }
 
 extension ConversationItem: Codable {
@@ -285,6 +459,25 @@ public actor FileConversationCache: ConversationCache {
         write(conversation)
     }
 
+    public func compareAndWrite(
+        sessionId: String,
+        expected: CachedConversation?,
+        replacement: CachedConversation,
+    ) async -> ConversationCacheWriteResult {
+        // Synchronous from the read through the write, like `update`: an
+        // `await` between them would let another writer change the file after
+        // it was compared. The actor runs this to completion without yielding.
+        guard replacement.sessionId == sessionId else { return .failed }
+        let current = read(sessionId: sessionId)
+        guard current == expected else { return .changed(current) }
+        // A refresh that changes no byte is already stored. Saying so is not
+        // just an optimisation: it keeps a large atomic rewrite off the
+        // background task's critical path.
+        if replacement == current { return .stored(replacement) }
+        guard write(replacement) else { return .failed }
+        return .stored(replacement)
+    }
+
     public func update(
         sessionId: String,
         _ transform: @Sendable (CachedConversation?) -> CachedConversation,
@@ -316,7 +509,10 @@ public actor FileConversationCache: ConversationCache {
 
     /// Write one session to disk, synchronously.
     /// - Parameter conversation: what to store.
-    private func write(_ conversation: CachedConversation) {
+    /// - Returns: whether the bytes landed. Plain saves keep their long-standing
+    ///   best-effort behaviour and ignore this; a checked write reports it.
+    @discardableResult
+    private func write(_ conversation: CachedConversation) -> Bool {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(conversation)
@@ -324,9 +520,11 @@ public actor FileConversationCache: ConversationCache {
             // and absent means the conversation looks lost, which is the thing
             // this file exists to prevent.
             try data.write(to: url(for: conversation.sessionId), options: .atomic)
+            return true
         } catch {
             // A cache that cannot be written is a cache that does not exist, not
             // a failure the operator should see. The conversation still works.
+            return false
         }
     }
 
@@ -407,16 +605,21 @@ public func mergeConversations(
 /// - Parameters:
 ///   - cached: turns the phone already had.
 ///   - fresh: turns from the page just fetched, older or newer than `cached`.
+///   - preservingKnownItems: whether an overlapping prompt or step keeps the
+///     cached value. The default lets the fresh copy win.
 /// - Returns: the union, oldest first.
 public func mergeTurns(
     cached: [ConversationTurn],
     fresh: [ConversationTurn],
+    preservingKnownItems: Bool = false,
 ) -> [ConversationTurn] {
     var byId: [String: ConversationTurn] = [:]
     for turn in cached { byId[turn.id] = turn }
     for turn in fresh {
         if let known = byId[turn.id] {
-            byId[turn.id] = turn.merging(known)
+            byId[turn.id] = preservingKnownItems
+                ? known.merging(turn)
+                : turn.merging(known)
             continue
         }
         // A page-edge ending for a turn this phone does not hold *under that
@@ -710,6 +913,18 @@ public actor InMemoryConversationCache: ConversationCache {
 
     public func load(sessionId: String) async -> CachedConversation? { store[sessionId] }
     public func save(_ conversation: CachedConversation) async { store[conversation.sessionId] = conversation }
+    public func compareAndWrite(
+        sessionId: String,
+        expected: CachedConversation?,
+        replacement: CachedConversation,
+    ) async -> ConversationCacheWriteResult {
+        guard replacement.sessionId == sessionId else { return .failed }
+        let current = store[sessionId]
+        guard current == expected else { return .changed(current) }
+        if replacement == current { return .stored(replacement) }
+        store[sessionId] = replacement
+        return .stored(replacement)
+    }
     @discardableResult
     public func update(
         sessionId: String,

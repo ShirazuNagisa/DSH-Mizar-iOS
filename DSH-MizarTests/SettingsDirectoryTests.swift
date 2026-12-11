@@ -14,8 +14,8 @@
 //      because the front page draws `allCases`;
 //    * the plan moving out of the directory and into the account screen's
 //      subscription row;
-//    * the files shelf keeping a way to throw the stored sessions away and read
-//      them again.
+//    * the files shelf keeping a way to safely rebuild the stored sessions in
+//      place without a destructive clear first.
 //
 //  What is pinned here is the app's own source, read through the same checkout
 //  path the compiler used (`AppSourceContract`), so deleting one of these fails
@@ -80,15 +80,15 @@ struct SettingsDirectoryTests {
         )
     }
 
-    /// The files shelf can empty both stores and rebuild the sessions from the
-    /// computer, in place.
+    /// The files shelf can safely rebuild the sessions from the computer, in
+    /// place, without clearing the local stores first.
     ///
     /// The button is pinned where it lives, the model call behind it is pinned
     /// in the model, and the progress block is pinned where it is declared: a
     /// row that exists but calls nothing, or a rebuild whose progress lives in
     /// the page rather than the model (and so dies with it), is exactly the kind
     /// of setting this screen refuses to have.
-    @Test("the files shelf can rebuild everything it kept about the sessions")
+    @Test("the files shelf uses the safe targeted rebuild")
     func filesShelfCanRebuildTheSessions() throws {
         try AppSourceContract.expectIdentifiers(
             ["settings.sessions.rebuild"],
@@ -115,12 +115,41 @@ struct SettingsDirectoryTests {
         try AppSourceContract.expectFragments(
             [
                 "func rebuildLocalSessionData()",
+                "-> Task<Void, Never>?",
                 "func clearSessionDataAndReload() async -> MetadataReload",
-                "await indexStore.clear()",
+                "sessionRebuildCoordinator.start(",
+                "ConversationSyncCoordinator.ReplacementOperations(",
+                "ConversationReplacementTarget(",
+                "replaceConversationStaged(",
                 "var sessionRebuild: SessionRebuildProgress? { sessionRebuildCoordinator.progress }",
             ],
             in: "DSH-Mizar/App/AppModel.swift",
             describing: "the rebuild itself",
+        )
+
+        let model = try AppSourceContract.text(at: "DSH-Mizar/App/AppModel.swift")
+        let start = try #require(model.range(of: "struct MetadataReload"))
+        let end = try #require(model.range(of: "// MARK: - The operator's own network"))
+        let rebuildRegion = model[start.lowerBound..<end.lowerBound]
+        #expect(
+            !rebuildRegion.contains("conversations.clear()"),
+            "the rebuild still clears the conversation cache",
+        )
+        #expect(
+            !rebuildRegion.contains("indexStore.clear()"),
+            "the rebuild still clears the session index",
+        )
+        #expect(
+            !rebuildRegion.contains("clearLocalSessionStorage"),
+            "the rebuild still has a destructive clear helper",
+        )
+        #expect(
+            !rebuildRegion.contains("SessionRebuildCompletion"),
+            "the rebuild still mirrors and polls the history pass",
+        )
+        #expect(
+            !rebuildRegion.contains(".clearing"),
+            "the rebuild still exposes the destructive clearing phase",
         )
     }
 }

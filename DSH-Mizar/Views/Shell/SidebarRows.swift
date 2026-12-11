@@ -187,6 +187,7 @@ struct SessionRowButton: View {
     var title: String?
     var query: String = ""
     let selection: Namespace.ID
+    var isHistorical = false
 
     @Environment(AppModel.self) private var model
 
@@ -229,6 +230,11 @@ struct SessionRowButton: View {
                         .font(.caption)
                         .foregroundStyle(Theme.waiting)
                         .transition(.pop)
+                } else if isHistorical {
+                    Image(systemName: "archivebox")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .accessibilityLabel(Text("Read only"))
                 }
             }
             .padding(.leading, 28)
@@ -249,29 +255,38 @@ struct SessionRowButton: View {
             .animation(.mizarSmooth, value: isSelected)
         }
         .buttonStyle(.pressable(scale: 0.98))
+        .accessibilityIdentifier(isHistorical ? "session.history.\(session.sessionId)" : "session.live.\(session.sessionId)")
+        .accessibilityValue(isHistorical ? Text("Read only") : Text(""))
         .contextMenu {
             Button {
                 UIPasteboard.general.string = session.sessionId
             } label: {
                 Label("Copy session ID", systemImage: "doc.on.doc")
             }
-            // No confirmation alert, deliberately. Archiving does not delete
-            // anything on the computer and does not stop a running turn -- the
-            // host refuses to archive one that is running -- so the destructive
-            // double-check a confirmation implies would be asking about a
-            // deletion that cannot happen. The row leaves when the host has
-            // taken the archive; a refusal is said in the list's error line,
-            // which is already where a failed refresh is reported.
-            Button {
-                Task { await model.archiveSession(session.sessionId) }
-            } label: {
-                Label("Archive this session", systemImage: "archivebox")
+            if !isHistorical {
+                // No confirmation alert, deliberately. Archiving does not delete
+                // anything on the computer and does not stop a running turn -- the
+                // host refuses to archive one that is running -- so the destructive
+                // double-check a confirmation implies would be asking about a
+                // deletion that cannot happen. The row leaves when the host has
+                // taken the archive; a refusal is said in the list's error line,
+                // which is already where a failed refresh is reported.
+                Button {
+                    Task { await model.archiveSession(session.sessionId) }
+                } label: {
+                    Label("Archive this session", systemImage: "archivebox")
+                }
             }
         }
     }
 
     @ViewBuilder private var indicator: some View {
-        if model.sessionIsRunning(session) {
+        if isHistorical {
+            // A locally held row is not evidence that the host is running it.
+            Circle()
+                .fill(.quaternary)
+                .frame(width: 5, height: 5)
+        } else if model.sessionIsRunning(session) {
             MizarRing(ink: 15, motion: .running)
                 .transition(.pop)
         } else if session.running {

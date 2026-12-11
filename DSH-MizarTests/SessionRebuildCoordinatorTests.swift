@@ -27,9 +27,9 @@ struct SessionRebuildCoordinatorTests {
     }
 
     /// The phase each step must be running under, in the order they are called.
-    /// Listing comes first: the clear is only safe once the computer has proved
-    /// it can list what the rebuild is going to put back.
-    @Test("a rebuild goes listing, clearing, rebuilding, finishing, done")
+    /// Listing comes first, then preparation snapshots the active targets before
+    /// any conversation body is read.
+    @Test("a rebuild goes listing, preparing, rebuilding, finishing, done")
     func phasesInOrder() async throws {
         let coordinator = SessionRebuildCoordinator()
         let phases = Recorder()
@@ -40,15 +40,18 @@ struct SessionRebuildCoordinatorTests {
                     phases.phases.append(coordinator.progress?.phase ?? .failed)
                     return true
                 },
-                clear: { phases.phases.append(coordinator.progress?.phase ?? .failed) },
                 list: {
+                    phases.phases.append(coordinator.progress?.phase ?? .failed)
+                    return 37
+                },
+                prepare: {
                     phases.phases.append(coordinator.progress?.phase ?? .failed)
                     return 37
                 },
                 rebuild: { report in
                     phases.phases.append(coordinator.progress?.phase ?? .failed)
-                    report(12, 37, "dsh-mizar")
-                    report(37, 37, "dsh-mizar")
+                    report(12, 37, "dsh-mizar", nil)
+                    report(37, 37, "dsh-mizar", nil)
                     return 37
                 },
                 finish: {
@@ -61,23 +64,23 @@ struct SessionRebuildCoordinatorTests {
         #expect(run != nil)
         await run?.value
 
-        #expect(phases.phases == [.listing, .clearing, .clearing, .rebuilding, .finishing])
+        #expect(phases.phases == [.listing, .listing, .preparing, .rebuilding, .finishing])
         #expect(coordinator.progress?.phase == .done)
     }
 
-    /// "已重建 N 个会话" is N sessions as the read counted them, not how many
-    /// conversation pages this run happened to fetch.
-    @Test("the completion count is the session count the reload brought back")
+    /// The completed count is what the rebuild reports after durable commits,
+    /// and the result carries the same completed count.
+    @Test("the completion count comes from durable replacement progress")
     func completionCountComesFromTheRead() async throws {
         let coordinator = SessionRebuildCoordinator()
 
         let run = coordinator.start(
             .init(
                 preflight: { true },
-                clear: {},
                 list: { 9 },
+                prepare: { 9 },
                 rebuild: { report in
-                    report(4, 9, "alpha")
+                    report(4, 9, "alpha", nil)
                     return 4
                 },
                 finish: {
@@ -93,15 +96,15 @@ struct SessionRebuildCoordinatorTests {
         #expect(coordinator.progress?.isRunning == false)
     }
 
-    /// Leaving the page cannot start a second rebuild: the first one's clearing
-    /// would delete the second one's answers.
+    /// Leaving the page cannot start a second rebuild: two runs would compete
+    /// for the same staged replacement targets.
     @Test("a second start while one is running is ignored")
     func secondStartIsIgnored() async throws {
         let coordinator = SessionRebuildCoordinator()
         let steps = SessionRebuildCoordinator.Steps(
             preflight: { true },
-            clear: {},
             list: { 3 },
+            prepare: { 3 },
             rebuild: { _ in 0 },
             finish: { AppModel.MetadataReload(sessions: 3, conversations: 0, reached: true) },
         )
@@ -119,40 +122,91 @@ struct SessionRebuildCoordinatorTests {
         #expect(coordinator.progress?.phase == .done)
     }
 
-    /// A list the computer did not answer never reaches the clear. This is the
-    /// whole point of the preflight: the phone's stored pages are the only
-    /// answer an offline operator has, and a rebuild that cannot see the
-    /// computer has nothing to put back.
-    @Test("an unanswered list aborts before anything is cleared")
+    /// A list the computer did not answer never reaches preparation or rebuild.
+    /// The phone's stored pages are the only answer an offline operator has.
+    @Test("an unanswered list aborts before preparation")
     func unansweredListKeepsWhatIsStored() async throws {
         let coordinator = SessionRebuildCoordinator()
-        let cleared = Recorder()
+        let called = Recorder()
 
         let run = coordinator.start(
             .init(
                 preflight: { false },
-                clear: { cleared.phases.append(.clearing) },
                 list: {
-                    cleared.phases.append(.listing)
+                    called.phases.append(.listing)
+                    return 1
+                },
+                prepare: {
+                    called.phases.append(.preparing)
                     return 1
                 },
                 rebuild: { report in
-                    cleared.phases.append(.rebuilding)
-                    report(1, 1, nil)
+                    called.phases.append(.rebuilding)
+                    report(1, 1, nil, nil)
                     return 1
                 },
                 finish: {
-                    cleared.phases.append(.finishing)
+                    called.phases.append(.finishing)
                     return AppModel.MetadataReload(sessions: 0, conversations: 0, reached: true)
                 },
             ),
         )
         await run?.value
 
-        #expect(cleared.phases.isEmpty, "the rebuild cleared data it could not replace")
+        #expect(called.phases.isEmpty, "the rebuild touched work after preflight failed")
         #expect(coordinator.progress?.phase == .failed)
         #expect(coordinator.progress?.isRunning == false)
         #expect(coordinator.progress?.failure != nil)
+    }
+
+    @Test("the total is the captured active target count")
+    func totalComesFromPreparation() async throws {
+        let coordinator = SessionRebuildCoordinator()
+
+        let run = coordinator.start(
+            .init(
+                preflight: { true },
+                list: { 9 },
+                prepare: { 4 },
+                rebuild: { report in
+                    report(2, 4, "alpha", nil)
+                    return 2
+                },
+                finish: {
+                    AppModel.MetadataReload(sessions: 9, conversations: 2, reached: true)
+                },
+            ),
+        )
+        await run?.value
+
+        #expect(coordinator.progress?.total == 4)
+        #expect(coordinator.progress?.completed == 2)
+        #expect(coordinator.progress?.phase == .done)
+    }
+
+    @Test("a reported failure settles failed even when finish reached")
+    func reportedFailureWinsOverReached() async throws {
+        let coordinator = SessionRebuildCoordinator()
+
+        let run = coordinator.start(
+            .init(
+                preflight: { true },
+                list: { 2 },
+                prepare: { 2 },
+                rebuild: { report in
+                    report(1, 2, "alpha", "page failed; saved copy kept")
+                    return 1
+                },
+                finish: {
+                    AppModel.MetadataReload(sessions: 2, conversations: 1, reached: true)
+                },
+            ),
+        )
+        await run?.value
+
+        #expect(coordinator.progress?.phase == .failed)
+        #expect(coordinator.progress?.completed == 1)
+        #expect(coordinator.progress?.failure == "page failed; saved copy kept")
     }
 
     /// A computer that stops answering ends the run as failed and keeps the
@@ -164,10 +218,10 @@ struct SessionRebuildCoordinatorTests {
         let run = coordinator.start(
             .init(
                 preflight: { true },
-                clear: {},
                 list: { 5 },
+                prepare: { 5 },
                 rebuild: { report in
-                    report(2, 5, "beta")
+                    report(2, 5, "beta", nil)
                     return 2
                 },
                 finish: {

@@ -369,6 +369,45 @@ struct StashIngestTests {
         #expect(records.first?.bundleId == bundle.bundleId)
     }
 
+    @Test("a scoped ingest lands under the scope key, and the raw id stays empty")
+    func scopedIngestUsesExactScope() async throws {
+        let bundle = try oneTurnBundle()
+        let sessionId = try #require(bundle.turns.first?.sessionId)
+        let base = InMemoryConversationCache()
+        let server = try #require(
+            RemoteServerScope(
+                serverMode: .selfHosted,
+                canonicalOrigin: "https://relay-a.example.com",
+            ),
+        )
+        let scope = try #require(
+            RemoteStorageScope(
+                server: server,
+                hostId: "host-fixture-0001",
+                agentId: "dsh",
+            ),
+        )
+        let writer = ScopedConversationCache(base: base, scope: scope)
+        let store = makeStore()
+
+        let result = await StashIngest.apply(
+            bundle: bundle,
+            hostId: "host-fixture-0001",
+            conversations: writer,
+            process: store,
+        )
+
+        #expect(result.sessions == [sessionId])
+        // A second wrapper over the same exact scope sees the body the first
+        // one wrote, which is what a normal scoped read does.
+        let reader = ScopedConversationCache(base: base, scope: scope)
+        let stored = try #require(await reader.load(sessionId: sessionId))
+        #expect(stored.turns?.first?.turn == 12)
+        // The write is not filed under the raw session id. A consumer that
+        // looked there would find nothing, which is the omission this covers.
+        #expect(await base.load(sessionId: sessionId) == nil)
+    }
+
     @Test("a turn history already has keeps its answer and only gains process text")
     func keepsExistingTurn() async throws {
         let bundle = try oneTurnBundle()
@@ -641,10 +680,30 @@ struct StashPullPolicyTests {
 
 @Suite("Offline stash session overlay")
 struct StashSessionOverlayTests {
-    private func overlayStore() -> StashSessionOverlayStore {
-        let directory = FileManager.default.temporaryDirectory
+    private static let hostId = "host-fixture-0001"
+    private static let scopeKey = "official|account-fixture|host-fixture-0001|dsh"
+
+    private func overlayDirectory() -> URL {
+        FileManager.default.temporaryDirectory
             .appendingPathComponent("stash-overlay-\(UUID().uuidString)", isDirectory: true)
-        return StashSessionOverlayStore(directory: directory)
+    }
+
+    private func overlayStore(in directory: URL? = nil) -> StashSessionOverlayStore {
+        StashSessionOverlayStore(directory: directory ?? overlayDirectory())
+    }
+
+    private func entry(
+        _ sessionId: String,
+        title: String,
+        updatedAt: Double = 1000,
+        storedAt: Date = Date(),
+    ) -> StashSessionOverlayEntry {
+        StashSessionOverlayEntry(
+            sessionId: sessionId,
+            updatedAt: updatedAt,
+            title: title,
+            storedAt: storedAt,
+        )
     }
 
     @Test("a session missing from the host list appears in the overlay store")
@@ -656,7 +715,11 @@ struct StashSessionOverlayTests {
         #expect(entries.first?.title == "改好了。")
 
         let store = overlayStore()
-        let kept = await store.upsert(hostId: "host-fixture-0001", newEntries: entries)
+        let kept = await store.upsert(
+            hostId: Self.hostId,
+            scopeKey: Self.scopeKey,
+            newEntries: entries,
+        )
         #expect(kept.map(\.sessionId) == [turn.sessionId])
     }
 
@@ -678,14 +741,141 @@ struct StashSessionOverlayTests {
         let turn = try #require(bundle.turns.first)
         let store = overlayStore()
         let entries = StashSessionOverlay.entries(from: bundle, excludingHostSessionIds: [])
-        _ = await store.upsert(hostId: "host-fixture-0001", newEntries: entries)
+        _ = await store.upsert(
+            hostId: Self.hostId,
+            scopeKey: Self.scopeKey,
+            newEntries: entries,
+        )
         let pruned = await store.prune(
-            hostId: "host-fixture-0001",
+            hostId: Self.hostId,
+            scopeKey: Self.scopeKey,
             knownSessionIds: [turn.sessionId],
         )
         #expect(pruned.isEmpty)
-        let reloaded = await store.load(hostId: "host-fixture-0001")
+        let reloaded = await store.load(hostId: Self.hostId, scopeKey: Self.scopeKey)
         #expect(reloaded.isEmpty)
+    }
+
+    @Test("an overlay entry older than the replay lifetime is durable")
+    func durablePastReplayLifetime() async {
+        let store = overlayStore()
+        let stale = entry(
+            "stale-session",
+            title: "Work from last week",
+            updatedAt: 1_000,
+            storedAt: Date().addingTimeInterval(-9 * 24 * 60 * 60),
+        )
+        _ = await store.upsert(
+            hostId: Self.hostId,
+            scopeKey: Self.scopeKey,
+            newEntries: [stale],
+        )
+
+        let loaded = await store.load(hostId: Self.hostId, scopeKey: Self.scopeKey)
+        #expect(loaded.map(\.sessionId) == ["stale-session"])
+
+        // An empty host list proves nothing about the row, so it may not delete.
+        let pruned = await store.prune(
+            hostId: Self.hostId,
+            scopeKey: Self.scopeKey,
+            knownSessionIds: [],
+        )
+        #expect(pruned.map(\.sessionId) == ["stale-session"])
+
+        // A later upsert merges with the old row instead of replacing the file.
+        let merged = await store.upsert(
+            hostId: Self.hostId,
+            scopeKey: Self.scopeKey,
+            newEntries: [entry("newer-session", title: "This week", updatedAt: 2_000)],
+        )
+        #expect(Set(merged.map(\.sessionId)) == ["stale-session", "newer-session"])
+
+        let reloaded = await store.load(hostId: Self.hostId, scopeKey: Self.scopeKey)
+        #expect(Set(reloaded.map(\.sessionId)) == ["stale-session", "newer-session"])
+        #expect(reloaded.first { $0.sessionId == "stale-session" }?.title == "Work from last week")
+    }
+
+    @Test("the same host id under two scopes keeps entries and titles isolated")
+    func scopesAreIsolated() async {
+        let store = overlayStore()
+        _ = await store.upsert(
+            hostId: Self.hostId,
+            scopeKey: "scope-a",
+            newEntries: [entry("shared", title: "Account A title", updatedAt: 1_000)],
+        )
+        _ = await store.upsert(
+            hostId: Self.hostId,
+            scopeKey: "scope-b",
+            newEntries: [entry("shared", title: "Account B title", updatedAt: 2_000)],
+        )
+
+        let first = await store.load(hostId: Self.hostId, scopeKey: "scope-a")
+        let second = await store.load(hostId: Self.hostId, scopeKey: "scope-b")
+        #expect(first.map(\.title) == ["Account A title"])
+        #expect(second.map(\.title) == ["Account B title"])
+    }
+
+    @Test("pruning a host-known id in one scope leaves the other scope untouched")
+    func pruneStaysInsideScope() async {
+        let store = overlayStore()
+        _ = await store.upsert(
+            hostId: Self.hostId,
+            scopeKey: "scope-a",
+            newEntries: [entry("shared", title: "Account A")],
+        )
+        _ = await store.upsert(
+            hostId: Self.hostId,
+            scopeKey: "scope-b",
+            newEntries: [entry("shared", title: "Account B")],
+        )
+
+        _ = await store.prune(
+            hostId: Self.hostId,
+            scopeKey: "scope-a",
+            knownSessionIds: ["shared"],
+        )
+
+        let first = await store.load(hostId: Self.hostId, scopeKey: "scope-a")
+        let second = await store.load(hostId: Self.hostId, scopeKey: "scope-b")
+        #expect(first.isEmpty)
+        #expect(second.map(\.sessionId) == ["shared"])
+        #expect(second.map(\.title) == ["Account B"])
+    }
+
+    @Test("scope filenames stay distinct when escaping would collapse")
+    func scopeFilenamesDoNotCollapse() async {
+        let store = overlayStore()
+        _ = await store.upsert(
+            hostId: Self.hostId,
+            scopeKey: "a/b",
+            newEntries: [entry("shared", title: "Slash")],
+        )
+        _ = await store.upsert(
+            hostId: Self.hostId,
+            scopeKey: "a:b",
+            newEntries: [entry("shared", title: "Colon")],
+        )
+
+        let slash = await store.load(hostId: Self.hostId, scopeKey: "a/b")
+        let colon = await store.load(hostId: Self.hostId, scopeKey: "a:b")
+        #expect(slash.map(\.title) == ["Slash"])
+        #expect(colon.map(\.title) == ["Colon"])
+    }
+
+    @Test("legacy host-only overlay is candidate evidence and is never rewritten")
+    func legacyOverlayRemainsCandidateEvidence() async throws {
+        let directory = overlayDirectory()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let legacyURL = directory.appendingPathComponent("\(Self.hostId).json")
+        let legacy = [entry("legacy-session", title: "Cross-scope legacy title")]
+        try JSONEncoder().encode(legacy).write(to: legacyURL, options: .atomic)
+        let store = overlayStore(in: directory)
+
+        let candidates = await store.loadLegacy(hostId: Self.hostId)
+        #expect(candidates.map(\.sessionId) == ["legacy-session"])
+        #expect(candidates.first?.title == "Cross-scope legacy title")
+        #expect(await store.load(hostId: Self.hostId, scopeKey: Self.scopeKey).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: legacyURL.path))
     }
 
     @Test("merged list draws overlay rows the host does not show")
