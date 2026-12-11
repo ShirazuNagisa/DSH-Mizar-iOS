@@ -24,31 +24,32 @@
 在 Xcode 里 `Integrate > Xcode Cloud > Manage Workflows`，或 App Store Connect 的
 Xcode Cloud 页。两条都在同一个 product（bundle id `me.shirazu.dshmizar`）下。
 
-> 两条 workflow 现在都已经存在（`ios-snapshots` 在 Xcode 里建，`ios-ui` 用 ASC API 建）。
+> 两条 workflow 现在都已经存在（`ios-build` 由 Xcode 里建的那条改名而来，`ios-ui` 用 ASC API 建）。
 > 如果被误删，`node scripts/xcode-cloud.mjs setup` 会按本文的配置把它们补回来；
 > `setup --dry-run` 只打印差异。workflow 的 ID 不用手抄，脚本按名字找。
 
-### 1.1 `ios-snapshots` — 每个 PR 的快照门禁
+### 1.1 `ios-build` — 每个 PR 的 Xcode 27 编译门禁
 
 | 项 | 值 |
 |---|---|
-| Environment | Xcode **27.x**（选当前已发布的 27 系列最新版），macOS 默认 |
+| Environment | Xcode **27.2**（`Latest Release` = 27B52，与本机一致） |
 | Start Condition | **Pull Request Changes**，target branch `main` |
-| Actions | 只有 **Test** |
-| Platform / Scheme | iOS · `DSH-Mizar-Snapshots` |
-| Test 选择 | **Use Scheme Settings** |
-| Destination | `iPhone 18 Pro`（与本地录制基准 `Mizar Runs` 同机型），iOS 用该 Xcode 自带版本 |
+| Actions | 只有 **Build** |
+| Platform / Scheme | iOS · `DSH-Mizar` |
 | Required to Pass | **是** |
 | Post-Actions | 无 |
 | 自定义环境变量 | 无 |
 
-这条跑的是 `DSH-MizarTests`（310 条快照 + 单测），刻意不跑 UI。
+这条解决的是“GitHub Actions 的 runner 只有 Xcode 26.6、编译不了本项目”这个洞：
+每次 PR 都有一台装着 Xcode 27 的机器把 App 与 Live Activity 编一遍。
 
-> **2026-12-11 实测：这条目前跑不过，已停用。** 云端 test action 第二阶段没有源码 checkout，
-> 而 `SnapshotHarness` / `AppSourceContract` 都用编译期 `#filePath` 从仓库读夹具，于是 118 个
-> 用例报 `Missing snapshot reference` / `Could not read *.swift`。编译本身是通过的。
-> 修法（把夹具打进测试 bundle）与备选方案见 wiki 词条
-> `ios.xcode-cloud-no-checkout-in-test-phase`；修好之前快照仍由本地 `scripts/pre-merge.sh` 负责。
+> **为什么不是 Test**：像素快照跨机器不可复现。2026-12-11 实测，同一提交在云端依次出现
+> 118 条 `Missing snapshot reference`（第二阶段没有 checkout，已修）→ 86 条 `Snapshot changed`
+> → 21 条，最终仍与本地不一致；本地用 `-testLanguage en` 也只能复现其中一部分。结论是
+> 渲染依赖录制机器（字体度量、hairline、日期/数字格式化的进程 locale 等），
+> 把像素比较放在云端会得到一条不稳定、且失败时无法定位的门禁。
+> 因此：**编译在云端，像素与单测在本地 `scripts/pre-merge.sh`**（约 2–3 分钟）。
+> 详细证据与两个阶段的限制见词条 `ios.xcode-cloud-no-checkout-in-test-phase`。
 
 ### 1.2 `ios-ui` — 按需全量 UI（不设定时）
 
@@ -107,7 +108,7 @@ scripts/mock-hosts.sh stop
    没有这一步 Xcode Cloud 面板不会出现。
 2. 打开 `DSH-Mizar.xcodeproj` → `Integrate > Xcode Cloud > Create Workflow`，
    授权 GitHub 仓库 `ShirazuNagisa/DSH-Mizar-iOS`。
-3. 按第 1 节建两条 workflow。名称必须一字不差：`ios-snapshots`、`ios-ui`
+3. 按第 1 节建两条 workflow。名称必须一字不差：`ios-build`、`ios-ui`
    （触发脚本按名字找，找不到会列出可用名字）。只想建一次的话，Xcode 里建好第一条后
    直接在终端跑 `node scripts/xcode-cloud.mjs setup`，第二条由它创建；两条都被删了也能这么补。
 4. App Store Connect > Users and Access > Integrations > **App Store Connect API**：
@@ -163,9 +164,9 @@ node scripts/xcode-cloud.mjs ui
 - **快照基准与运行时要对得上**：基准录在 `Mizar Runs`（iPhone 18 Pro / **iOS 27.2**），
   workflow 的 destination 是 `iPhone 18 Pro` + `Latest from Selected Xcode`，当前解析到同一版本。
   哪天 Xcode 升到新的 iOS 运行时，先按“设备/系统差异”排查再当成回归。
-- **云端快照 lane 暂时不可用**：test action 第二阶段没有源码 checkout，靠 `#filePath` 读夹具的
-  快照与 `AppSourceContract` 必然失败（实测 118 个 issue）。见
-  `ios.xcode-cloud-no-checkout-in-test-phase`；修法是 build phase 把夹具拷进测试 bundle。
+- **像素快照不在云端跑**：跨机器渲染差异不可复现（2026-12-11 实测 118 → 86 → 21 条失败，
+  本地 `-testLanguage en` 只能复现一部分）。云端只做 Xcode 27 编译；快照与单测由本地
+  `scripts/pre-merge.sh`（约 2–3 分钟）负责，证据见 `ios.xcode-cloud-no-checkout-in-test-phase`。
 - **产物保留 30 天**，过期的 xcresult 下载不了。
 - **归档/TestFlight 不在本文范围**：那条需要 Archive action + 版本号策略，动版本号必须用户明确指示。
 - GitHub Actions 的快照步骤**暂时保留**（`continue-on-error`），等云端连续几天稳定后再删；
@@ -177,9 +178,8 @@ node scripts/xcode-cloud.mjs ui
 
 ## 6. 第一次运行的验证清单
 
-第一次 `ios-snapshots`：
-- [ ] 构建成功，且平台/机型确实是 iPhone 18 Pro
-- [ ] 310 条快照全过；若失败，先确认是不是运行时版本差异
+第一次 `ios-build`：
+- [ ] 构建成功（不做机型要求：Build action 不选 destination）
 - [ ] 失败时 GitHub PR 上能看到 Xcode Cloud 的检查
 
 第一次 `ios-ui`：
@@ -194,7 +194,7 @@ node scripts/xcode-cloud.mjs ui
 
 ## 7. 回滚
 
-- 只删本条 lane：在 ASC 里禁用/删除 `ios-snapshots` 或 `ios-ui`，仓库代码不用动
+- 只删本条 lane：在 ASC 里禁用/删除 `ios-build` 或 `ios-ui`，仓库代码不用动
   （`ci_scripts` 对别的 lane 无事发生）。
 - 想彻底移除：`git revert` 本次提交（新增 `ci_scripts/`、`scripts/mock-hosts.sh`、
   `scripts/xcode-cloud.mjs`、`DSH-Mizar-CloudUI.xcscheme`）。不影响任何版本号。
