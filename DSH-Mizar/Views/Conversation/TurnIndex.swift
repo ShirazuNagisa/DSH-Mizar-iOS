@@ -441,10 +441,14 @@ struct TurnIndexPanel: View {
         // crisp: they are drawn above this overlay, and only the scrolling
         // content underneath is faded into the page's own ground.
         .overlay(alignment: .top) {
-            Self.edgeFade(.top)
+            if hasScrollableOverflow {
+                Self.edgeFade(.top)
+            }
         }
         .overlay(alignment: .bottom) {
-            Self.edgeFade(.bottom)
+            if hasScrollableOverflow {
+                Self.edgeFade(.bottom)
+            }
         }
         // The page's own chrome is registered as a safe-area bar, exactly as the
         // left sidebar registers its pinned header and footer. That is what gives
@@ -521,6 +525,16 @@ struct TurnIndexPanel: View {
         }
     }
 
+    /// Whether the measured content has real overflow.
+    ///
+    /// `safeAreaBar` gives the chrome its own edge; the custom material is the
+    /// fallback for scrolling beneath it. Drawing that fallback over a list
+    /// shorter than the viewport leaves a blank page with a live row beneath
+    /// it, because there is no scrolling edge to soften.
+    private var hasScrollableOverflow: Bool {
+        viewportHeight > 0 && contentHeight > viewportHeight
+    }
+
     /// Put the timeline at its newest turn.
     ///
     /// The anchor is the bottom rather than a computed offset: the last row is
@@ -544,7 +558,7 @@ struct TurnIndexPanel: View {
         guard let session = index.sessionId, let last = shown.last?.id else { return }
         // Nothing is known until both are measured, and a list that fits has no
         // bottom to land on: its top *is* all of it.
-        guard viewportHeight > 0, contentHeight > viewportHeight else { return }
+        guard hasScrollableOverflow else { return }
         if again {
             landedSession = session
             landedTurn = nil
