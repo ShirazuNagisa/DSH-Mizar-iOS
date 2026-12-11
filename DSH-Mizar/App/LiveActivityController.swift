@@ -207,6 +207,15 @@ final class LiveActivityController {
     /// that starts and ends activities accumulates tasks.
     private static let pushTokenCheckDelays: [Duration] = [.milliseconds(500), .seconds(2), .seconds(5)]
 
+    /// The same bounded look after a card the system created from a start push.
+    ///
+    /// ActivityKit issues the card's token asynchronously. A wake that reads it
+    /// the instant `activityUpdates` fires can be a moment early, and there is
+    /// no second wake when the card is one the relay started. Give the token
+    /// the same kind of bounded window a local start gets, a little wider
+    /// because the system, not this app, owns the request.
+    private static let remotePushTokenCheckDelays: [Duration] = [.seconds(1), .seconds(3), .seconds(8), .seconds(15)]
+
     /// - Parameters:
     ///   - settings: the live copy of the operator's switches.
     ///   - log: the app's activity log.
@@ -302,7 +311,20 @@ final class LiveActivityController {
                 if let line = await ActivityCalls.endSurplus(why: "a start push posted a second card") {
                     self.log.add(.live, line)
                 }
-                _ = self.capturePushToken()
+                if !self.capturePushToken() {
+                    // The token can arrive a moment after the activity does;
+                    // this is the only wake a push-to-start card gets before the
+                    // process is suspended again.
+                    self.pollPushTokenAfterRemoteStart()
+                }
+                // A push-to-start card is created by the system, not by a local
+                // `request`: its content is whatever the relay sent, and the
+                // app has not written a stale date yet. Give it the same
+                // three-minute window a locally started card gets, so a missing
+                // token cannot leave a timer running forever.
+                if let line = await ActivityCalls.refreshStaleDate(appState: "a card appeared while the app was off screen") {
+                    self.log.add(.live, line)
+                }
             }
         }
     }
@@ -612,11 +634,22 @@ final class LiveActivityController {
     /// address for a card that is down), and after the last delay however things
     /// went, so a start that never produces a token cannot leave a task behind.
     private func pollPushTokenAfterStart() {
-        // The previous start's task is about that start's token. Nothing else is
-        // scheduled, ever: this is the only creator.
+        pollPushToken(after: Self.pushTokenCheckDelays)
+    }
+
+    /// Look again for a token on a card the system created from a start push.
+    private func pollPushTokenAfterRemoteStart() {
+        pollPushToken(after: Self.remotePushTokenCheckDelays)
+    }
+
+    /// The one bounded schedule, shared by a local start and a remote one.
+    ///
+    /// The previous card's task is about that card's token. Nothing else is
+    /// scheduled, ever: this is the only creator.
+    private func pollPushToken(after delays: [Duration]) {
         pushTokenChecks?.cancel()
         pushTokenChecks = Task { [weak self] in
-            for delay in Self.pushTokenCheckDelays {
+            for delay in delays {
                 try? await Task.sleep(for: delay)
                 guard !Task.isCancelled, let self else { return }
                 if self.capturePushToken() { return }
@@ -905,6 +938,32 @@ private enum ActivityCalls {
         }
         guard changed > 0 else { return nil }
         return "re-rendered \(changed) activity for a new appearance while the app was \(appState)"
+    }
+
+    /// Push the system stale date forward without changing what the card says.
+    ///
+    /// A card the relay started by push-to-start has no local `Activity.request`
+    /// behind it, so it has never been given a stale date. Writing one now is
+    /// what turns "the app never got a token" into an honest "离线" after
+    /// ``LiveActivityFreshness/staleAfter`` instead of a timer that runs for
+    /// ever. Updates are allowed while the app is in the background; starts are
+    /// not, and this never starts one.
+    ///
+    /// - Parameter appState: where the app was, for the log line.
+    /// - Returns: what to write in the log, or `nil` when nothing was up.
+    static func refreshStaleDate(appState: String) async -> String? {
+        var changed = 0
+        for activity in presentable {
+            await activity.update(
+                ActivityContent(
+                    state: activity.content.state,
+                    staleDate: LiveActivityFreshness.staleDate(),
+                ),
+            )
+            changed += 1
+        }
+        guard changed > 0 else { return nil }
+        return "refreshed the stale date of \(changed) activity while the app was \(appState)"
     }
 
     /// Take every activity of this type down.

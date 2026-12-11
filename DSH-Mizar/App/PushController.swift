@@ -88,8 +88,11 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
             completionHandler(.noData)
             return
         }
+        // Read before the hop: `userInfo` is not `Sendable`, and only the
+        // version decides whether this end describes every host or one.
+        let snapshotVersion = userInfo["snapshotVersion"] as? Int
         Task { @MainActor in
-            await AppModel.shared.endLiveActivitiesFromPush()
+            await AppModel.shared.endLiveActivitiesFromPush(snapshotVersion: snapshotVersion)
             completionHandler(.newData)
         }
     }

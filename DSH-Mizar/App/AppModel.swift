@@ -3809,13 +3809,31 @@ final class AppModel {
     /// still runs the ordinary `start()` and replaces this connection.
     private var backgroundRegistrationStarted = false
 
+    /// A token arrived while one registration was in flight.
+    ///
+    /// `push.register` is built from the token store at the start of the read.
+    /// A token ActivityKit issues a moment later would otherwise be dropped by
+    /// the "one at a time" guard and wait for the next 60-second host replay,
+    /// which carries the host's older cached body. One follow-up pass closes
+    /// that window without turning the wake into a polling loop.
+    private var backgroundRegistrationPending = false
+
     func registerPushInBackground() async {
         guard !isUnpairing else { return }
-        guard !backgroundRegistrationStarted else { return }
+        guard !backgroundRegistrationStarted else {
+            backgroundRegistrationPending = true
+            return
+        }
         let authorizationAtStart = liveActivityAuthorizationRevision
         let unpairAtStart = liveActivityUnpairRevision
         backgroundRegistrationStarted = true
-        defer { backgroundRegistrationStarted = false }
+        defer {
+            backgroundRegistrationStarted = false
+            if backgroundRegistrationPending {
+                backgroundRegistrationPending = false
+                Task { await registerPushInBackground() }
+            }
+        }
         do {
             let storedHosts = try await credentials.loadAll()
             guard !isUnpairing,
@@ -11544,13 +11562,29 @@ final class AppModel {
 
     /// The relay's silent end push woke the app to take the card down.
     ///
-    /// Deliberately local and token-free: this path exists precisely because a
-    /// push-to-start card may not have an activity token yet. No session read is
-    /// needed; the host already made the decision, and the card is the app's.
-    func endLiveActivitiesFromPush() async {
-        // An end from an older desktop describes only that desktop. Confirm
-        // the aggregate rather than dismissing another computer's work.
-        await refreshMultiHostLiveActivity()
+    /// A version 2 end is the aggregate: the relay only sends it when every
+    /// authorized host reported an empty snapshot, so the one shared card may
+    /// come down locally. That matters most for a push-to-start card whose
+    /// activity token never reached the relay -- this wake is then the only end
+    /// address there is, and a round trip to the host can fail from the same
+    /// background wake that delivered the push. Older payloads describe one
+    /// desktop; confirm the aggregate rather than dismissing another
+    /// computer's work.
+    ///
+    /// - Parameter snapshotVersion: the version carried outside `aps`, or
+    ///   `nil` for an older desktop.
+    func endLiveActivitiesFromPush(snapshotVersion: Int? = nil) async {
+        guard Self.remoteEndIsAuthoritative(snapshotVersion: snapshotVersion) else {
+            await refreshMultiHostLiveActivity()
+            return
+        }
+        aggregateLiveActivityState = .init()
+        await liveActivity.endForRemoteFinish()
+    }
+
+    /// Whether a silent end describes the whole aggregate rather than one host.
+    nonisolated static func remoteEndIsAuthoritative(snapshotVersion: Int?) -> Bool {
+        snapshotVersion == 2
     }
 
     /// The appearance the shell's scene last reported.
