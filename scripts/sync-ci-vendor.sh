@@ -55,8 +55,16 @@ done
 # its "version" field would read as an accidental version bump to the
 # workspace's pre-commit check.
 if [ "$CHECK" = "1" ]; then
-  if ! diff -r -x package.json "$ROOT/node_modules/ws" "$VENDOR/node_modules/ws" >/dev/null 2>&1; then
-    note "node_modules/ws differs from ci_scripts/vendor/node_modules/ws (run scripts/sync-ci-vendor.sh)"
+  if [ ! -f "$VENDOR/node_modules/ws/index.js" ]; then
+    note "ci_scripts/vendor/node_modules/ws is missing or empty (run scripts/sync-ci-vendor.sh)"
+  elif [ -d "$ROOT/node_modules/ws" ]; then
+    if ! diff -r -x package.json "$ROOT/node_modules/ws" "$VENDOR/node_modules/ws" >/dev/null 2>&1; then
+      note "node_modules/ws differs from ci_scripts/vendor/node_modules/ws (run scripts/sync-ci-vendor.sh)"
+    fi
+  else
+    # A fresh clone has no node_modules; the vendored copy is the only one and
+    # there is nothing to compare it with until somebody runs npm install.
+    echo "sync-ci-vendor: no node_modules/ws in the checkout; vendored copy present, comparison skipped"
   fi
 else
   rm -rf "$VENDOR/node_modules/ws"

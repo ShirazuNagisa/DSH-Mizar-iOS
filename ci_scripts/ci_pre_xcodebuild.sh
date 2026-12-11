@@ -44,7 +44,7 @@ if [ "${MIZAR_NO_MOCK:-0}" = "1" ]; then
 fi
 if [ -z "${CI_WORKFLOW:-}" ]; then
   log "not running in Xcode Cloud (CI_WORKFLOW unset), treating as the UI lane"
-elif [ "${MIZAR_CLOUD_MOCKS:-0}" != "1" ] && [[ "${CI_WORKFLOW}" != *[Uu][Ii]* ]]; then
+elif [ "${MIZAR_CLOUD_MOCKS:-0}" != "1" ] && ! [[ "${CI_WORKFLOW}" =~ (^|[-_])[Uu][Ii]([-_]|$) ]]; then
   log "workflow '${CI_WORKFLOW}' is not the UI lane, skipping fixture hosts"
   exit 0
 fi
