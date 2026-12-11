@@ -30,7 +30,9 @@ scripts/test-select.sh --files a,b  # selection hook for a synthetic diff (verif
 
 - The MizarKit unit suite always runs whole (`scripts/swift.sh test`, host,
   ~6s). Do not try to select inside it.
-- The UI suite is 80 XCTest methods / 9 classes and takes 20–25 minutes whole.
+- The UI suite is 152 XCTest methods (the count lives in
+  `test/test-routing.json` as `expectedUiTests`) and takes 45–60 minutes whole
+  on this Mac. **A whole run belongs in Xcode Cloud, not here** — see below.
   It is only narrowed when `test/impact-map.json` (generated from a real full
   run) or an explicit route in `test/test-routing.json` names the tests that
   reach the changed file.
@@ -52,6 +54,34 @@ scripts/test-select.sh --files a,b  # selection hook for a synthetic diff (verif
   lines below must both be ✓:
   `node tools/workspace/ws.mjs doctor` → `simulators` (0 booted) and
   `sim crash logs` (0 in 24 h).
+
+## Whole UI runs: Xcode Cloud, not this Mac
+
+A full UI run is the one thing that must not happen locally by default: it is
+45–60 minutes of wall clock, it boots simulators next to everything else, and
+it competes with the one-simulator-at-a-time rule above.
+
+```sh
+node scripts/xcode-cloud.mjs ui      # trigger ios-ui on the current branch, wait, exit code = result
+node scripts/xcode-cloud.mjs doctor  # first run: are the ASC key and issuer wired up?
+node scripts/xcode-cloud.mjs status  # latest ios-ui build
+```
+
+- Xcode Cloud builds the **pushed** commit. The script refuses to start when
+  `HEAD` differs from `origin/<branch>` (exit 2): push first, or pass
+  `--allow-stale` knowingly.
+- Exit codes: 0 success, 2 not pushed, 3 failed (the failing actions' issues
+  are printed with file:line), 4 cancelled, 5 timed out, 1 credentials/API.
+- Fall back to `scripts/test-select.sh --full` only when the cloud lane is
+  unavailable (quota, Apple outage, key not set up), and say in the report that
+  it was a local run.
+- Setup, both workflows' exact settings, the fixture-host behaviour and the
+  rollback: `docs/xcode-cloud.md`.
+
+The snapshot suite is the other half: a pull request starts `ios-snapshots` on
+Xcode Cloud with Xcode 27, which is what makes it a gate at all (the GitHub
+Actions runner cannot build it yet). Local `scripts/pre-merge.sh` keeps running
+snapshots — that is the fast pre-commit loop, not the gate.
 
 ## Forced-full triggers (already enforced by test-select.sh)
 
