@@ -10,6 +10,7 @@
  *
  * Usage
  *   node scripts/xcode-cloud.mjs doctor
+ *   node scripts/xcode-cloud.mjs setup [--dry-run]
  *   node scripts/xcode-cloud.mjs workflows
  *   node scripts/xcode-cloud.mjs ui [--branch main] [--clean] [--no-wait]
  *   node scripts/xcode-cloud.mjs run <workflow name or id> [same flags]
@@ -279,6 +280,147 @@ async function collectIssues(token, buildRunId) {
 
 // ------------------------------------------------------------------- actions
 
+/** What the two lanes are supposed to look like. `setup` builds them from this. */
+const WANTED_WORKFLOWS = [
+  {
+    name: 'ios-snapshots',
+    description: 'Snapshot + unit suite on every pull request to main. Gated by Xcode 27, which the GitHub Actions runner does not have.',
+    scheme: 'DSH-Mizar-Snapshots',
+    clean: true,
+    pullRequest: true,
+  },
+  {
+    name: 'ios-ui',
+    description:
+      'Whole UI suite (DSH-MizarUITests). No start conditions on purpose: scripts/xcode-cloud.mjs ui starts it. Keep "ui" in the name -- ci_scripts/ci_pre_xcodebuild.sh starts the fixture hosts when CI_WORKFLOW contains it.',
+    scheme: 'DSH-Mizar-CloudUI',
+    clean: false,
+    pullRequest: false,
+  },
+]
+
+const TEST_DESTINATION = {
+  deviceTypeName: 'iPhone 18 Pro',
+  deviceTypeIdentifier: 'com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro',
+  runtimeName: 'Latest from Selected Xcode',
+  runtimeIdentifier: 'default',
+  kind: 'SIMULATOR',
+}
+
+/**
+ * Reuse the environment and repository of an existing workflow so a rebuild
+ * does not silently move to a different Xcode. With no workflow to copy from,
+ * fall back to the product's primary repository and the "Latest Release"
+ * Xcode/macOS pair the API exposes.
+ */
+async function environmentFor(token, productId, existing) {
+  const current = existing[0]
+  if (current) {
+    const json = await api(token, `/v1/ciWorkflows/${current.id}?include=repository,xcodeVersion,macOsVersion`)
+    const rel = json.data?.relationships || {}
+    const repository = rel.repository?.data?.id
+    const xcodeVersion = rel.xcodeVersion?.data?.id
+    const macOsVersion = rel.macOsVersion?.data?.id
+    if (repository && xcodeVersion && macOsVersion) return { repository, xcodeVersion, macOsVersion, copiedFrom: current.attributes?.name }
+  }
+  const repos = await paginate(token, `/v1/ciProducts/${productId}/primaryRepositories?limit=10`)
+  const xcodes = await api(token, '/v1/ciXcodeVersions?limit=50')
+  const latestXcode = (xcodes.data || []).find((v) => (v.attributes?.name || '') === 'Latest Release')
+  if (!repos.length) throw new ApiError(0, 'the product has no primary repository yet; connect the repo in Xcode Cloud first')
+  if (!latestXcode) throw new ApiError(0, 'no ciXcodeVersion named "Latest Release"; list /v1/ciXcodeVersions and pick one')
+  const macos = await paginate(token, `/v1/ciXcodeVersions/${latestXcode.id}/macOsVersions?limit=50`)
+  const latestMac = macos.find((v) => (v.attributes?.name || '') === 'Latest Release') || macos[0]
+  if (!latestMac) throw new ApiError(0, 'the selected Xcode has no macOS version')
+  return { repository: repos[0].id, xcodeVersion: latestXcode.id, macOsVersion: latestMac.id, copiedFrom: null }
+}
+
+function workflowBody(wanted, env, productId) {
+  const attributes = {
+    name: wanted.name,
+    description: wanted.description,
+    actions: [
+      {
+        name: 'Test - iOS',
+        actionType: 'TEST',
+        testConfiguration: {
+          kind: 'USE_SCHEME_SETTINGS',
+          testPlanName: '',
+          testDestinations: [TEST_DESTINATION],
+        },
+        scheme: wanted.scheme,
+        platform: 'IOS',
+        isRequiredToPass: true,
+      },
+    ],
+    isEnabled: true,
+    clean: wanted.clean,
+    containerFilePath: 'DSH-Mizar.xcodeproj',
+    manualBranchStartCondition: { source: { isAllMatch: true, patterns: [] } },
+  }
+  if (wanted.pullRequest) {
+    attributes.pullRequestStartCondition = {
+      source: { isAllMatch: true, patterns: [] },
+      destination: { isAllMatch: false, patterns: [{ pattern: 'main', isPrefix: false }] },
+      autoCancel: true,
+    }
+    delete attributes.manualBranchStartCondition
+  }
+  return {
+    data: {
+      type: 'ciWorkflows',
+      attributes,
+      relationships: {
+        product: { data: { type: 'ciProducts', id: productId } },
+        repository: { data: { type: 'scmRepositories', id: env.repository } },
+        xcodeVersion: { data: { type: 'ciXcodeVersions', id: env.xcodeVersion } },
+        macOsVersion: { data: { type: 'ciMacOsVersions', id: env.macOsVersion } },
+      },
+    },
+  }
+}
+
+function describeWorkflow(w) {
+  const a = w.attributes || {}
+  const action = (a.actions || [])[0] || {}
+  const trigger = a.pullRequestStartCondition
+    ? `PR -> ${(a.pullRequestStartCondition.destination?.patterns || []).map((p) => p.pattern).join(',') || 'any'}`
+    : a.branchStartCondition
+      ? 'branch changes'
+      : a.scheduledStartCondition
+        ? 'schedule'
+        : 'manual only'
+  return `${a.name}: ${trigger} · scheme ${action.scheme} · clean ${a.clean} · ${a.isEnabled ? 'enabled' : 'disabled'}`
+}
+
+async function cmdSetup(flags) {
+  const token = tokenOrExplain()
+  const { product } = await resolveProduct(token)
+  let workflows = await paginate(token, `/v1/ciProducts/${product.id}/workflows?limit=200`)
+  const env = await environmentFor(token, product.id, workflows)
+  if (env.copiedFrom) log(`environment: copied from '${env.copiedFrom}'`)
+  else log('environment: Latest Release Xcode + macOS, product primary repository')
+
+  for (const wanted of WANTED_WORKFLOWS) {
+    const existing = workflows.find((w) => (w.attributes?.name || '') === wanted.name)
+    if (existing) {
+      log(`exists  ${describeWorkflow(existing)}`)
+      const scheme = (existing.attributes?.actions || [])[0]?.scheme
+      if (scheme !== wanted.scheme) {
+        log(`warn: ${wanted.name} runs scheme '${scheme}', expected '${wanted.scheme}'`)
+      }
+      continue
+    }
+    if (flags['dry-run']) {
+      log(`would create ${wanted.name} (scheme ${wanted.scheme})`)
+      continue
+    }
+    const created = await api(token, '/v1/ciWorkflows', { method: 'POST', body: workflowBody(wanted, env, product.id) })
+    log(`created ${describeWorkflow(created.data)}`)
+    workflows = await paginate(token, `/v1/ciProducts/${product.id}/workflows?limit=200`)
+  }
+  return EXIT.ok
+}
+
 async function cmdDoctor() {
   const creds = credentials()
   log(`config: ${fs.existsSync(CONFIG_PATH) ? CONFIG_PATH : `${CONFIG_PATH} (missing)`}`)
@@ -478,13 +620,15 @@ async function main() {
   const command = positional.shift() || 'doctor'
 
   if (command === 'doctor') return cmdDoctor()
+  if (command === 'setup') return cmdSetup(flags)
   if (command === 'workflows') return cmdWorkflows()
   if (command === 'status') return cmdStatus(flags, positional)
   if (command === 'ui') return cmdRun({ ...flags, ui: true }, ['ios-ui'])
   if (command === 'run') return cmdRun(flags, positional)
   if (command === 'issues') return cmdIssues(tokenOrExplain(), positional[0])
 
-  log('usage: xcode-cloud.mjs doctor | workflows | ui [--branch B] [--clean] [--no-wait]')
+  log('usage: xcode-cloud.mjs doctor | setup [--dry-run] | workflows')
+  log('                            ui [--branch B] [--clean] [--no-wait]')
   log('                            run <workflow> [...] | status [id] | issues <buildRunId>')
   return EXIT.bad
 }

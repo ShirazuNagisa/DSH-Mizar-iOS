@@ -24,6 +24,10 @@
 在 Xcode 里 `Integrate > Xcode Cloud > Manage Workflows`，或 App Store Connect 的
 Xcode Cloud 页。两条都在同一个 product（bundle id `me.shirazu.dshmizar`）下。
 
+> 两条 workflow 现在都已经存在（`ios-snapshots` 在 Xcode 里建，`ios-ui` 用 ASC API 建）。
+> 如果被误删，`node scripts/xcode-cloud.mjs setup` 会按本文的配置把它们补回来；
+> `setup --dry-run` 只打印差异。workflow 的 ID 不用手抄，脚本按名字找。
+
 ### 1.1 `ios-snapshots` — 每个 PR 的快照门禁
 
 | 项 | 值 |
@@ -97,7 +101,8 @@ scripts/mock-hosts.sh stop
 2. 打开 `DSH-Mizar.xcodeproj` → `Integrate > Xcode Cloud > Create Workflow`，
    授权 GitHub 仓库 `ShirazuNagisa/DSH-Mizar-iOS`。
 3. 按第 1 节建两条 workflow。名称必须一字不差：`ios-snapshots`、`ios-ui`
-   （触发脚本按名字找，找不到会列出可用名字）。
+   （触发脚本按名字找，找不到会列出可用名字）。只想建一次的话，Xcode 里建好第一条后
+   直接在终端跑 `node scripts/xcode-cloud.mjs setup`，第二条由它创建；两条都被删了也能这么补。
 4. App Store Connect > Users and Access > Integrations > **App Store Connect API**：
    生成一把 key（Admin 权限，Xcode Cloud 需要），记下 **Key ID** 和 **Issuer ID**，
    下载 `.p8` 放到 `~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8`。
@@ -148,8 +153,9 @@ node scripts/xcode-cloud.mjs ui
   仓库规则叠加后的实际流程是：提交 → 推送（需要用户同意）→ 触发 → 等结果。
 - **额度**：25 compute hours/月 = 1500 分钟。快照 lane 单次约 5–8 分钟；UI lane 单次
   约 45–60 compute 分钟（并行只压现实时间，不打折）。每周一次 UI + 每个 PR 一次快照，约 6–8 小时/月。
-- **快照基准与运行时不必然同版本**：基准录在 `Mizar Runs`（iPhone 18 Pro / iOS 27.0）。
-  云端机器的 iOS 运行时跟随所选 Xcode，若与 27.0 不同，先按“设备/系统差异”排查再当成回归。
+- **快照基准与运行时要对得上**：基准录在 `Mizar Runs`（iPhone 18 Pro / **iOS 27.2**），
+  workflow 的 destination 是 `iPhone 18 Pro` + `Latest from Selected Xcode`，当前解析到同一版本。
+  哪天 Xcode 升到新的 iOS 运行时，先按“设备/系统差异”排查再当成回归。
 - **产物保留 30 天**，过期的 xcresult 下载不了。
 - **归档/TestFlight 不在本文范围**：那条需要 Archive action + 版本号策略，动版本号必须用户明确指示。
 - GitHub Actions 的快照步骤**暂时保留**（`continue-on-error`），等云端连续几天稳定后再删；
