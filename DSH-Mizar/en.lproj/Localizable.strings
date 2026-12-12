@@ -1346,3 +1346,33 @@
 "Your computer did not answer. Your saved sessions are kept." = "Your computer did not answer. Your saved sessions are kept.";
 
 "Offline — the computer is not answering." = "Offline — the computer is not answering.";
+
+"Move around" = "Move around";
+"Start something new" = "Start something new";
+"Settings live here" = "Settings live here";
+"Open the turn index" = "Open the turn index";
+"Choose the model" = "Choose the model";
+"Improve the prompt" = "Improve the prompt";
+"Drag the conversation card right to reveal the workspace list, or tap the sidebar button." = "Drag the conversation card right to reveal the workspace list, or tap the sidebar button.";
+"Use the sidebar button to show or hide the workspace column beside this conversation." = "Use the sidebar button to show or hide the workspace column beside this conversation.";
+"This name opens every available computer: account computers, saved pairings, and the on-device agent when it is ready." = "This name opens every available computer: account computers, saved pairings, and the on-device agent when it is ready.";
+"This computer is connected to more than one usable agent. Switch here to change which set of sessions you are viewing." = "This computer is connected to more than one usable agent. Switch here to change which set of sessions you are viewing.";
+"Create a workspace or start a session in the current environment." = "Create a workspace or start a session in the current environment.";
+"Add photos or files, and open the current agent’s commands and Skills." = "Add photos or files, and open the current agent’s commands and Skills.";
+"Add photos or files this computer can attach to the next prompt." = "Add photos or files this computer can attach to the next prompt.";
+"Open the current connected agent’s commands and Skills." = "Open the current connected agent’s commands and Skills.";
+"Add photos or files" = "Add photos or files";
+"Choose Skill" = "Choose Skill";
+"Your account appears here when signed in. The same control opens settings for this phone and connection." = "Your account appears here when signed in. The same control opens settings for this phone and connection.";
+"Tap a turn to jump to it." = "Tap a turn to jump to it.";
+"Your turns will appear here as the conversation grows." = "Your turns will appear here as the conversation grows.";
+"Open the conversation’s index by dragging the card left or tapping its title." = "Open the conversation’s index by dragging the card left or tapping its title.";
+"Use the turn-index button or the session title to show the index column beside the conversation." = "Use the turn-index button or the session title to show the index column beside the conversation.";
+"This capsule names the model for the next turn. Open it to choose from the catalogue this session can actually use." = "This capsule names the model for the next turn. Open it to choose from the catalogue this session can actually use.";
+"The sparkles rewrite your draft with the prompt-enhancement backend selected in Settings. They become usable after you type." = "The sparkles rewrite your draft with the prompt-enhancement backend selected in Settings. They become usable after you type.";
+"Tap the composer to place the caret. The sparkles appear beside it when prompt enhancement is available." = "Tap the composer to place the caret. The sparkles appear beside it when prompt enhancement is available.";
+"Open Turns" = "Open Turns";
+"Skip Tour" = "Skip Tour";
+"Navigation · Chapter 1 of 2" = "Navigation · Chapter 1 of 2";
+"Conversation · Chapter 2 of 2" = "Conversation · Chapter 2 of 2";
+"Interface tour" = "Interface tour";

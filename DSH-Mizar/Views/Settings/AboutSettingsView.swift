@@ -17,6 +17,7 @@ import UIKit
 
 struct AboutSettingsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(InterfaceTourCoordinator.self) private var interfaceTour: InterfaceTourCoordinator?
     /// Closes the settings sheet this page was pushed in.
     var onDone: (() -> Void)?
     /// The system's browser opener, for the source link.
@@ -68,6 +69,14 @@ struct AboutSettingsView: View {
                 }
             }
             .accessibilityIdentifier("settings.about.source")
+
+            Button {
+                interfaceTour?.requestReplay()
+                onDone?()
+            } label: {
+                SettingsRowLabel("Interface tour", systemImage: "rectangle.inset.filled.and.person.filled")
+            }
+            .accessibilityIdentifier("settings.about.interfaceTour")
 
             Button {
                 replayRequested = true

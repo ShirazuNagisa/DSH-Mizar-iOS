@@ -215,6 +215,7 @@ struct SidebarView: View {
                 .buttonStyle(.pressable(scale: 0.96))
                 .accessibilityIdentifier("sessions.agent")
                 .accessibilityValue(Text(model.agentTarget?.experimentalTitle ?? "Agent"))
+                .interfaceTourAnchor(.agentSelector)
                 .mizarPopover(isPresented: $showingAgentPicker, arrowEdge: .top) {
                     AgentSwitcher()
                 }
@@ -223,6 +224,7 @@ struct SidebarView: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(title))
                     .accessibilityIdentifier("sessions.agent")
+                    .interfaceTourAnchor(.agentSelector)
             }
         }
     }
@@ -299,6 +301,7 @@ struct SidebarView: View {
         }
         .buttonStyle(.pressable(scale: 0.97))
         .accessibilityIdentifier("sessions.hosts")
+        .interfaceTourAnchor(.computerSelector)
         .mizarPopover(isPresented: $showingComputers) {
             HostListView()
                 .frame(width: PopoverSize.compact.width, height: PopoverSize.compact.height)
@@ -394,6 +397,7 @@ struct SidebarView: View {
             newWorkButton
             newSessionButton
         }
+        .interfaceTourAnchor(.newControls)
     }
 
     /// Start a workspace: a directory on the computer, which DSH then lists.
@@ -727,6 +731,7 @@ private struct SidebarFooter: View {
             .buttonStyle(.plain)
             .accessibilityLabel(Text("Settings"))
             .accessibilityIdentifier("sidebar.settings")
+            .interfaceTourAnchor(.settings)
             // The one window that is a sheet rather than a popover: settings is
             // a place, not a note about the button, and the system's own pages
             // of this kind pull up as a card that leaves the screen behind it

@@ -33,6 +33,7 @@ struct MizarShell: View {
     @Environment(\.scenePhase) private var scenePhase
     /// The scene's real light/dark, which the Live Activity widget cannot read.
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(InterfaceTourCoordinator.self) private var interfaceTour: InterfaceTourCoordinator?
     @State private var shell = ShellState()
     @State private var turnIndex = TurnIndex()
     /// Which of the drawer's three pages is in front, shared with the
@@ -193,6 +194,9 @@ struct MizarShell: View {
                     )
                     .zIndex(1)
                 }
+
+                InterfaceTourOverlayHost()
+                    .zIndex(5)
             }
             .animation(Motion.pick(.mizarBouncy), value: model.announcements.banner?.id)
             // The page arrives and leaves on the same spring the columns use,
@@ -240,15 +244,26 @@ struct MizarShell: View {
         .environment(turnIndex)
         .environment(sidePlane)
         .environment(preview)
+        .environment(interfaceTour)
         .environment(\.conversationImages, images)
         .environment(\.conversationImagesEntitled, model.inlinePicturesUnlocked)
         // The reader captures the socket, so it is rebuilt whenever the computer
         // changes and on the first frame. A stale closure would answer
         // `SOCKET_CLOSED` for every preview until the app restarted.
-        .onAppear { attachPreviewReader() }
+        .onAppear {
+            attachPreviewReader()
+        }
+        .onDisappear { interfaceTour?.setHostReady(false) }
         .onChange(of: model.host?.hostId) { _, _ in attachPreviewReader() }
+        .onChange(of: interfaceTourContext(), initial: true) { _, context in
+            interfaceTour?.update(context: context)
+        }
+        .onChange(of: interfaceTour?.requestedDrawer, initial: true) { _, request in
+            applyInterfaceTourDrawer(request)
+        }
         .onChange(of: scenePhase, initial: true) { _, phase in
             layers.scenePhase = phase
+            interfaceTour?.setSceneActive(phase == .active)
             // Coming back to the foreground is one of the moments the appearance
             // is recorded: the phone can have been switched to dark in Settings
             // while the app was in the background, and a card that is up has to
@@ -304,6 +319,9 @@ struct MizarShell: View {
             }
             #endif
         }
+        .onChange(of: interfaceTourHostReady, initial: true) { _, ready in
+            interfaceTour?.setHostReady(ready)
+        }
         .onChange(of: model.selectedSessionId) { _, selected in
             shell.trailingAvailable = selected != nil
             // A session chosen from anywhere -- a row, a notification, a launch
@@ -340,6 +358,12 @@ struct MizarShell: View {
             if shell.trailingOpen { shell.close() }
         }
         .mizarFeedback(.selection, trigger: shell.settled)
+        .onChange(of: shell.settled) { _, _ in
+            interfaceTour?.anchors.updateLayout()
+        }
+        .onChange(of: shell.indexPinnedVisible) { _, _ in
+            interfaceTour?.anchors.updateLayout()
+        }
     }
 
     // MARK: - Layout
@@ -351,6 +375,7 @@ struct MizarShell: View {
         let shell = shell
         let turnIndex = turnIndex
         let layers = layers
+        let interfaceTour = interfaceTour
         func root(_ edges: Edge.Set, _ content: @escaping (Bool) -> some View) -> AnyView {
             AnyView(ShellLayer(
                 model: model,
@@ -360,6 +385,7 @@ struct MizarShell: View {
                 preview: preview,
                 images: images,
                 context: layers,
+                interfaceTour: interfaceTour,
                 edges: edges,
                 content: content,
             ))
@@ -416,6 +442,124 @@ struct MizarShell: View {
     private func indexWidth(in size: CGSize, compact: Bool) -> CGFloat {
         compact ? min(320, size.width * 0.82) : min(320, max(260, size.width * 0.26))
     }
+
+    private func applyInterfaceTourDrawer(_ request: InterfaceTourDrawerRequest?) {
+        guard let request else { return }
+        if layers.compact {
+            switch request.destination {
+            case .leading:
+                if !shell.settledOpen { shell.open() }
+            case .trailing:
+                if !shell.trailingOpen { shell.openTrailing() }
+            case .closed:
+                if shell.settled != nil { shell.close() }
+            }
+        } else {
+            switch request.destination {
+            case .leading:
+                if !shell.pinnedVisible { shell.toggle(compact: false) }
+            case .trailing:
+                if !shell.indexPinnedVisible { shell.toggleTrailing(compact: false) }
+            case .closed:
+                if shell.pinnedVisible, model.selectedSessionId != nil {
+                    shell.toggle(compact: false)
+                }
+                if shell.indexPinnedVisible {
+                    shell.toggleTrailing(compact: false)
+                }
+            }
+        }
+    }
+
+    private var interfaceTourHostReady: Bool {
+        guard placed, roots != nil, !model.firstLoad,
+              !shell.isDragging, !shell.isSettling else {
+            return false
+        }
+        switch model.phase {
+        case .ready:
+            return true
+        case .launching, .unpaired, .connecting, .failed:
+            return false
+        }
+    }
+
+    private func interfaceTourContext() -> InterfaceTourCoordinator.Context {
+        let sessionId = model.selectedSessionId
+        let liveSession = sessionId.map { !model.isHistoricalSession($0) } ?? false
+        let sessionRow = sessionId.flatMap { selected in
+            model.sessions.first { $0.sessionId == selected }
+        }
+        let engineAvailability = ComposerEngineAvailability.resolve(
+            isLocalAgent: model.isLocalAgentMode,
+            sessionRow: sessionRow,
+        )
+        let attachmentAvailability = sessionId.map { selected in
+            ComposerAttachmentAvailability.resolve(
+                isLocalAgent: model.isLocalAgentMode,
+                engine: engineAvailability,
+                agentSupportsAttachments: model.agentSupportsAttachments(for: selected),
+                queueCapability: model.sessionQueueCapability,
+                advancedFeaturesUnlocked: model.advancedFeaturesUnlocked,
+            )
+        }
+        let currentEngine = model.agentTarget?.engine.rawValue ?? model.host?.engine
+        let scopedSkills = model.isConnected
+            && !model.isLocalAgentMode
+            && model.agentSkillSupport == .supported
+            && model.agentSkills.contains { skill in
+                currentEngine == nil || skill.engine == nil || skill.engine == currentEngine
+            }
+        let selectableModelCount = model.modelCatalog?.providers.reduce(0) {
+            $0 + $1.models.count
+        } ?? 0
+        let currentHostID = model.host?.hostId
+        let anotherVisiblePairing = (model.isSelfHosted || AppModel.showsManualPairing)
+            && model.hostsOnCurrentServer.contains {
+            $0.hostId != currentHostID
+        }
+        let anotherOnlineAccountComputer = !model.isSelfHosted
+            && model.account.session?.isUsable == true
+            && model.account.desktops.contains {
+                $0.online && $0.deviceId != currentHostID
+            }
+        let localRowSelectable = model.localAgent.state != .starting
+        let computerAlternative = model.isLocalAgentMode
+            ? anotherVisiblePairing || anotherOnlineAccountComputer
+            : anotherVisiblePairing || anotherOnlineAccountComputer || localRowSelectable
+        let agentAlternative = model.isConnected
+            && model.agentChoices.filter(model.isAgentAvailable).count > 1
+
+        return InterfaceTourCoordinator.Context(
+            liveSessionSelected: liveSession,
+            isConnected: model.isConnected,
+            hasComputerAlternative: computerAlternative,
+            hasAgentAlternative: agentAlternative,
+            hasModelChoice: model.isConnected
+                && engineAvailability != .unsupported
+                && selectableModelCount > 1
+                && (model.isLocalAgentMode || model.sessionSettingsCapability == .supported),
+            modelChoicePending: liveSession
+                && model.isConnected
+                && (model.modelCatalog == nil
+                    || (!model.isLocalAgentMode && model.sessionSettingsCapability == .unknown)),
+            canAttach: attachmentAvailability?.canAttach == true,
+            canUseSkills: scopedSkills,
+            hasTurns: !turnIndex.turns.isEmpty,
+            leadingVisible: layers.compact ? shell.settledOpen : shell.pinnedVisible,
+            trailingVisible: layers.compact ? shell.trailingOpen : shell.indexPinnedVisible,
+            compact: layers.compact,
+            blockingPresentation: shell.settingsPresented
+                || sheetRequest != nil
+                || preview.presented != nil
+                || model.localWorkspacePresented
+                || model.pendingNameHostId != nil
+                || model.announcements.banner != nil
+                || (model.isLocalAgentMode && !model.localAgent.hasShownBackgroundNotice),
+            drawersMoving: shell.isDragging || shell.isSettling,
+        )
+    }
+
 }
 
 /// What the layers read that changes after they are made.
@@ -457,6 +601,7 @@ private struct ShellLayer<Content: View>: View {
     let preview: PreviewCenter
     let images: ConversationImageStore
     let context: ShellLayerContext
+    let interfaceTour: InterfaceTourCoordinator?
     /// Which of the screen's insets this layer is given: the card all of them,
     /// each drawer all but the edge the card covers.
     let edges: Edge.Set
@@ -485,6 +630,7 @@ private struct ShellLayer<Content: View>: View {
             .environment(turnIndex)
             .environment(sidePlane)
             .environment(preview)
+            .environment(interfaceTour)
             .environment(\.conversationImages, images)
             .environment(\.conversationImagesEntitled, model.inlinePicturesUnlocked)
             .environment(\.drawersStill, !shell.isDragging && !shell.isSettling)
@@ -570,6 +716,7 @@ private struct ShellPane: View {
                 }
             }
         }
+        .interfaceTourAnchor(.mainCard)
         .background(Theme.paneBackground)
         // Inside the card, not outside it: the container places the columns and
         // this is the conversation's own margin.
@@ -608,6 +755,7 @@ struct SidebarToggle: View {
         }
         .accessibilityLabel(Text(isOpen ? "Hide sidebar" : "Show sidebar"))
         .accessibilityIdentifier("shell.sidebarToggle")
+        .interfaceTourAnchor(.sidebarToggle)
         .mizarPopover(
             isPresented: Binding(
                 get: { namingWanted },
@@ -637,6 +785,7 @@ struct TurnIndexToggle: View {
         }
         .accessibilityLabel(Text(shell.indexPinnedVisible ? "Hide turns" : "Show turns"))
         .accessibilityIdentifier("shell.turnIndexToggle")
+        .interfaceTourAnchor(.turnIndexToggle)
     }
 }
 

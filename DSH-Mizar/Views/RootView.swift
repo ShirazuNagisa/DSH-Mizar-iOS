@@ -22,6 +22,7 @@ enum PublicAppealContact {
 /// Chooses between pairing and the main screen.
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(InterfaceTourCoordinator.self) private var interfaceTour: InterfaceTourCoordinator?
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(OnboardingKeys.done) private var onboardingDone = false
     @AppStorage(OnboardingKeys.started) private var onboardingStarted = false
@@ -294,6 +295,7 @@ struct RootView: View {
             // not the app was already running, because this view is the root of
             // both.
             guard let sessionId = note.object as? String else { return }
+            interfaceTour?.suppressForExternalRoute()
             // The delegate stashed the same request before posting it. Taking
             // it here is what keeps a tap that arrived with this view already
             // mounted from being opened twice -- once now, and once by the
@@ -308,6 +310,7 @@ struct RootView: View {
             // Take it now. A tap that arrives after this point is delivered by
             // the publisher above, so this covers the one case the post cannot.
             if let waiting = PendingPushSession.take() {
+                interfaceTour?.suppressForExternalRoute()
                 model.selectedSessionId = waiting
             }
         }

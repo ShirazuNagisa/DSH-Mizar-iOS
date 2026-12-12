@@ -22,6 +22,9 @@ struct DSHMizarApp: App {
     /// that would have constructed a model -- has appeared. See
     /// ``BackgroundRefresh``.
     @State private var model = AppModel.shared
+    /// The first-use interface guide is app-wide because its anchors live in
+    /// three separate hosting controllers.
+    @State private var interfaceTour = InterfaceTourCoordinator.shared
 
     /// The pieces of push that SwiftUI has no hook for: the device token, what
     /// a notification looks like while the app is open, and what a tap does.
@@ -52,7 +55,11 @@ struct DSHMizarApp: App {
             DebugFoldPreview {
                 RootView()
                     .environment(model)
+                    .environment(interfaceTour)
                     .onOpenURL { url in
+                        // A link is a route into a specific surface. The
+                        // first-use guide waits until a later ordinary launch.
+                        interfaceTour.suppressForExternalRoute()
                         if let destination = LiveActivityDestination(url: url) {
                             model.openLiveActivity(destination)
                             return

@@ -220,6 +220,7 @@ struct ComposerView: View {
             .padding(.top, 13)
             .padding(.bottom, 6)
             .accessibilityIdentifier("composer.field")
+            .interfaceTourAnchor(.composerField)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(SessionDetailView.space)) } action: { frame in
                 ComposerGeometry.shared.field = frame
             }
@@ -586,6 +587,7 @@ struct ComposerView: View {
         .accessibilityLabel(Text("Improve prompt"))
         .accessibilityValue(onDevice.isEnhancing ? Text("Rewriting") : Text(""))
         .accessibilityIdentifier("composer.enhance")
+        .interfaceTourAnchor(.enhance)
     }
 
     /// A blank draft answers nothing: the button is drawn, disabled, with the

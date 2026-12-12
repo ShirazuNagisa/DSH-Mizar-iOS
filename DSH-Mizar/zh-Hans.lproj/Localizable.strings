@@ -1348,3 +1348,33 @@
 "Your computer did not answer. Your saved sessions are kept." = "电脑未应答，本地会话数据已保留。";
 
 "Offline — the computer is not answering." = "离线 — 电脑没有响应。";
+
+"Move around" = "在界面中移动";
+"Start something new" = "开始新工作";
+"Settings live here" = "设置在这里";
+"Open the turn index" = "打开轮次索引";
+"Choose the model" = "选择模型";
+"Improve the prompt" = "改进提示词";
+"Drag the conversation card right to reveal the workspace list, or tap the sidebar button." = "向右拖动会话卡片可显示工作区列表，也可以轻点侧边栏按钮。";
+"Use the sidebar button to show or hide the workspace column beside this conversation." = "使用侧边栏按钮显示或隐藏会话旁的工作区栏。";
+"This name opens every available computer: account computers, saved pairings, and the on-device agent when it is ready." = "这个名称可以打开所有可用电脑：账户电脑、已保存的配对，以及就绪后的本机 Agent。";
+"This computer is connected to more than one usable agent. Switch here to change which set of sessions you are viewing." = "这台电脑连接了多个可用 Agent。在这里切换要查看的会话范围。";
+"Create a workspace or start a session in the current environment." = "在当前位置新建工作区或开始会话。";
+"Add photos or files, and open the current agent’s commands and Skills." = "添加照片或文件，并打开当前 Agent 的指令与 skill 检索。";
+"Add photos or files this computer can attach to the next prompt." = "添加这台电脑可附加到下一条提示词的照片或文件。";
+"Open the current connected agent’s commands and Skills." = "打开当前已连接 Agent 的指令与 skill 检索。";
+"Add photos or files" = "添加照片或文件";
+"Choose Skill" = "选择 Skill";
+"Your account appears here when signed in. The same control opens settings for this phone and connection." = "登录后会在这里显示账户，同一个控件也会打开这台手机与当前连接的设置。";
+"Tap a turn to jump to it." = "点按一条回合即可跳转。";
+"Your turns will appear here as the conversation grows." = "随着对话继续，轮次会显示在这里。";
+"Open the conversation’s index by dragging the card left or tapping its title." = "向左拖动会话卡片或轻点会话标题，可以打开轮次索引。";
+"Use the turn-index button or the session title to show the index column beside the conversation." = "使用轮次索引按钮或会话标题，可以在会话旁显示索引栏。";
+"This capsule names the model for the next turn. Open it to choose from the catalogue this session can actually use." = "这个胶囊显示下一轮使用的模型。打开后可选择当前会话真正能够使用的模型目录项。";
+"The sparkles rewrite your draft with the prompt-enhancement backend selected in Settings. They become usable after you type." = "闪光按钮会用设置中选择的提示词改进后端重写草稿。输入内容后即可使用。";
+"Tap the composer to place the caret. The sparkles appear beside it when prompt enhancement is available." = "轻点输入区放置光标。提示词改进可用时，闪光按钮会显示在旁边。";
+"Open Turns" = "打开轮次";
+"Skip Tour" = "跳过导览";
+"Navigation · Chapter 1 of 2" = "导航 · 第 1 章，共 2 章";
+"Conversation · Chapter 2 of 2" = "会话 · 第 2 章，共 2 章";
+"Interface tour" = "界面导览";

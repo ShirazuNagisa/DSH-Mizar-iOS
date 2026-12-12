@@ -54,6 +54,7 @@ struct SessionDetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(TurnIndex.self) private var turnIndex
     @Environment(ShellState.self) private var shell
+    @Environment(InterfaceTourCoordinator.self) private var interfaceTour: InterfaceTourCoordinator?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.spreadWindow) private var isSpreadPane
@@ -600,6 +601,7 @@ struct SessionDetailView: View {
                 .accessibilityLabel(Text(String(format: String(localized: "Turns, %lld"), shownTurns.count)))
                 .accessibilityAddTraits(.isButton)
                 .accessibilityIdentifier("session.turnIndex")
+                .interfaceTourAnchor(.sessionTitle)
             }
             if !isHistoricalSession {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -808,6 +810,17 @@ struct SessionDetailView: View {
             // own dismissal; it changes nothing when nothing changed.
             guard !showing else { return }
             Task { await refreshStatsFromCache() }
+        }
+        .onChange(of: composerOnDevice.enhancementAvailability, initial: true) { _, availability in
+            switch availability {
+            case .unknown, .checking:
+                interfaceTour?.reportEnhancementAvailable(nil)
+            default:
+                interfaceTour?.reportEnhancementAvailable(availability.isAvailable)
+            }
+        }
+        .onChange(of: composerFocused, initial: true) { _, focused in
+            interfaceTour?.reportComposerFocused(focused)
         }
         // The command and skill palette, from the `+` window or from the lone
         // `/` hint. Its content is a property rather than an inline closure:

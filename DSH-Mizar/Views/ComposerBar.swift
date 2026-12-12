@@ -217,6 +217,7 @@ struct ComposerBar: View {
         .layoutPriority(1)
         .accessibilityLabel("Model, \(modelLabel)")
         .accessibilityIdentifier("composer.model")
+        .interfaceTourAnchor(.model)
     }
 
     private var unsupportedAgentPill: some View {
@@ -343,6 +344,7 @@ struct ComposerBar: View {
         }
         .accessibilityLabel(Text("Commands and attachments"))
         .accessibilityIdentifier("composer.commands")
+        .interfaceTourAnchor(.commands)
     }
 
     /// The capability explanation shown under the attachment controls. `nil`

@@ -288,6 +288,7 @@ struct TurnIndexPanel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Theme.sidebarBackground)
         .accessibilityIdentifier("turnIndex.panel")
+        .interfaceTourAnchor(.turnsContent)
     }
 
     // MARK: The floating chrome
