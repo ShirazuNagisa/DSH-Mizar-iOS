@@ -564,26 +564,19 @@ final class AppFlowSessionDetailTests: AppFlowTestBase {
         geometryShot.lifetime = .keepAlways
         add(geometryShot)
         expect(copyGeometry, "copy action missing")
-        // The settings note and the composer cover the bottom of the page.
-        // A button XCTest calls hittable can still be under that chrome, and
-        // the tap then hits the note. Scroll until the button is above it.
-        let note = app.otherElements["composer.settingsProjection"]
+        // The composer covers the bottom of the page. A button XCTest calls
+        // hittable can still be under that chrome, and the tap then hits the
+        // composer. Scroll until the button is above it.
         let fieldTop = app.textViews["composer.field"]
         let list = app.scrollViews.firstMatch
         for _ in 0..<10 {
-            let cover = min(
-                note.exists ? note.frame.minY : app.frame.maxY,
-                fieldTop.exists ? fieldTop.frame.minY : app.frame.maxY,
-            )
+            let cover = fieldTop.exists ? fieldTop.frame.minY : app.frame.maxY
             guard copyGeometry.exists, copyGeometry.frame.maxY > cover - 12 else { break }
             let lower = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.20))
             let upper = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06))
             lower.press(forDuration: 0.05, thenDragTo: upper)
         }
-        let cover = min(
-            note.exists ? note.frame.minY : app.frame.maxY,
-            fieldTop.exists ? fieldTop.frame.minY : app.frame.maxY,
-        )
+        let cover = fieldTop.exists ? fieldTop.frame.minY : app.frame.maxY
         XCTAssertLessThanOrEqual(
             copyGeometry.frame.maxY,
             cover - 12,

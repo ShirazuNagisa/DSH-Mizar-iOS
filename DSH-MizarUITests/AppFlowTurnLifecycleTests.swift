@@ -457,20 +457,25 @@ final class AppFlowTurnLifecycleTests: AppFlowTestBase {
         XCTAssertTrue(expand(workspace, revealing: session), "the fixture session is missing")
         session.tap()
         let mock = "http://\(Self.mockHost):\(Self.mockPort)"
-        let confirmed = app.staticTexts["Settings confirmed for the next turn"]
-        if !confirmed.waitForExistence(timeout: 3) {
-            let checkAgain = app.buttons["settings.checkAgain"]
-            expect(checkAgain, "settings support stayed unknown without a way to query it")
-            checkAgain.tap()
-        }
-        expect(confirmed, "the computer's settings revision was never confirmed")
-        let settingsLoads: DurableQueueLoads = try await Self.readDurableQueueFixture(mock + "/loads")
-        XCTAssertGreaterThan(settingsLoads.methods["host.info", default: 0], 0)
-        XCTAssertGreaterThan(settingsLoads.methods["session.settings.get", default: 0], 0)
-
         let field = app.textViews["composer.field"]
-        let draft = "Keep this message across a restart"
         expect(field, "the composer is missing")
+        var settingsLoads: DurableQueueLoads?
+        for _ in 0..<20 {
+            let loads: DurableQueueLoads = try await Self.readDurableQueueFixture(mock + "/loads")
+            if loads.methods["session.settings.get", default: 0] > 0 {
+                settingsLoads = loads
+                break
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        let loads = try XCTUnwrap(
+            settingsLoads,
+            "the computer's settings revision was never queried",
+        )
+        XCTAssertGreaterThan(loads.methods["host.info", default: 0], 0)
+        XCTAssertGreaterThan(loads.methods["session.settings.get", default: 0], 0)
+
+        let draft = "Keep this message across a restart"
         field.tap()
         field.typeText(draft)
 

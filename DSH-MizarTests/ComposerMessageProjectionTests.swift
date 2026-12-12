@@ -1,5 +1,5 @@
 //
-//  ConversationSettingsProjectionTests.swift
+//  ComposerMessageProjectionTests.swift
 //  DSH-MizarTests
 //
 
@@ -8,110 +8,8 @@ import MizarKit
 import Testing
 @testable import DSH_Mizar
 
-@Suite("Conversation settings projection")
-struct ConversationSettingsProjectionTests {
-    @Test("local intent is visibly local before confirmation")
-    func localIntent() {
-        let state = ConversationSettingsProjectionState.resolve(
-            phase: .localPending,
-            capability: .supported,
-            isConnected: true,
-            hasCachedAuthority: true,
-        )
-        #expect(state == .selectedLocally)
-    }
-
-    @Test("offline cached authority stays cached and is not marked current")
-    func offlineCache() {
-        let state = ConversationSettingsProjectionState.resolve(
-            phase: .cacheOnly,
-            capability: .supported,
-            isConnected: false,
-            hasCachedAuthority: true,
-        )
-        #expect(state == .offline)
-    }
-
-    @Test("host, agent, and unknown capabilities have separate states")
-    func capabilityStates() {
-        #expect(
-            ConversationSettingsProjectionState.resolve(
-                phase: .cacheOnly,
-                capability: .hostMissing,
-                isConnected: true,
-                hasCachedAuthority: true,
-            ) == .needsUpdate
-        )
-        #expect(
-            ConversationSettingsProjectionState.resolve(
-                phase: .cacheOnly,
-                capability: .agentUnsupported,
-                isConnected: true,
-                hasCachedAuthority: true,
-            ) == .agentUnsupported
-        )
-        #expect(
-            ConversationSettingsProjectionState.resolve(
-                phase: .cacheOnly,
-                capability: .unknown,
-                isConnected: true,
-                hasCachedAuthority: true,
-            ) == .queryOnlySupport
-        )
-    }
-
-    @Test("confirmed settings and a queued message are separate states")
-    func confirmedAndWaiting() {
-        #expect(
-            ConversationSettingsProjectionState.resolve(
-                phase: .confirmed,
-                capability: .supported,
-                isConnected: true,
-                hasCachedAuthority: true,
-            ) == .confirmed
-        )
-        #expect(
-            ConversationSettingsProjectionState.resolve(
-                phase: .confirmed,
-                capability: .supported,
-                isConnected: true,
-                hasCachedAuthority: true,
-                hasQueuedMessage: true,
-            ) == .waitingToSend
-        )
-    }
-
-    @Test("a running turn keeps current and next settings separate")
-    func currentAndNextTurn() {
-        let current = ModelSelection(
-            provider: "provider-a",
-            model: "model-a",
-            reasoningEffort: "high",
-        )
-        let next = ModelSelection(
-            provider: "provider-a",
-            model: "model-b",
-            reasoningEffort: "low",
-        )
-        let stats = SessionStatsFrame(
-            model: ModelSelectionPair(lastUsed: current, next: current),
-            permissionPreset: "read-only",
-        )
-        let projection = ConversationSettingsTurnProjection.resolve(
-            stats: stats,
-            pending: SessionTurnConfiguration(
-                model: next,
-                permissionPreset: "workspace-write",
-            ),
-            confirmed: nil,
-        )
-
-        #expect(projection.currentModel == current)
-        #expect(projection.currentPermission == "read-only")
-        #expect(projection.nextModel == next)
-        #expect(projection.nextPermission == "workspace-write")
-    }
-
+@Suite("Composer message projection")
+struct ComposerMessageProjectionTests {
     @Test("queued delivery stages distinguish local, unknown, waiting, and executed")
     func queuedDeliveryStages() {
         #expect(projection(.ready) == .savedLocally)

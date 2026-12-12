@@ -1554,32 +1554,6 @@ struct SessionDetailView: View {
                             )
                             .transition(.fromBelow)
                         }
-                        // Settings that belong to this exact session sit with
-                        // the composer because both the choice and the message
-                        // that depends on it leave from here. Cached values,
-                        // local intent, authority queries, and capability
-                        // failures stay separate states on this one surface.
-                        if !composerExpanded {
-                            ConversationSettingsProjectionView(
-                                stats: shownStats,
-                                running: model.sessions.first {
-                                    $0.sessionId == sessionId
-                                }.map(model.sessionIsRunning) ?? false,
-                                onReviewModel: {
-                                    composerFocused = false
-                                    showingModelPicker = true
-                                },
-                                onReviewPermission: {
-                                    composerFocused = false
-                                    showingPermissionPicker = true
-                                },
-                                onRefresh: {
-                                    await reload(refreshDirectory: true)
-                                },
-                            )
-                            .padding(.bottom, 6)
-                            .transition(.fromBelow)
-                        }
                         // The message waiting for the running turn, directly above
                         // the field and a little narrower than it. It leaves with
                         // the expanded composer for the same reason the dock does,
