@@ -92,6 +92,7 @@ final class InterfaceTourCoordinator {
     }
 
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let suppressesAutomaticTour: Bool
     @ObservationIgnored let anchors = InterfaceTourAnchorRegistry()
     @ObservationIgnored private var automaticStartTask: Task<Void, Never>?
     @ObservationIgnored private var capabilityWaitTask: Task<Void, Never>?
@@ -122,8 +123,12 @@ final class InterfaceTourCoordinator {
     private var didArmAutomaticStart = false
     private var navigationDrawerWasOpen = false
 
-    init(defaults: UserDefaults = .standard) {
+    init(
+        defaults: UserDefaults = .standard,
+        arguments: [String] = ProcessInfo.processInfo.arguments,
+    ) {
         self.defaults = defaults
+        suppressesAutomaticTour = Self.suppressesAutomaticTour(in: arguments)
         completed = defaults.bool(forKey: Key.completed)
         manualReplay = defaults.bool(forKey: Key.manualReplay)
 
@@ -137,14 +142,16 @@ final class InterfaceTourCoordinator {
             chapter = stored.chapter
         }
 
-        if Self.resetRequested {
+        if Self.resetRequested(in: arguments) {
             completed = false
             manualReplay = true
             awaitingConversation = false
             chapter = .navigation
             step = .navigation
             persist()
-        } else if !completed, step?.chapter == .conversation {
+        } else if !completed,
+                  step?.chapter == .conversation,
+                  !suppressesAutomaticTour {
             awaitingConversation = true
         }
 
@@ -154,7 +161,7 @@ final class InterfaceTourCoordinator {
     }
 
     var shouldAutomaticallyStart: Bool {
-        guard !active, !externalRouteSuppressed, !Self.suppressesAutomaticTour else {
+        guard !active, !externalRouteSuppressed, !suppressesAutomaticTour else {
             return false
         }
         return manualReplay || !completed
@@ -706,9 +713,9 @@ final class InterfaceTourCoordinator {
         }
     }
 
-    private static var resetRequested: Bool {
+    private static func resetRequested(in arguments: [String]) -> Bool {
         #if DEBUG
-        ProcessInfo.processInfo.arguments.contains("-mizarResetInterfaceTour")
+        arguments.contains("-mizarResetInterfaceTour")
         #else
         false
         #endif
@@ -716,9 +723,8 @@ final class InterfaceTourCoordinator {
 
     /// Existing UI fixtures use `-mizar…` launch arguments. An ordinary debug
     /// launch has none, while the tour's own fixture opts in explicitly.
-    private static var suppressesAutomaticTour: Bool {
+    private static func suppressesAutomaticTour(in arguments: [String]) -> Bool {
         #if DEBUG
-        let arguments = ProcessInfo.processInfo.arguments
         let hasFixtureArgument = arguments.contains { $0.hasPrefix("-mizar") }
         return hasFixtureArgument && !arguments.contains("-mizarTestInterfaceTour")
         #else

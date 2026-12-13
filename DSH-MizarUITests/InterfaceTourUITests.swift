@@ -402,10 +402,42 @@ final class InterfaceTourUITests: AppFlowTestBase {
             waitForStep(matching: Self.navigationSteps, in: app),
             "the fresh eligible shell did not start the navigation tour chapter",
         )
-        guard case .moved(let second) = tapNext(in: app, from: first) else {
-            XCTFail("Next did not move the unfinished tour")
+        XCTAssertEqual(first, "navigation", "the fresh tour did not start at navigation")
+
+        // XCTest reports this button as not hittable on the relaunch path even
+        // though its enabled center reliably performs navigation -> computer.
+        let next = app.buttons["interfaceTour.next"]
+        guard next.waitForExistence(timeout: Self.patience) else {
+            XCTFail("the navigation step has no Next control")
             return
         }
+        let tourCard = card(in: app)
+        let screenFrame = app.frame
+        let ready = XCTNSPredicateExpectation(
+            predicate: NSPredicate { object, _ in
+                guard let button = object as? XCUIElement,
+                      button.exists,
+                      tourCard.exists,
+                      button.isEnabled
+                else { return false }
+                let buttonFrame = button.frame
+                let cardFrame = tourCard.frame
+                return !buttonFrame.isEmpty
+                    && screenFrame.contains(buttonFrame)
+                    && cardFrame.contains(buttonFrame)
+            },
+            object: next,
+        )
+        guard XCTWaiter().wait(for: [ready], timeout: Self.patience) == .completed else {
+            XCTFail("Next was not enabled with a non-empty frame inside the card and screen")
+            return
+        }
+        next.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+
+        let second = try XCTUnwrap(
+            waitForStep(matching: ["computer"], in: app),
+            "Next did not move the unfinished tour to computer",
+        )
 
         relaunch(app)
 

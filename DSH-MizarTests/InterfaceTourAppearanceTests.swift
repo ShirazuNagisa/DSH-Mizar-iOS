@@ -219,9 +219,103 @@ struct InterfaceTourAppearanceTests {
         }
         try #require(lightApplied)
     }
+
+    #if DEBUG
+    @Test("ordinary debug fixtures do not restore a conversation tour")
+    func ordinaryFixtureSuppressesRestoredConversationTour() async throws {
+        let fixture = try makeRestoredConversationFixture(
+            arguments: ["DSH-Mizar", "-mizarFixture"],
+        )
+        defer { fixture.tearDown() }
+
+        #expect(!fixture.coordinator.shouldAutomaticallyStart)
+        #expect(!fixture.coordinator.isWaitingForConversation)
+
+        fixture.coordinator.update(context: liveSessionContext)
+        fixture.coordinator.setHostReady(true)
+        try await Task.sleep(for: .milliseconds(400))
+
+        #expect(fixture.coordinator.step == .turns)
+        #expect(!fixture.coordinator.active)
+    }
+    #endif
+
+    @Test("the tour fixture explicitly opts into a restored conversation")
+    func explicitTourFixtureRestoresConversation() throws {
+        let fixture = try makeRestoredConversationFixture(
+            arguments: [
+                "DSH-Mizar",
+                "-mizarFixture",
+                "-mizarTestInterfaceTour",
+            ],
+        )
+        defer { fixture.tearDown() }
+
+        fixture.coordinator.update(context: liveSessionContext)
+        fixture.coordinator.setHostReady(true)
+
+        #expect(fixture.coordinator.step == .turns)
+        #expect(fixture.coordinator.active)
+    }
+
+    @Test("a real launch waits for a session before restoring conversation")
+    func realLaunchWaitsBeforeRestoringConversation() throws {
+        let fixture = try makeRestoredConversationFixture(
+            arguments: ["DSH-Mizar"],
+        )
+        defer { fixture.tearDown() }
+
+        fixture.coordinator.setHostReady(true)
+        #expect(!fixture.coordinator.active)
+        #expect(fixture.coordinator.isWaitingForConversation)
+
+        fixture.coordinator.update(context: liveSessionContext)
+        #expect(fixture.coordinator.step == .turns)
+        #expect(fixture.coordinator.active)
+    }
+
+    private var liveSessionContext: InterfaceTourCoordinator.Context {
+        var context = InterfaceTourCoordinator.Context()
+        context.liveSessionSelected = true
+        return context
+    }
+
+    private func makeRestoredConversationFixture(
+        arguments: [String],
+    ) throws -> RestoredConversationFixture {
+        let suiteName = "InterfaceTourRestoredConversationTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults.set(false, forKey: "mizar.interfaceTour.completed")
+        defaults.set(
+            InterfaceTourCoordinator.Step.turns.rawValue,
+            forKey: "mizar.interfaceTour.step",
+        )
+
+        return RestoredConversationFixture(
+            suiteName: suiteName,
+            defaults: defaults,
+            coordinator: InterfaceTourCoordinator(
+                defaults: defaults,
+                arguments: arguments,
+            ),
+        )
+    }
 }
 
 // MARK: - Harness
+
+@MainActor
+private struct RestoredConversationFixture {
+    let suiteName: String
+    let defaults: UserDefaults
+    let coordinator: InterfaceTourCoordinator
+
+    func tearDown() {
+        coordinator.setHostReady(false)
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+}
 
 /// The overlay's three surfaces, found through its view tree so the test does
 /// not depend on private storage.
