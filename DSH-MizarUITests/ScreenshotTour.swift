@@ -290,10 +290,19 @@ final class ScreenshotTour: XCTestCase {
         // that point, which is the timeline. Naming a scroll view by identifier
         // found the session-info page's (still mounted, off to the side, empty
         // frame), and an element nobody can see cannot be swiped.
-        panel.swipeUp(velocity: .slow)
+        // The list opens at its newest turn (the bottom). A drag downward on
+        // its side of the screen moves toward the older turns; the panel
+        // element itself answers a swipe with the drawer's own pan, which is
+        // why this is a coordinate drag rather than `panel.swipeUp()`.
+        func dragThroughTurns() {
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.3))
+            let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.8))
+            from.press(forDuration: 0.05, thenDragTo: to)
+        }
+        dragThroughTurns()
         shoot("12-turns-middle", settle: 0.8)
-        panel.swipeUp(velocity: .fast)
-        panel.swipeUp(velocity: .fast)
+        dragThroughTurns()
+        dragThroughTurns()
         shoot("13-turns-bottom", settle: 0.8)
 
         // The reference implementation, on the same simulator in the same run:

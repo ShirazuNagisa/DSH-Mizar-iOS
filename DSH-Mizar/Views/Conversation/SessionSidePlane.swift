@@ -150,15 +150,13 @@ struct SessionSidePlane: View {
             #endif
         }
         .mizarFeedback(.selection, trigger: selection)
-        // The plane never paints outside its drawer. On the phone that is
-        // already true by occlusion -- the conversation card covers whatever
-        // slides past the drawer's leading edge, and the card's right edge is
-        // exactly that edge -- but on an iPad the column's left neighbour is
-        // the *sidebar*, which is drawn before this panel, and two pages of
-        // travel put the turn page across it in a visible strip. Clipped, the
-        // page ends at the drawer's edge on both devices, which is where the
-        // occluding surface sits on each.
-        .clipped()
+        // The plane never paints outside its drawer, because the drawer's
+        // hosting view clips (`DrawerContainer`). It is deliberately not
+        // `.clipped()` here: a SwiftUI clip on this view stops the scroll
+        // views inside the pages from drawing their system scroll edge
+        // effects, which is how the turn index lost the soft edge the sidebar
+        // has. The hosting view's `clipsToBounds` gives the same boundary
+        // without taking the effects with it.
     }
 
     #if DEBUG

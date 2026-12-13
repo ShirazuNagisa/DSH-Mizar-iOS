@@ -258,6 +258,14 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
             view.addSubview(host.view)
             host.didMove(toParent: self)
         }
+        // The plane is three pages wide and slides sideways under a drawer
+        // that shows one; the pages have to end at the drawer's edge. The clip
+        // is here rather than on the SwiftUI plane because a SwiftUI clip
+        // suppresses the system scroll edge effects inside the pages -- the
+        // soft blur the turn list and the sidebar share. `planeHost` is
+        // exactly the drawer's frame, so this is the same boundary without
+        // taking the effects with it.
+        planeHost.view.clipsToBounds = true
 
         // The shadow is a shape of its own behind the card, not an effect on
         // it: a shadow path is drawn by the render server from the path alone,
