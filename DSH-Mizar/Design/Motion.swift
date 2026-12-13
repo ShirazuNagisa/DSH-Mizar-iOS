@@ -72,29 +72,28 @@ func withMizarAnimation<Result>(_ animation: Animation = .mizarSmooth, _ body: (
 /// every frame it runs. While a drawer is being dragged or is settling,
 /// those frames belong to the card the finger is moving: the card carries a
 /// full-screen mask, a blurred shadow and glass, and content that changes
-/// under those effects cannot be served from cache. So the shell publishes
-/// this key, continuous effects read it and hold, and everything resumes the
+/// under those effects cannot be served from cache. So continuous effects
+/// read the shell's boundary-only flag and hold, and everything resumes the
 /// moment the drawers stop -- the same gate the turn index's bar growth
 /// already applies.
 ///
 /// The default is `true`: motion is the ordinary state, and anything drawn
-/// outside the shell -- a snapshot, a popover that missed the injection --
-/// animates exactly as it did before.
-private struct DrawersStillKey: EnvironmentKey {
-    static let defaultValue = true
+/// outside the shell -- a snapshot, a popover without a shell in its
+/// environment -- animates exactly as it did before.
+@MainActor
+@propertyWrapper
+struct DrawersStill: DynamicProperty {
+    @Environment(ShellState.self) private var shell: ShellState?
+
+    var wrappedValue: Bool {
+        shell?.drawersStill ?? true
+    }
 }
 
 extension EnvironmentValues {
-    /// Whether the shell's drawers are at rest. `false` while one is being
-    /// dragged or is still settling into place.
-    var drawersStill: Bool {
-        get { self[DrawersStillKey.self] }
-        set { self[DrawersStillKey.self] = newValue }
-    }
-
     /// The same fact as an object, for the code that runs between frames.
     ///
-    /// The key above is a value: reading it in a body registers a dependency,
+    /// `DrawersStill` is a value in a body: reading it registers a dependency,
     /// so every view that reads it is re-rendered when a drawer starts or
     /// stops. The typewriter's answer is a long Markdown, and re-laying it
     /// out at the moment the finger lands is a frame the card does not move

@@ -39,6 +39,59 @@ struct GoalEditSession: Equatable {
     let startedAt: Date
 }
 
+private struct SessionToolbarTitle: View {
+    let sessionId: String
+    let title: String
+    let turnCount: Int
+
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let groups = model.workspaceGroups
+        let workspace = groups.first {
+            $0.sessions.contains { $0.sessionId == sessionId }
+        }?.title
+
+        VStack(spacing: 0) {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .contentTransition(.opacity)
+            HStack(spacing: 4) {
+                if let workspace {
+                    Text(workspace)
+                }
+                if turnCount > 0 {
+                    if workspace != nil { Text(verbatim: "·") }
+                    Text("\(turnCount) turns")
+                        .contentTransition(.numericText())
+                    SessionIndexChevron()
+                }
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
+    }
+}
+
+private struct SessionIndexChevron: View {
+    @Environment(ShellState.self) private var shell
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    private var isOut: Bool {
+        sizeClass == .regular ? shell.indexPinnedVisible : shell.trailingOpen
+    }
+
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 7, weight: .heavy))
+            .rotationEffect(.degrees(isOut ? 180 : 0))
+            .animation(.mizarBouncy, value: isOut)
+    }
+}
+
 struct SessionDetailView: View {
     let sessionId: String
     /// Internal hosted-test observation seam, nil in production. Delivers the
@@ -568,35 +621,16 @@ struct SessionDetailView: View {
                 Button {
                     shell.toggleTrailing(compact: sizeClass != .regular)
                 } label: {
-                    VStack(spacing: 0) {
-                        Text(shownStats?.title ?? String(localized: "Session"))
-                            .font(.headline)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .contentTransition(.opacity)
-                        HStack(spacing: 4) {
-                            if let workspace {
-                                Text(workspace)
-                            }
-                            if !shownTurns.isEmpty {
-                                if workspace != nil { Text(verbatim: "·") }
-                                Text("\(shownTurns.count) turns")
-                                    .contentTransition(.numericText())
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 7, weight: .heavy))
-                                    .rotationEffect(.degrees(indexIsOut ? 180 : 0))
-                            }
-                        }
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    }
+                    SessionToolbarTitle(
+                        sessionId: sessionId,
+                        title: shownStats?.title ?? String(localized: "Session"),
+                        turnCount: shownTurns.count,
+                    )
                     .padding(.horizontal, 10)
                     .contentShape(.rect)
                 }
                 .buttonStyle(.pressable(scale: 0.96))
                 .animation(.mizarSmooth, value: shownStats?.title)
-                .animation(.mizarBouncy, value: indexIsOut)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(String(format: String(localized: "Turns, %lld"), shownTurns.count)))
                 .accessibilityAddTraits(.isButton)
@@ -1964,11 +1998,6 @@ struct SessionDetailView: View {
         }
     }
 
-    /// The workspace this session belongs to, for the subtitle.
-    private var workspace: String? {
-        model.workspaceGroups.first { $0.sessions.contains { $0.sessionId == sessionId } }?.title
-    }
-
     // MARK: - Sending
 
     /// Put a message in flight: an optimistic bubble at the bottom of the
@@ -2139,11 +2168,6 @@ struct SessionDetailView: View {
         turnIndex.publish(sessionId: sessionId, title: shownStats?.title, turns: turns)
     }
 
-    /// Whether the turn index is out, for the title's chevron.
-    private var indexIsOut: Bool {
-        sizeClass == .regular ? shell.indexPinnedVisible : shell.trailingOpen
-    }
-
     // MARK: - The initial placement
 
     /// Start the initial placement, if this page has not been placed yet.
@@ -2175,6 +2199,16 @@ struct SessionDetailView: View {
         guard placement == .waitingForContent else { return }
         placement = SessionPlacementPolicy.terminalStateWithoutContent(
             hasConversationError: model.conversationError != nil,
+        )
+    }
+
+    private func noteDrawerPerf(_ name: StaticString, generation: Int) {
+        let perf = shell.perf
+        guard perf.enabled else { return }
+        perf.event(
+            name,
+            generation,
+            (shell.isDragging ? 1 : 0) | (shell.isSettling ? 2 : 0)
         )
     }
 
@@ -2271,6 +2305,7 @@ struct SessionDetailView: View {
                 if !heldFrames.isEmpty {
                     let held = heldFrames
                     heldFrames.removeAll()
+                    shell.perf.event("drawer.held.replay", held.count)
                     for heldFrame in held { applyStreamFrame(heldFrame) }
                 }
                 applyStreamFrame(frame)
@@ -2280,6 +2315,7 @@ struct SessionDetailView: View {
             if !heldFrames.isEmpty, !shell.isDragging, !shell.isSettling {
                 let held = heldFrames
                 heldFrames.removeAll()
+                shell.perf.event("drawer.held.replay", held.count)
                 for frame in held { applyStreamFrame(frame) }
             }
 
@@ -2332,8 +2368,13 @@ struct SessionDetailView: View {
                !reloading,
                !shell.isDragging,
                !shell.isSettling {
+                let generation = shell.perf.generation
+                let waitSpan = shell.perf.begin("drawer.history.wait")
                 let synced = await model.syncConversation(for: sessionId)
                 let cached = await model.cachedConversation(for: sessionId)
+                shell.perf.end(waitSpan)
+                noteDrawerPerf("drawer.history.result", generation: generation)
+                let mainSpan = shell.perf.begin("drawer.history.main")
                 if !synced.items.isEmpty {
                     items = synced.items
                     conversationSessionId = sessionId
@@ -2345,6 +2386,7 @@ struct SessionDetailView: View {
                     stats = frame
                     statsSessionId = sessionId
                 }
+                shell.perf.end(mainSpan)
                 lastHistorySyncAt = Date()
             }
             try? await Task.sleep(for: .milliseconds(110))
@@ -2363,12 +2405,18 @@ struct SessionDetailView: View {
         // still stuck on a terminal frame that never arrived; in that shape the
         // journal is still the only way to settle the visible stream.
         guard turn.isRunning || (!stream.finished && streamStartedAt != nil) else { return }
-        guard let replay = await model.streamReplay(for: sessionId), !replay.entries.isEmpty else {
+        let generation = shell.perf.generation
+        let waitSpan = shell.perf.begin("drawer.replay.wait")
+        let replay = await model.streamReplay(for: sessionId)
+        shell.perf.end(waitSpan)
+        noteDrawerPerf("drawer.replay.result", generation: generation)
+        guard let replay, !replay.entries.isEmpty else {
             // An older host has no journal. The history's own running row still
             // says how long the turn has been going, and the screen keeps it:
             // drawing a second clock from here would say it twice.
             return
         }
+        let mainSpan = shell.perf.begin("drawer.replay.main")
         stream.replace(with: replay)
         streamTypingEnabled = false
         // The screen adopted this running turn, so it owns the settled view
@@ -2386,6 +2434,7 @@ struct SessionDetailView: View {
         } else if streamStartedAt == nil {
             streamStartedAt = Date()
         }
+        shell.perf.end(mainSpan)
     }
 
     /// Bind the stream to the turn it belongs to, and start a new one when the
@@ -3244,15 +3293,20 @@ struct SessionDetailView: View {
               claimConversationReadIfIdle()
         else { return }
         defer { conversationLoads -= 1 }
+        let generation = shell.perf.generation
+        let waitSpan = shell.perf.begin("drawer.running.wait")
         // Through the cache, like every other read of this conversation: the
         // turns are what the screen draws, and they are written beside the page
         // by `syncConversation`.
         let synced = await model.syncConversation(for: sessionId)
         let cached = await model.cachedConversation(for: sessionId)
+        shell.perf.end(waitSpan)
+        noteDrawerPerf("drawer.running.result", generation: generation)
         // The same rule `reload()` and the poll after a send follow: only a page
         // that came back may replace one already on screen. Animated, because
         // this is the moment a running turn becomes a finished one and its
         // answer rises into place.
+        let mainSpan = shell.perf.begin("drawer.running.main")
         withMizarAnimation(.mizarSmooth) {
             if !synced.items.isEmpty {
                 items = synced.items
@@ -3270,6 +3324,7 @@ struct SessionDetailView: View {
             stats = frame
             statsSessionId = sessionId
         }
+        shell.perf.end(mainSpan)
     }
 
     /// Draw a corrected body the model has already proven durable.

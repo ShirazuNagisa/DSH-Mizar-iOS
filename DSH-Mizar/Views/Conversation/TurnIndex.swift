@@ -242,7 +242,6 @@ struct TurnIndexPanel: View {
     var onPick: () -> Void = {}
 
     @Environment(TurnIndex.self) private var index
-    @Environment(ShellState.self) private var shell
     @State private var onlyUnfinished = false
     /// The session whose timeline has already been put at its newest turn.
     ///
@@ -257,7 +256,6 @@ struct TurnIndexPanel: View {
     /// clock, like the conversation screen does, so the rows are not a
     /// `TimelineView` and the stack stays the scroll view's own content.
     @State private var now = Date()
-    @Environment(\.horizontalSizeClass) private var sizeClass
     /// How tall the list is, and how tall the window showing it is.
     ///
     /// A landing is only wanted when the first is the larger of the two: a list
@@ -266,16 +264,6 @@ struct TurnIndexPanel: View {
     @State private var contentHeight: CGFloat = 0
     @State private var viewportHeight: CGFloat = 0
     @Namespace private var filter
-
-    /// Whether this page is actually in front of the operator.
-    ///
-    /// The plane keeps all three pages mounted so a page switch is a
-    /// translation rather than a rebuild. That is right for the transition,
-    /// but the turn index's one-second clock does not need to run while the
-    /// drawer is closed.
-    private var isOnScreen: Bool {
-        shell.trailingOpen || (sizeClass == .regular && shell.indexPinnedVisible)
-    }
 
     var body: some View {
         Group {
@@ -498,30 +486,18 @@ struct TurnIndexPanel: View {
         // changes.
         .onChange(of: contentHeight) { _, _ in land() }
         .onChange(of: viewportHeight) { _, _ in land() }
-        .onChange(of: shell.trailingOpen) { _, open in
-            guard open else { return }
-            land(again: true)
-        }
-        .task(id: isOnScreen) {
-            // One ticker for the page, not one per row: the times under each
-            // prompt are the only figures that move on their own. The page is
-            // built even while the drawer is shut, and ticking there rebuilt
-            // its whole timeline -- and the long session's rows -- once a
-            // second for nobody.
-            guard isOnScreen else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                now = Date()
-            }
-        }
+        .modifier(
+            TurnIndexLifecycleModifier(
+                onOpen: { land(again: true) },
+                onTick: { now = Date() },
+            ),
+        )
     }
 
     /// Whether the measured content has real overflow.
     ///
-    /// `safeAreaBar` gives the chrome its own edge; the custom material is the
-    /// fallback for scrolling beneath it. Drawing that fallback over a list
-    /// shorter than the viewport leaves a blank page with a live row beneath
-    /// it, because there is no scrolling edge to soften.
+    /// The landing below only has somewhere to go when the list is taller than
+    /// the window; a list that fits has no bottom to land on.
     private var hasScrollableOverflow: Bool {
         viewportHeight > 0 && contentHeight > viewportHeight
     }
@@ -587,6 +563,44 @@ struct TurnIndexPanel: View {
     }
 }
 
+/// The panel's drawer and visibility lifecycle.
+///
+/// ShellState reads stay in this modifier so a drawer change only invalidates
+/// these modifiers rather than the timeline and every row passed as content.
+private struct TurnIndexLifecycleModifier: ViewModifier {
+    @Environment(ShellState.self) private var shell
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    let onOpen: @MainActor () -> Void
+    let onTick: @MainActor () -> Void
+
+    /// The plane keeps all pages mounted, but the page clock only needs to run
+    /// while this page is visible.
+    private var isOnScreen: Bool {
+        shell.trailingOpen || (sizeClass == .regular && shell.indexPinnedVisible)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: shell.trailingOpen) { _, open in
+                guard open else { return }
+                onOpen()
+            }
+            .task(id: isOnScreen) {
+                guard isOnScreen else { return }
+                while !Task.isCancelled {
+                    do {
+                        try await Task.sleep(for: .seconds(1))
+                    } catch {
+                        return
+                    }
+                    guard !Task.isCancelled else { return }
+                    onTick()
+                }
+            }
+    }
+}
+
 /// One turn on the timeline.
 private struct TurnIndexRow: View {
     let turn: ConversationTurn
@@ -643,13 +657,14 @@ private struct TurnIndexRow: View {
         // frames belong to the drawer dragging the conversation card.
         // Once the drawers are still, the stagger plays on its own.
         .onAppear { grow() }
-        .onChange(of: shell.isDragging) { _, _ in grow() }
-        .onChange(of: shell.isSettling) { _, _ in grow() }
+        .onChange(of: grown ? true : shell.drawersStill) { _, still in
+            if still { grow() }
+        }
     }
 
     /// Grow the bar, staggered, once the drawers are still.
     private func grow() {
-        guard !grown, !shell.isDragging, !shell.isSettling else { return }
+        guard !grown, shell.drawersStill else { return }
         withAnimation(Motion.pick(.mizarGentle).delay(appearDelay)) { grown = true }
     }
 

@@ -171,7 +171,7 @@ struct WorkspaceSection: View {
 /// the hold is this decoration's, and the section's insertion transition stays
 /// on the call site, where it was.
 private struct WaitingPulseGlyph: View {
-    @Environment(\.drawersStill) private var drawersStill
+    @DrawersStill private var drawersStill
 
     var body: some View {
         Image(systemName: "hand.raised.fill")

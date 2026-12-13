@@ -25,7 +25,7 @@ struct LinkStatusBar: View {
     /// Continuous motion holds while a drawer is being dragged or is settling:
     /// the sidebar is travelling with a full-screen mask over it, and frames
     /// spent on decoration there belong to the card under the finger.
-    @Environment(\.drawersStill) private var drawersStill
+    @DrawersStill private var drawersStill
 
     /// Whether the dots should be breathing right now.
     private var breathing: Bool {

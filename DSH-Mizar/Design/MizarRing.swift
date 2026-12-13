@@ -855,7 +855,7 @@ struct MizarRing: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.drawersStill) private var drawersStill
+    @DrawersStill private var drawersStill
     /// Start of the shared loading clock; every piece is derived from it.
     @State private var runningStart = Date()
     /// Linear time through the short pass, animated by SwiftUI.

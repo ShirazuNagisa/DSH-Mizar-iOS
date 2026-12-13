@@ -37,6 +37,14 @@
 
 import SwiftUI
 
+private func drawerProgressPermille(_ progress: CGFloat) -> Int {
+    Int((Double(progress) * 1_000).rounded())
+}
+
+private func drawerDurationMicroseconds(_ interval: CFTimeInterval) -> Int {
+    Int((interval * 1_000_000).rounded())
+}
+
 @MainActor
 @Observable
 final class ShellState {
@@ -58,12 +66,16 @@ final class ShellState {
     /// The same fact for the code that runs between frames, where reading an
     /// observed property would re-render the row that reads it.
     let gate = DrawerMotionGate()
+    @ObservationIgnored let perf: DrawerPerf
     @ObservationIgnored private let motion = DrawerMotion()
     /// Asks the display for 80–120 Hz only while a finger is down, and draws
     /// the position the finger stored. Invalidated before a settle plays.
-    @ObservationIgnored private let dragFrames = DragFrames()
+    @ObservationIgnored private let dragFrames: DragFrames
     /// What draws the drawers.
     @ObservationIgnored private var surfaces: [WeakSurface] = []
+    /// Whether every drawer is at rest. This is the single observed value for
+    /// content that only needs the start and end of motion, never its frames.
+    private(set) var drawersStill = true
     /// Whether a finger is on it right now.
     private(set) var isDragging = false
     /// Whether a spring is still carrying a drawer to its destination.
@@ -75,7 +87,8 @@ final class ShellState {
     /// be answered, and the test that taps it caught a window with no buttons.
     /// The spring's duration is the moment this becomes false again.
     private(set) var isSettling = false
-    private var settleGeneration = 0
+    @ObservationIgnored private var settleGeneration = 0
+    @ObservationIgnored private var settleTask: Task<Void, Never>?
     /// Which drawer the last settle left out, for the haptic and VoiceOver.
     private(set) var settled: Side?
     /// Whether the sidebar's settings sheet is on screen right now.
@@ -102,6 +115,11 @@ final class ShellState {
     /// The narrowest the conversation may be squeezed to by the iPad's columns
     /// before one of them steps aside for the other.
     private static let narrowestConversation: CGFloat = 460
+
+    init(perf: DrawerPerf = DrawerPerf()) {
+        self.perf = perf
+        dragFrames = DragFrames(perf: perf)
+    }
 
     /// Whether both iPad columns fit beside a readable conversation.
     private var bothColumnsFit: Bool {
@@ -158,15 +176,16 @@ final class ShellState {
 
     /// Put it somewhere without animating, for the first frame.
     func place(open: Bool) {
+        cancelSettleEnd()
+        settleGeneration &+= 1
         goal = open ? 1 : 0
-        gate.still = true
         motion.stop()
         _ = dragFrames.stop()
-        stopPlaying()
+        setActivity(dragging: false, settling: false)
+        gate.still = true
         show(goal)
+        stopPlaying()
         settled = open ? .leading : nil
-        settleGeneration &+= 1
-        isSettling = false
     }
 
     // MARK: Dragging
@@ -193,20 +212,23 @@ final class ShellState {
     }
 
     func beginDrag() {
-        isDragging = true
-        gate.still = false
+        if perf.enabled {
+            perf.nextGesture()
+            perf.event("touch.begin", drawerProgressPermille(progress))
+        }
+        cancelSettleEnd()
+        setActivity(dragging: true, settling: false)
         // Where the card is drawn, not where the settle was going. The finger
         // adds to that, so grabbing a card mid-flight does not jump it to the
         // settle's destination.
-        if let state = motion.interruptPath() {
+        if let state = motion.interruptPath(playbackStart: firstDrawerPlaybackStart()) {
             dragOrigin = state.position
             show(state.position)
-            stopPlaying()
         } else {
             dragOrigin = progress
         }
+        stopPlaying()
         settleGeneration &+= 1
-        isSettling = false
         resignKeyboard()
         // The card is already at `progress`. A later finger position equal to
         // some earlier drag must still draw: the settle has moved the card
@@ -245,6 +267,9 @@ final class ShellState {
         }
         goal = banded
         dragFrames.store(banded)
+        if perf.enabled {
+            perf.event("touch.store", drawerProgressPermille(banded))
+        }
     }
 
     /// Draw the position the finger stored, if it is new.
@@ -270,10 +295,24 @@ final class ShellState {
     ///
     /// - Parameter velocity: the finger's speed in points per second.
     func endDrag(velocity: CGFloat) {
+        let flushSpan = perf.begin("release.flush")
         if let pending = dragFrames.stop() {
             show(pending)
+            if perf.enabled {
+                perf.event(
+                    "release.flush",
+                    1,
+                    drawerProgressPermille(pending),
+                )
+            }
+        } else if perf.enabled {
+            perf.event(
+                "release.flush",
+                0,
+                0,
+            )
         }
-        isDragging = false
+        perf.end(flushSpan)
         let speed = fraction(velocity)
         // Where a flick would carry it, a tenth of a second on. Deciding on the
         // projection rather than the position is what lets a short quick flick
@@ -301,6 +340,15 @@ final class ShellState {
         surface.show(progress: progress)
     }
 
+    private func firstDrawerPlaybackStart() -> CFTimeInterval? {
+        for entry in surfaces {
+            if let start = entry.surface?.drawerPlaybackStart {
+                return start
+            }
+        }
+        return nil
+    }
+
     private func show(_ value: CGFloat) {
         progress = value
         for entry in surfaces { entry.surface?.show(progress: value) }
@@ -326,15 +374,16 @@ final class ShellState {
     /// - Parameter velocity: the finger's, in progress per second, when thrown;
     ///   `nil` keeps whatever speed the drawers already have.
     private func settle(to target: CGFloat, velocity: CGFloat? = nil) {
+        if drawersStill, progress == target {
+            if target != 0 { resignKeyboard() }
+            return
+        }
         // From where the drawers are drawn right now and as fast as they are
         // moving: mid-drag, mid-settle or still.
-        let now = motion.interruptPath() ?? (position: progress, velocity: 0)
+        let interrupted = motion.interruptPath(playbackStart: firstDrawerPlaybackStart())
+        let now = interrupted ?? (position: progress, velocity: 0)
         let distance = target - now.position
-        // At most thirty whole journeys per second, as the spring's initial
-        // velocity always was.
-        let limit = 30 * abs(distance)
-        let speed = velocity ?? now.velocity
-        let launch = abs(distance) > 0.001 ? max(-limit, min(limit, speed)) : 0
+        let launch = abs(distance) > 0.001 ? velocity ?? now.velocity : 0
         if target != 0 { resignKeyboard() }
         goal = target
         // The finger's display link does not run under the keyframes.
@@ -345,32 +394,119 @@ final class ShellState {
         // The card scale stays on the layer. A view transform on the card
         // shortens the page's safe area, and the page jumps down once it
         // is home.
+        cancelSettleEnd()
         settleGeneration &+= 1
         let generation = settleGeneration
-        isSettling = true
+        setActivity(dragging: false, settling: true)
+        // A programmatic interruption starts the replacement at the CA clock's
+        // current point, not at the old animation's target model.
+        if interrupted != nil {
+            show(now.position)
+        }
         stopPlaying()
+        let buildSpan = perf.begin("release.build")
         let path = DrawerPath(from: now.position, to: target, velocity: launch, reduced: Motion.reduced)
+        perf.end(buildSpan)
+        if perf.enabled {
+            perf.event("release.build", path.samples.count)
+        }
         motion.playing(path)
+        let playSpan = perf.begin("release.play")
         if path.samples.count > 1 {
             play(path)
         } else {
             show(target)
         }
+        if perf.enabled {
+            perf.event("release.play", path.samples.count)
+        }
+        perf.end(playSpan)
         settled = target > 0.5 ? .leading : (target < -0.5 ? .trailing : nil)
-        // The spring is "still moving" until it has arrived. A newer settle, a
-        // drag, or the first frame placing the card invalidates this one's
-        // countdown, so only the last spring decides when the drawers are still.
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(520))
-            guard settleGeneration == generation, !isDragging else { return }
-            isSettling = false
-            // One turn later. Clearing `isSettling` resumes every timeline that
-            // reads `drawersStill`. The typewriter reads `gate` between its
-            // ticks, so it starts on the next turn and not in that update.
-            Task { @MainActor in
-                guard settleGeneration == generation, !isDragging, !isSettling else { return }
-                gate.still = true
+        scheduleSettleEnd(path: path, generation: generation)
+    }
+
+    /// Set the complete authoritative motion state in one place. The observed
+    /// boundary is derived only after both flags are updated, so drag-to-play
+    /// and reverse grabs keep it false without a duplicate notification.
+    private func setActivity(dragging: Bool, settling: Bool) {
+        if isDragging != dragging {
+            isDragging = dragging
+        }
+        if isSettling != settling {
+            isSettling = settling
+        }
+        if isDragging || isSettling {
+            if gate.still {
+                gate.still = false
             }
+            if drawersStill {
+                drawersStill = false
+            }
+        } else if !drawersStill {
+            drawersStill = true
+        }
+    }
+
+    private func cancelSettleEnd() {
+        settleTask?.cancel()
+        settleTask = nil
+    }
+
+    /// Wait for CA's actual delayed start once, at the path's original deadline.
+    private func scheduleSettleEnd(path: DrawerPath, generation: Int) {
+        guard path.duration > 0 else {
+            finishSettle(generation: generation, endTime: path.endTime)
+            return
+        }
+        settleTask = Task { @MainActor [weak self] in
+            do {
+                try await Self.wait(until: path.endTime)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, settleGeneration == generation else { return }
+
+            let deadline = max(path.beginTime, firstDrawerPlaybackStart() ?? 0) + path.duration
+            do {
+                try await Self.wait(until: deadline)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, settleGeneration == generation else { return }
+            finishSettle(generation: generation, endTime: deadline)
+        }
+    }
+
+    private static func wait(until deadline: CFTimeInterval) async throws {
+        while true {
+            let remaining = deadline - CACurrentMediaTime()
+            guard remaining > 0 else { return }
+            try await Task.sleep(for: .seconds(remaining))
+        }
+    }
+
+    private func finishSettle(generation: Int, endTime: CFTimeInterval) {
+        guard settleGeneration == generation, !isDragging, isSettling else { return }
+        motion.stop()
+        settleTask = nil
+        if perf.enabled {
+            perf.event(
+                "settle.end",
+                drawerDurationMicroseconds(CACurrentMediaTime() - endTime),
+                drawerProgressPermille(progress),
+            )
+        }
+        for entry in surfaces { entry.surface?.finishSettle() }
+        setActivity(dragging: false, settling: false)
+        let completedGeneration = settleGeneration
+        // The object gate remains one turn behind the observed still boundary.
+        Task { @MainActor [weak self] in
+            guard let self,
+                  settleGeneration == completedGeneration,
+                  !isDragging,
+                  !isSettling
+            else { return }
+            gate.still = true
         }
     }
 
@@ -401,19 +537,28 @@ final class ShellState {
 protocol DrawerSurface: AnyObject {
     /// Draw the drawers at this progress, now, without animating.
     func show(progress: CGFloat)
-    /// Hand a settle to Core Animation: draw the model at the path's end and
-    /// play the path's samples from its begin time.
+    /// Keep the visual model at the path's first sample and submit all samples
+    /// for CA to begin when it commits the transaction.
     func play(_ path: DrawerPath)
+    /// CA's media start time, 0 while unsubmitted, or nil without an animation.
+    var drawerPlaybackStart: CFTimeInterval? { get }
+    /// Commit the in-flight animation's endpoint and remove it atomically.
+    func finishSettle()
     /// Stop a settle that is playing. The caller shows where it was next.
     func stopPlaying()
+}
+
+extension DrawerSurface {
+    var drawerPlaybackStart: CFTimeInterval? { nil }
+    func finishSettle() { stopPlaying() }
 }
 
 private struct WeakSurface {
     weak var surface: DrawerSurface?
 }
 
-/// A settle, as a curve: where the drawers are at every instant from its
-/// begin time, and the same curve sampled once per 120 Hz frame for Core
+/// A settle, as a curve: where the drawers are at every path-relative instant,
+/// and the same curve sampled once per 120 Hz frame for Core
 /// Animation to play.
 ///
 /// The spring is the one SwiftUI ran, `interpolatingSpring(duration: 0.42,
@@ -430,6 +575,7 @@ struct DrawerPath {
     let target: CGFloat
     let velocity: CGFloat
     let reduced: Bool
+    /// Fallback when the surface cannot report CA's actual commit time.
     let beginTime: CFTimeInterval
     let duration: CFTimeInterval
     /// One value per frame, from `beginTime`; the last is `target`.
@@ -438,11 +584,19 @@ struct DrawerPath {
     init(from start: CGFloat, to target: CGFloat, velocity: CGFloat, reduced: Bool) {
         self.start = start
         self.target = target
-        self.velocity = reduced ? 0 : velocity
+        let distance = Double(target - start)
+        let direction: Double = distance < 0 ? -1 : 1
+        let projected = Double(velocity) * direction
+        // Keeping this projection within omega * distance keeps b = v0 + omega*x0
+        // aligned with the initial offset, so the critically damped spring cannot cross.
+        let bounded = distance == 0
+            ? 0
+            : min(max(0, projected), Self.omega * abs(distance))
+        self.velocity = reduced ? 0 : CGFloat(bounded * direction)
         self.reduced = reduced
         beginTime = CACurrentMediaTime()
         var duration: Double = 0
-        if abs(Double(target - start)) > 0.0005 || abs(Double(velocity)) > 0.02 {
+        if abs(distance) > 0.0005 || abs(Double(self.velocity)) > 0.02 {
             if reduced {
                 duration = Self.fadeDuration
             } else {
@@ -518,10 +672,17 @@ struct DrawerPath {
 /// a spring and it does not write `UIView.transform`.
 @MainActor
 private final class DragFrames: NSObject {
+    private let perf: DrawerPerf
     private var link: CADisplayLink?
     private var stored: CGFloat?
     private var drawn: CGFloat?
+    private var lastTimestamp: CFTimeInterval?
     private var onFrame: (CGFloat) -> Void = { _ in }
+
+    init(perf: DrawerPerf) {
+        self.perf = perf
+        super.init()
+    }
 
     var isRunning: Bool { link != nil }
     var rateIfRunning: CAFrameRateRange? { link?.preferredFrameRateRange }
@@ -542,6 +703,7 @@ private final class DragFrames: NSObject {
     func arm(drawn progress: CGFloat) {
         stored = progress
         drawn = progress
+        lastTimestamp = nil
     }
 
     func store(_ progress: CGFloat) {
@@ -553,6 +715,7 @@ private final class DragFrames: NSObject {
     func stop() -> CGFloat? {
         link?.invalidate()
         link = nil
+        lastTimestamp = nil
         return take()
     }
 
@@ -563,8 +726,31 @@ private final class DragFrames: NSObject {
     }
 
     @objc private func step(_ link: CADisplayLink) {
-        guard let next = take() else { return }
+        let next = take()
+        guard perf.enabled else {
+            if let next { onFrame(next) }
+            return
+        }
+
+        let spacing = lastTimestamp.map { link.timestamp - $0 } ?? 0
+        lastTimestamp = link.timestamp
+        guard let next else {
+            perf.event(
+                "drag.frame.skip",
+                drawerDurationMicroseconds(spacing),
+                drawerProgressPermille(stored ?? drawn ?? 0),
+            )
+            return
+        }
+
+        perf.event(
+            "drag.frame",
+            drawerDurationMicroseconds(spacing),
+            drawerProgressPermille(next),
+        )
+        let showSpan = perf.begin("drag.frame.show")
         onFrame(next)
+        perf.end(showSpan)
     }
 }
 
@@ -584,13 +770,17 @@ private final class DrawerMotion {
         self.path = path
     }
 
-    /// End a settle that is still playing, and say where it had got to.
-    func interruptPath() -> (position: CGFloat, velocity: CGFloat)? {
+    /// End a settle that is still playing. `nil` keeps the construction-time
+    /// fallback, 0 means unsubmitted, and a media time is CA's actual start.
+    func interruptPath(
+        playbackStart: @autoclosure () -> CFTimeInterval?,
+    ) -> (position: CGFloat, velocity: CGFloat)? {
         guard let path else { return nil }
         self.path = nil
-        let now = CACurrentMediaTime()
-        guard now < path.endTime else { return nil }
-        return path.state(at: now)
+        let start = playbackStart() ?? path.beginTime
+        let elapsed = start == 0 ? 0 : max(0, CACurrentMediaTime() - start)
+        guard elapsed < path.duration else { return nil }
+        return path.state(at: path.beginTime + elapsed)
     }
 
     func stop() {

@@ -27,7 +27,7 @@ private struct Shimmer: ViewModifier {
     /// Held while a drawer is being dragged or settles: the sweep redraws
     /// -- and re-masks -- every frame it runs, and those frames belong to
     /// the card.
-    @Environment(\.drawersStill) private var drawersStill
+    @DrawersStill private var drawersStill
 
     func body(content: Content) -> some View {
         if active && !reduceMotion && drawersStill {

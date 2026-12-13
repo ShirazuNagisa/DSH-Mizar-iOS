@@ -206,8 +206,8 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
     private var drawnRimTowardsTrailing: Bool?
     /// The interaction and accessibility flags as last written: each of them
     /// changes at most once per gesture.
-    private var drawnSidebarOpen = false
-    private var drawnPlaneOpen = false
+    private var drawnSidebarOpen: Bool?
+    private var drawnPlaneOpen: Bool?
     private var drawnCardHidden = false
     private var drawnDismissOpen = false
     private var drawnDismissLabel: String?
@@ -467,6 +467,8 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
             planeHost.view.alpha = 1
             sidebarHost.view.isUserInteractionEnabled = true
             planeHost.view.isUserInteractionEnabled = true
+            drawnSidebarOpen = true
+            drawnPlaneOpen = true
             sidebarHost.view.accessibilityElementsHidden = false
             planeHost.view.accessibilityElementsHidden = false
             cardView.accessibilityElementsHidden = false
@@ -501,29 +503,35 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
         // The settle is over when the path is: the content is held until then.
         motionEndsAt = path.endTime
         guard compact, isViewLoaded, view.bounds.width > 0 else { return }
+        let perf = shell.perf
+        let prepareSpan = perf.begin("drawer.play.prepare")
         let looks = path.samples.map { look(at: $0) }
-        guard let last = looks.last else { return }
+        guard let first = looks.first, let last = looks.last else {
+            perf.end(prepareSpan)
+            return
+        }
         // Rasterize before the model moves, so the texture is the page as it
         // is, not the page laid out at the destination.
         freezeContent()
-        withoutActions {
-            apply(last, forRest: false)
-            // Model opacity is the destination. The keyframe added below is
-            // what shows until then; an implicit fade from this write would
-            // fight it, so the write is inside the disabled transaction.
-            sidebarHost.view.alpha = last.leadingShown ? 1 : 0
-            planeHost.view.alpha = last.trailingShown ? 1 : 0
-            shownSides = (last.leadingShown, last.trailingShown)
-        }
+        perf.end(prepareSpan)
+
+        let installSpan = perf.begin("drawer.play.install")
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        // Keep the model at the path's head. CA owns the in-flight geometry
+        // until `finishSettle` commits the endpoint and removes this animation.
+        applyModel(first, forRest: false)
+        // Interaction and dismissal still describe the logical destination.
         applyState(last)
-        holdContentWhileMoving()
 
         let bounds = cardView.bounds
         func add(_ layer: CALayer, _ keyPath: String, _ values: [Any], discrete: Bool = false) {
             let animation = CAKeyframeAnimation(keyPath: keyPath)
             animation.values = values
             animation.duration = path.duration
-            animation.beginTime = path.beginTime
+            // Let CA start at the transaction commit; do not backfill the path construction time.
+            animation.fillMode = .both
+            animation.isRemovedOnCompletion = false
             animation.calculationMode = discrete ? .discrete : .linear
             animation.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
             let key = "drawer.\(keyPath)"
@@ -550,19 +558,76 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
         add(planeHost.view.layer, "transform", looks.map { NSValue(caTransform3D: Self.slide($0.planeShift)) })
         add(sidebarHost.view.layer, "opacity", looks.map { Float($0.leadingShown ? 1 : 0) }, discrete: true)
         add(planeHost.view.layer, "opacity", looks.map { Float($0.trailingShown ? 1 : 0) }, discrete: true)
+        // After the opacity animation takes ownership of the picture, retain
+        // the destination UIView alpha so UIKit hit testing follows the logical
+        // target. The transform model remains the path's first sample.
+        sidebarHost.view.alpha = last.leadingShown ? 1 : 0
+        planeHost.view.alpha = last.trailingShown ? 1 : 0
+        shownSides = (last.leadingShown, last.trailingShown)
+        CATransaction.commit()
+        holdContentWhileMoving()
+        perf.end(installSpan)
+    }
+
+    var drawerPlaybackStart: CFTimeInterval? {
+        guard compact,
+              let animation = cardView.layer.animation(forKey: "drawer.transform")
+        else { return nil }
+        guard animation.beginTime != 0 else { return 0 }
+        return cardView.layer.convertTime(animation.beginTime, to: nil)
     }
 
     func stopPlaying() {
+        motionEndsAt = 0
         let playing = playingKeys
         playingKeys.removeAll()
-        for (layer, key) in playing { layer.removeAnimation(forKey: key) }
+        guard !playing.isEmpty else { return }
+        guard compact, isViewLoaded, view.bounds.width > 0 else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for (layer, key) in playing { layer.removeAnimation(forKey: key) }
+            CATransaction.commit()
+            return
+        }
         // The settle animates `transform` on top of the model. Removing that
         // animation has to leave the model where the drawer actually is.
         // A translation component left behind from the old key path sat the
         // open sidebar 44 points off, which is the drawer's closed travel,
         // and a tap aimed at the accessibility frame missed the button.
-        guard compact, isViewLoaded, view.bounds.width > 0 else { return }
-        apply(look(at: progress), forRest: !isMoving)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        applyModel(look(at: progress), forRest: !isMoving)
+        for (layer, key) in playing { layer.removeAnimation(forKey: key) }
+        CATransaction.commit()
+        if !isMoving {
+            thawContent()
+        }
+    }
+
+    func finishSettle() {
+        guard !playingKeys.isEmpty else { return }
+        motionEndsAt = 0
+        let playing = playingKeys
+        playingKeys.removeAll()
+        guard compact, isViewLoaded, view.bounds.width > 0 else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for (layer, key) in playing { layer.removeAnimation(forKey: key) }
+            CATransaction.commit()
+            return
+        }
+
+        let target = look(at: progress)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        applyModel(target, forRest: true)
+        sidebarHost.view.alpha = target.leadingShown ? 1 : 0
+        planeHost.view.alpha = target.trailingShown ? 1 : 0
+        shownSides = (target.leadingShown, target.trailingShown)
+        applyState(target)
+        for (layer, key) in playing { layer.removeAnimation(forKey: key) }
+        CATransaction.commit()
+        thawContent(applyRestingModel: false)
     }
 
     // MARK: Drawing
@@ -604,37 +669,44 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
     /// shadow's fade is an opacity, not `shadowOpacity`, so the shadow itself
     /// is drawn once and then composited.
     private func apply(_ look: DrawerLook, forRest: Bool) {
-        let bounds = cardView.bounds
         withoutActions {
-            // The card, both at rest and while moving. Not `UIView.transform`.
-            Self.placeCard(look.cardTransform, on: cardView)
-            Self.placeCard(look.cardTransform, on: cardShadow)
-            if forRest {
-                sidebarHost.view.transform = CGAffineTransform(translationX: look.sidebarShift, y: 0)
-                planeHost.view.transform = CGAffineTransform(translationX: look.planeShift, y: 0)
-                cardShadow.alpha = look.reveal
-                shadeView.alpha = look.reveal
-                rimView.alpha = look.reveal
-            } else {
-                sidebarHost.view.layer.transform = Self.slide(look.sidebarShift)
-                planeHost.view.layer.transform = Self.slide(look.planeShift)
-                cardShadow.layer.opacity = Float(look.reveal)
-                shadeView.layer.opacity = Float(look.reveal)
-                rimView.layer.opacity = Float(look.reveal)
-            }
-            if look.corner != drawnCorner {
-                drawnCorner = look.corner
-                cardView.layer.cornerRadius = look.corner
-                rimView.borderLayer.cornerRadius = look.corner
-                cardShadow.layer.shadowPath = shadowPath(bounds, corner: look.corner)
-            }
-            if look.towardsTrailing != drawnRimTowardsTrailing {
-                drawnRimTowardsTrailing = look.towardsTrailing
-                cardShadow.layer.shadowOffset = shadowOffset(look)
-                rimView.gradient.startPoint = rimStart(look)
-                rimView.gradient.endPoint = rimEnd(look)
-            }
+            applyModel(look, forRest: forRest)
         }
+    }
+
+    private func applyModel(_ look: DrawerLook, forRest: Bool) {
+        let perf = shell.perf
+        let span = perf.begin(forRest ? "drawer.apply.rest" : "drawer.apply.moving")
+        let bounds = cardView.bounds
+        // The card, both at rest and while moving. Not `UIView.transform`.
+        Self.placeCard(look.cardTransform, on: cardView)
+        Self.placeCard(look.cardTransform, on: cardShadow)
+        if forRest {
+            sidebarHost.view.transform = CGAffineTransform(translationX: look.sidebarShift, y: 0)
+            planeHost.view.transform = CGAffineTransform(translationX: look.planeShift, y: 0)
+            cardShadow.alpha = look.reveal
+            shadeView.alpha = look.reveal
+            rimView.alpha = look.reveal
+        } else {
+            sidebarHost.view.layer.transform = Self.slide(look.sidebarShift)
+            planeHost.view.layer.transform = Self.slide(look.planeShift)
+            cardShadow.layer.opacity = Float(look.reveal)
+            shadeView.layer.opacity = Float(look.reveal)
+            rimView.layer.opacity = Float(look.reveal)
+        }
+        if look.corner != drawnCorner {
+            drawnCorner = look.corner
+            cardView.layer.cornerRadius = look.corner
+            rimView.borderLayer.cornerRadius = look.corner
+            cardShadow.layer.shadowPath = shadowPath(bounds, corner: look.corner)
+        }
+        if look.towardsTrailing != drawnRimTowardsTrailing {
+            drawnRimTowardsTrailing = look.towardsTrailing
+            cardShadow.layer.shadowOffset = shadowOffset(look)
+            rimView.gradient.startPoint = rimStart(look)
+            rimView.gradient.endPoint = rimEnd(look)
+        }
+        perf.end(span)
     }
 
     /// Put the card at a scale. The layer only.
@@ -669,21 +741,27 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
     /// reading, for a new message and for the typewriter.
     private func freezeContent() {
         guard !contentFrozen else { return }
+        let perf = shell.perf
+        let span = perf.begin("drawer.content.freeze")
+        defer { perf.end(span) }
         contentFrozen = true
         let scale = view.window?.screen.scale ?? UIScreen.main.scale
         cardHost.view.layer.shouldRasterize = true
         cardHost.view.layer.rasterizationScale = scale
     }
 
-    private func thawContent() {
+    private func thawContent(applyRestingModel: Bool = true) {
         thawTask?.cancel()
         thawTask = nil
         pinPageSafeArea()
         guard contentFrozen else { return }
+        let perf = shell.perf
+        let span = perf.begin("drawer.content.thaw")
+        defer { perf.end(span) }
         // Sidebars take their resting transform while the texture is still up.
         // The card stays on the layer, so the page is not laid out again.
         // Then it is live.
-        if compact, isViewLoaded, view.bounds.width > 0 {
+        if applyRestingModel, compact, isViewLoaded, view.bounds.width > 0 {
             let look = look(at: progress)
             apply(look, forRest: true)
             revealSides(look, animated: false)
@@ -767,19 +845,44 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
     /// accessibility tree, and a drag does not need that work sixty times a
     /// second.
     private func applyState(_ look: DrawerLook) {
-        let sidebarOpen = look.lead > 0.5
-        let planeOpen = look.trail > 0.5
+        let perf = shell.perf
+        let span: DrawerPerf.Span?
+        if perf.enabled {
+            let signpost: StaticString = shell.isDragging
+                ? "drawer.state.follow"
+                : (shell.isSettling ? "drawer.state.play" : "drawer.state.model")
+            span = perf.begin(signpost)
+        } else {
+            span = nil
+        }
+        let threshold = perf.interactionThreshold
+        let sidebarOpen = look.lead > threshold
+        let planeOpen = look.trail > threshold
         if sidebarOpen != drawnSidebarOpen {
             drawnSidebarOpen = sidebarOpen
             sidebarHost.view.isUserInteractionEnabled = sidebarOpen
             sidebarHost.view.accessibilityElementsHidden = !sidebarOpen
+            if perf.enabled {
+                perf.event(
+                    "drawer.state.sidebar.write",
+                    Self.flagWord(interaction: sidebarOpen, hidden: !sidebarOpen),
+                    Self.unitPermille(threshold),
+                )
+            }
         }
         if planeOpen != drawnPlaneOpen {
             drawnPlaneOpen = planeOpen
             planeHost.view.isUserInteractionEnabled = planeOpen
             planeHost.view.accessibilityElementsHidden = !planeOpen
+            if perf.enabled {
+                perf.event(
+                    "drawer.state.plane.write",
+                    Self.flagWord(interaction: planeOpen, hidden: !planeOpen),
+                    Self.unitPermille(threshold),
+                )
+            }
         }
-        let cardHidden = look.reveal > 0.5
+        let cardHidden = look.reveal > threshold
         if cardHidden != drawnCardHidden {
             drawnCardHidden = cardHidden
             cardView.accessibilityElementsHidden = cardHidden
@@ -788,15 +891,36 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
             // the button underneath. The dismiss surface, which sits above the
             // card, is what closes the drawer.
             cardView.isUserInteractionEnabled = !cardHidden
+            if perf.enabled {
+                perf.event(
+                    "drawer.state.card.write",
+                    Self.flagWord(interaction: !cardHidden, hidden: cardHidden),
+                    Self.unitPermille(threshold),
+                )
+            }
         }
         if dismissView.frame != look.dismissFrame {
             withoutActions { dismissView.frame = look.dismissFrame }
+            if perf.enabled {
+                perf.event(
+                    "drawer.state.dismiss.frame",
+                    Self.unitPermille(look.dismissFrame.minX),
+                    Self.unitPermille(look.dismissFrame.width),
+                )
+            }
         }
         let dismissOpen = sidebarOpen || planeOpen
         if dismissOpen != drawnDismissOpen {
             drawnDismissOpen = dismissOpen
             dismissView.isUserInteractionEnabled = dismissOpen
             dismissView.isAccessibilityElement = dismissOpen
+            if perf.enabled {
+                perf.event(
+                    "drawer.state.dismiss.write",
+                    Self.flagWord(interaction: dismissOpen, accessible: dismissOpen),
+                    Self.unitPermille(threshold),
+                )
+            }
         }
         let label = look.lead > 0.02
             ? String(localized: "Close sidebar")
@@ -804,7 +928,11 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
         if label != drawnDismissLabel {
             drawnDismissLabel = label
             dismissView.accessibilityLabel = label
+            if perf.enabled {
+                perf.event("drawer.state.dismiss.label", look.lead > 0.02 ? 1 : 2, 20)
+            }
         }
+        perf.end(span)
     }
 
     /// Which drawer is drawn. The two swap only as the drag crosses zero,
@@ -882,6 +1010,18 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
         CATransaction.setDisableActions(true)
         body()
         CATransaction.commit()
+    }
+
+    private static func unitPermille(_ value: CGFloat) -> Int {
+        Int((value * 1_000).rounded())
+    }
+
+    private static func flagWord(
+        interaction: Bool = false,
+        hidden: Bool = false,
+        accessible: Bool = false,
+    ) -> Int {
+        (interaction ? 1 : 0) | (hidden ? 2 : 0) | (accessible ? 4 : 0)
     }
 
     /// The sidebar's ground, under both drawers.

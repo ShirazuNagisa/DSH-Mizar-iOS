@@ -42,12 +42,13 @@ struct TypewriterMessage: View {
     let typing: Bool
     /// The gate that holds the reveal while a drawer moves.
     ///
-    /// An object on purpose. The shell also publishes the same fact as
-    /// `drawersStill`, a value in the environment -- and reading a value in a
-    /// body registers a dependency, so every answer row was re-rendered, and
-    /// re-laid out, when a drawer started and again when it stopped. The first
-    /// of those is the frame the card does not move on. The gate is read
-    /// between the reveal's ticks instead, so the row is not touched.
+    /// An object on purpose. Leaves that need the boundary value read it
+    /// through `DrawersStill` from the shell already in the environment, and
+    /// reading a value in a body registers a dependency. Every answer row was
+    /// re-rendered, and re-laid out, when a drawer started and again when it
+    /// stopped. The first of those is the frame the card does not move on.
+    /// The gate is read between the reveal's ticks instead, so the row is not
+    /// touched.
     var gate: DrawerMotionGate?
     /// Called when the reveal begins, before the first character.
     ///

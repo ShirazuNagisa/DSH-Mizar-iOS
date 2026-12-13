@@ -255,12 +255,6 @@ struct MizarShell: View {
         }
         .onDisappear { interfaceTour?.setHostReady(false) }
         .onChange(of: model.host?.hostId) { _, _ in attachPreviewReader() }
-        .onChange(of: interfaceTourContext(), initial: true) { _, context in
-            interfaceTour?.update(context: context)
-        }
-        .onChange(of: interfaceTour?.requestedDrawer, initial: true) { _, request in
-            applyInterfaceTourDrawer(request)
-        }
         .onChange(of: scenePhase, initial: true) { _, phase in
             layers.scenePhase = phase
             interfaceTour?.setSceneActive(phase == .active)
@@ -276,12 +270,6 @@ struct MizarShell: View {
             model.noteSceneAppearance(lightOrDark)
         }
         .onAppear { if roots == nil { roots = makeRoots() } }
-        // Whether the drawers are moving, published to the motion that
-        // yields to it: the shimmer, the turning mark, the typewriter --
-        // anything that redraws every frame it runs -- holds for the
-        // duration of a drag and its settle, so the frames that move the
-        // card are not spent redrawing the card's content.
-        .environment(\.drawersStill, !shell.isDragging && !shell.isSettling)
         .onAppear {
             guard !placed else { return }
             placed = true
@@ -319,9 +307,6 @@ struct MizarShell: View {
             }
             #endif
         }
-        .onChange(of: interfaceTourHostReady, initial: true) { _, ready in
-            interfaceTour?.setHostReady(ready)
-        }
         .onChange(of: model.selectedSessionId) { _, selected in
             shell.trailingAvailable = selected != nil
             // A session chosen from anywhere -- a row, a notification, a launch
@@ -357,13 +342,18 @@ struct MizarShell: View {
             // A turn chosen in the drawer: the card comes back to show it.
             if shell.trailingOpen { shell.close() }
         }
-        .mizarFeedback(.selection, trigger: shell.settled)
-        .onChange(of: shell.settled) { _, _ in
-            interfaceTour?.anchors.updateLayout()
-        }
-        .onChange(of: shell.indexPinnedVisible) { _, _ in
-            interfaceTour?.anchors.updateLayout()
-        }
+        .modifier(InterfaceTourShellObserver(
+            model: model,
+            shell: shell,
+            turnIndex: turnIndex,
+            layers: layers,
+            interfaceTour: interfaceTour,
+            preview: preview,
+            sheetRequest: sheetRequest,
+            placed: placed,
+            rootsReady: roots != nil,
+        ))
+        .modifier(ShellFeedbackAndAnchorEffects(shell: shell, interfaceTour: interfaceTour))
     }
 
     // MARK: - Layout
@@ -443,37 +433,50 @@ struct MizarShell: View {
         compact ? min(320, size.width * 0.82) : min(320, max(260, size.width * 0.26))
     }
 
-    private func applyInterfaceTourDrawer(_ request: InterfaceTourDrawerRequest?) {
-        guard let request else { return }
-        if layers.compact {
-            switch request.destination {
-            case .leading:
-                if !shell.settledOpen { shell.open() }
-            case .trailing:
-                if !shell.trailingOpen { shell.openTrailing() }
-            case .closed:
-                if shell.settled != nil { shell.close() }
+}
+
+private struct ShellFeedbackAndAnchorEffects: ViewModifier {
+    let shell: ShellState
+    let interfaceTour: InterfaceTourCoordinator?
+
+    func body(content: Content) -> some View {
+        content
+            .mizarFeedback(.selection, trigger: shell.settled)
+            .onChange(of: shell.settled) { _, _ in
+                interfaceTour?.anchors.updateLayout()
             }
-        } else {
-            switch request.destination {
-            case .leading:
-                if !shell.pinnedVisible { shell.toggle(compact: false) }
-            case .trailing:
-                if !shell.indexPinnedVisible { shell.toggleTrailing(compact: false) }
-            case .closed:
-                if shell.pinnedVisible, model.selectedSessionId != nil {
-                    shell.toggle(compact: false)
-                }
-                if shell.indexPinnedVisible {
-                    shell.toggleTrailing(compact: false)
-                }
+            .onChange(of: shell.indexPinnedVisible) { _, _ in
+                interfaceTour?.anchors.updateLayout()
             }
-        }
+    }
+}
+
+private struct InterfaceTourShellObserver: ViewModifier {
+    let model: AppModel
+    let shell: ShellState
+    let turnIndex: TurnIndex
+    let layers: ShellLayerContext
+    let interfaceTour: InterfaceTourCoordinator?
+    let preview: PreviewCenter
+    let sheetRequest: PreviewRequest?
+    let placed: Bool
+    let rootsReady: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: context, initial: true) { _, context in
+                interfaceTour?.update(context: context)
+            }
+            .onChange(of: interfaceTour?.requestedDrawer, initial: true) { _, request in
+                applyDrawer(request)
+            }
+            .onChange(of: hostReady, initial: true) { _, ready in
+                interfaceTour?.setHostReady(ready)
+            }
     }
 
-    private var interfaceTourHostReady: Bool {
-        guard placed, roots != nil, !model.firstLoad,
-              !shell.isDragging, !shell.isSettling else {
+    private var hostReady: Bool {
+        guard placed, rootsReady, !model.firstLoad, shell.drawersStill else {
             return false
         }
         switch model.phase {
@@ -484,7 +487,7 @@ struct MizarShell: View {
         }
     }
 
-    private func interfaceTourContext() -> InterfaceTourCoordinator.Context {
+    private var context: InterfaceTourCoordinator.Context {
         let sessionId = model.selectedSessionId
         let liveSession = sessionId.map { !model.isHistoricalSession($0) } ?? false
         let sessionRow = sessionId.flatMap { selected in
@@ -516,8 +519,8 @@ struct MizarShell: View {
         let currentHostID = model.host?.hostId
         let anotherVisiblePairing = (model.isSelfHosted || AppModel.showsManualPairing)
             && model.hostsOnCurrentServer.contains {
-            $0.hostId != currentHostID
-        }
+                $0.hostId != currentHostID
+            }
         let anotherOnlineAccountComputer = !model.isSelfHosted
             && model.account.session?.isUsable == true
             && model.account.desktops.contains {
@@ -556,10 +559,37 @@ struct MizarShell: View {
                 || model.pendingNameHostId != nil
                 || model.announcements.banner != nil
                 || (model.isLocalAgentMode && !model.localAgent.hasShownBackgroundNotice),
-            drawersMoving: shell.isDragging || shell.isSettling,
+            drawersMoving: !shell.drawersStill,
         )
     }
 
+    private func applyDrawer(_ request: InterfaceTourDrawerRequest?) {
+        guard let request else { return }
+        if layers.compact {
+            switch request.destination {
+            case .leading:
+                if !shell.settledOpen { shell.open() }
+            case .trailing:
+                if !shell.trailingOpen { shell.openTrailing() }
+            case .closed:
+                if shell.settled != nil { shell.close() }
+            }
+        } else {
+            switch request.destination {
+            case .leading:
+                if !shell.pinnedVisible { shell.toggle(compact: false) }
+            case .trailing:
+                if !shell.indexPinnedVisible { shell.toggleTrailing(compact: false) }
+            case .closed:
+                if shell.pinnedVisible, model.selectedSessionId != nil {
+                    shell.toggle(compact: false)
+                }
+                if shell.indexPinnedVisible {
+                    shell.toggleTrailing(compact: false)
+                }
+            }
+        }
+    }
 }
 
 /// What the layers read that changes after they are made.
@@ -588,9 +618,10 @@ struct ShellLayerRoots {
 ///
 /// Each layer is the root of a hosting controller of its own, so the
 /// environment above the container does not reach it by itself: the model,
-/// the shell, the turn index and whether the drawers are moving are handed
-/// down here. The scene phase too, which a hosting controller that is not
-/// the scene's own does not otherwise follow.
+/// the shell and the turn index are handed down here. Leaf decorations then
+/// read the shell's drawer boundary through `DrawersStill`. The scene phase
+/// too, which a hosting controller that is not the scene's own does not
+/// otherwise follow.
 private let spreadEdgeInset: CGFloat = 18
 
 private struct ShellLayer<Content: View>: View {
@@ -633,7 +664,6 @@ private struct ShellLayer<Content: View>: View {
             .environment(interfaceTour)
             .environment(\.conversationImages, images)
             .environment(\.conversationImagesEntitled, model.inlinePicturesUnlocked)
-            .environment(\.drawersStill, !shell.isDragging && !shell.isSettling)
             .environment(\.drawerGate, shell.gate)
             .environment(\.scenePhase, context.scenePhase)
     }
@@ -829,6 +859,7 @@ private struct SidebarGlyphView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> GlyphLayerView {
         let view = GlyphLayerView()
+        view.perf = shell.perf
         view.configure(compact: compact, pinned: pinned, animated: false, reduced: false)
         shell.attach(view)
         return view
@@ -850,6 +881,7 @@ private final class GlyphLayerView: UIView, DrawerSurface {
     private var compact = true
     private var pinned = true
     private var progress: CGFloat = 0
+    weak var perf: DrawerPerf?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -873,13 +905,14 @@ private final class GlyphLayerView: UIView, DrawerSurface {
         self.compact = compact
         self.pinned = pinned
         guard changed, !compact else {
-            if changed { redraw() }
+            if changed { redraw("glyph.redraw.toggle") }
             return
         }
         // The iPad's toggle: the smooth spring, as the column it follows.
         let from = shape.presentation()?.path ?? shape.path
-        redraw()
+        redraw("glyph.redraw.toggle")
         guard animated, let from else { return }
+        let buildSpan = perf?.begin("glyph.toggle.build")
         let animation: CABasicAnimation
         if reduced {
             animation = CABasicAnimation(keyPath: "path")
@@ -893,43 +926,73 @@ private final class GlyphLayerView: UIView, DrawerSurface {
         }
         animation.fromValue = from
         animation.toValue = shape.path
+        perf?.end(buildSpan)
+        let addSpan = perf?.begin("glyph.toggle.add")
         shape.add(animation, forKey: "glyph.toggle")
+        perf?.end(addSpan)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         shape.frame = bounds
         shape.strokeColor = UIColor.label.resolvedColor(with: traitCollection).cgColor
-        redraw()
+        redraw("glyph.redraw.layout")
     }
 
     func show(progress: CGFloat) {
         self.progress = progress
         guard compact else { return }
-        redraw()
+        redraw("glyph.redraw.follow")
     }
 
     func play(_ path: DrawerPath) {
         progress = path.target
-        guard compact, bounds.width > 0 else { return }
-        redraw()
+        guard compact, bounds.width > 0, let first = path.samples.first else {
+            return
+        }
+        let buildSpan = perf?.begin("glyph.play.build")
         let animation = CAKeyframeAnimation(keyPath: "path")
         animation.values = path.samples.map { glyph(at: $0) }
         animation.duration = path.duration
-        animation.beginTime = path.beginTime
+        // Let CA start at the transaction commit; do not backfill the path construction time.
+        animation.fillMode = .both
+        animation.isRemovedOnCompletion = false
         animation.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+        perf?.end(buildSpan)
+        let addSpan = perf?.begin("glyph.play.add")
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        shape.path = glyph(at: first)
         shape.add(animation, forKey: "glyph.settle")
+        CATransaction.commit()
+        perf?.end(addSpan)
     }
 
     func stopPlaying() {
+        guard shape.animation(forKey: "glyph.settle") != nil else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        shape.path = glyph(at: compact ? progress : (pinned ? 1 : 0))
         shape.removeAnimation(forKey: "glyph.settle")
+        CATransaction.commit()
     }
 
-    private func redraw() {
+    func finishSettle() {
+        guard shape.animation(forKey: "glyph.settle") != nil else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        shape.path = glyph(at: compact ? progress : (pinned ? 1 : 0))
+        shape.removeAnimation(forKey: "glyph.settle")
+        CATransaction.commit()
+    }
+
+    private func redraw(_ signpost: StaticString) {
+        let span = perf?.begin(signpost)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         shape.path = glyph(at: compact ? progress : (pinned ? 1 : 0))
         CATransaction.commit()
+        perf?.end(span)
     }
 
     private func glyph(at progress: CGFloat) -> CGPath {

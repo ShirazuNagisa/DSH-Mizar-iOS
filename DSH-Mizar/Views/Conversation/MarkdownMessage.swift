@@ -238,8 +238,12 @@ struct MarkdownBlocksView: View {
     /// Inline-only, preserving whitespace: emphasis, code spans and links are
     /// styled, and every newline inside the run stays a newline. A string the
     /// system parser refuses is drawn verbatim rather than dropped.
-    private func inline(_ string: String) -> Text {
-        inlineMarkdown(string, underlinePreviewLinks: colorScheme == .dark)
+    private func inline(_ string: String) -> some View {
+        InlineMarkdownText(
+            text: string,
+            underlinePreviewLinks: colorScheme == .dark,
+        )
+        .equatable()
     }
 
     private func headingFont(_ level: Int) -> Font {
@@ -363,9 +367,9 @@ struct MarkdownTableGrid: View {
     ///
     /// Measured with the same text style the cells are drawn in, so Dynamic
     /// Type and CJK widths are the layout engine's answer rather than a count
-    /// of characters. Inline markup is stripped exactly as ``inlineMarkdown``
-    /// strips it; bold runs measure a hair narrow, which only wraps a line
-    /// earlier and never truncates one.
+    /// of characters. Inline markup is stripped with the same system inline
+    /// parse the cells draw; bold runs measure a hair narrow, which only wraps
+    /// a line earlier and never truncates one.
     ///
     /// - Parameter table: the table.
     /// - Returns: one width per column, in the 84...220 band.
@@ -398,7 +402,8 @@ struct MarkdownTableGrid: View {
         fill: Color,
         width: CGFloat,
     ) -> some View {
-        inlineMarkdown(text)
+        InlineMarkdownText(text: text)
+            .equatable()
             .font(isHeader ? .callout.weight(.semibold) : .callout)
             .multilineTextAlignment(alignment.tableTextAlignment)
             .frame(width: width, alignment: alignment.tableAlignment)
@@ -424,15 +429,45 @@ struct MarkdownTableGrid: View {
 
 /// One line (or paragraph) of inline Markdown.
 ///
-/// Shared by the block renderer and the table grid. Inline-only, preserving
-/// whitespace: emphasis, code spans and links are styled, and every newline
-/// inside the run stays a newline. A string the system parser refuses is drawn
-/// verbatim rather than dropped.
-private func inlineMarkdown(_ string: String, underlinePreviewLinks: Bool = false) -> Text {
-    if var attributed = try? AttributedString(
-        markdown: string,
-        options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace),
-    ) {
+/// Shared by the block renderer and the table grid.
+///
+/// Its equality is exactly the two inputs that can change the drawing. SwiftUI
+/// can therefore leave a body unchanged by an outer drawer update without
+/// parsing the same inline Markdown again. The parse stays value-local: no
+/// message text or rendered attributes enter a cache.
+struct InlineMarkdownText: View, Equatable {
+    let text: String
+    let underlinePreviewLinks: Bool
+
+    init(text: String, underlinePreviewLinks: Bool = false) {
+        self.text = text
+        self.underlinePreviewLinks = underlinePreviewLinks
+    }
+
+    @ViewBuilder
+    var body: some View {
+        if let attributed = Self.attributedString(
+            for: text,
+            underlinePreviewLinks: underlinePreviewLinks,
+        ) {
+            Text(attributed)
+        } else {
+            Text(text)
+        }
+    }
+
+    /// The inline-only system parse. Kept separate so tests inspect the same
+    /// attributed output the `Text` view receives.
+    static func attributedString(
+        for text: String,
+        underlinePreviewLinks: Bool,
+    ) -> AttributedString? {
+        guard var attributed = try? AttributedString(
+            markdown: text,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace),
+        ) else {
+            return nil
+        }
         if underlinePreviewLinks {
             // File links are the app's accent colour. In dark mode the accent
             // is white, so the link and the sentence look identical; the
@@ -447,9 +482,8 @@ private func inlineMarkdown(_ string: String, underlinePreviewLinks: Bool = fals
                 attributed[range].underlineStyle = .single
             }
         }
-        return Text(attributed)
+        return attributed
     }
-    return Text(string)
 }
 
 private extension MarkdownTableAlignment {

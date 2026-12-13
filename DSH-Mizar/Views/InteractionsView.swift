@@ -52,7 +52,7 @@ struct InteractionsDock: View {
     @Environment(\.locale) private var locale
     /// Read in the body, so the tucked pill's pulse holds while a drawer
     /// moves: those frames belong to the card.
-    @Environment(\.drawersStill) private var drawersStill
+    @DrawersStill private var drawersStill
     /// The card in front, by id.
     @State private var frontId: String?
     /// Brief "done" notes, one per answered approval card.
