@@ -76,6 +76,8 @@ public struct AccountClient: Sendable {
     private let transport: any HTTPTransport
     /// This install's id, sent as `x-mizar-client-id` when known.
     private let clientId: String?
+    /// Read once per request so flipping developer mode applies immediately.
+    private let developerRelay: @Sendable () -> URL?
 
     /// - Parameters:
     ///   - baseURL: the API root, including `/account/v1`.
@@ -88,6 +90,19 @@ public struct AccountClient: Sendable {
         self.baseURL = baseURL
         self.transport = transport
         self.clientId = clientId
+        self.developerRelay = { DeveloperRelay.current() }
+    }
+
+    init(
+        baseURL: URL,
+        transport: any HTTPTransport,
+        clientId: String? = nil,
+        developerRelay: @escaping @Sendable () -> URL?,
+    ) {
+        self.baseURL = baseURL
+        self.transport = transport
+        self.clientId = clientId
+        self.developerRelay = developerRelay
     }
 
     // MARK: - Sign-in
@@ -631,7 +646,12 @@ public struct AccountClient: Sendable {
     /// - Returns: the request, with its headers set.
     /// - Throws: ``AccountError`` when the route cannot form a URL.
     private func makeRequest(path: String, method: String, token: String?) throws -> URLRequest {
-        let url = baseURL.appendingPathComponent(path)
+        let requestBase = Self.requestBaseURL(
+            baseURL: baseURL,
+            path: path,
+            developerRelay: developerRelay(),
+        )
+        let url = requestBase.appendingPathComponent(path)
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = 30
@@ -646,6 +666,30 @@ public struct AccountClient: Sendable {
             request.setValue(clientId, forHTTPHeaderField: "x-mizar-client-id")
         }
         return request
+    }
+
+    /// The account paths whose live state belongs to the desktop's relay.
+    ///
+    /// Discovery and provisioning must use the same relay as the desktop's
+    /// tunnel, but account identity routes stay on the production account
+    /// service. The rewrite is limited to the production client and the exact
+    /// built-in lab URL, so a custom stored URL can never receive account
+    /// credentials.
+    static func requestBaseURL(
+        baseURL: URL,
+        path: String,
+        developerRelay: URL?,
+    ) -> URL {
+        let liveDesktopPaths = ["desktops", "connect", "bootstrap-read"]
+        guard baseURL == productionBaseURL,
+              liveDesktopPaths.contains(path),
+              let developerRelay,
+              DeveloperRelay.normalized(developerRelay.absoluteString)
+                == DeveloperRelay.defaultBaseURL
+        else { return baseURL }
+        return DeveloperRelay.defaultBaseURL
+            .appendingPathComponent("account")
+            .appendingPathComponent("v1")
     }
 
     /// Send a request and turn every non-success into an ``AccountError``.

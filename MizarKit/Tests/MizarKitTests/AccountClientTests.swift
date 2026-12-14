@@ -595,4 +595,111 @@ struct AccountClientTests {
         #expect(request.value(forHTTPHeaderField: "x-mizar-client-id") == "install-1")
     }
 
+    @Test("only trusted lab desktop routes rewrite the production account base")
+    func trustedDeveloperRelayRouting() {
+        let production = AccountClient.productionBaseURL
+        let lab = URL(string: "https://dshmizar-1.shirazu-nagisa.com/lab/account/v1")!
+
+        for path in ["desktops", "connect", "bootstrap-read"] {
+            #expect(
+                AccountClient.requestBaseURL(
+                    baseURL: production,
+                    path: path,
+                    developerRelay: DeveloperRelay.defaultBaseURL,
+                ) == lab,
+            )
+        }
+        #expect(
+            AccountClient.requestBaseURL(
+                baseURL: production,
+                path: "me",
+                developerRelay: DeveloperRelay.defaultBaseURL,
+            ) == production,
+        )
+        #expect(
+            AccountClient.requestBaseURL(
+                baseURL: baseURL,
+                path: "desktops",
+                developerRelay: DeveloperRelay.defaultBaseURL,
+            ) == baseURL,
+        )
+        for untrusted in [
+            URL(string: "https://evil.example/lab")!,
+            URL(string: "https://dshmizar-1.shirazu-nagisa.com/lab2")!,
+            URL(string: "http://dshmizar-1.shirazu-nagisa.com/lab")!,
+        ] {
+            #expect(
+                AccountClient.requestBaseURL(
+                    baseURL: production,
+                    path: "connect",
+                    developerRelay: untrusted,
+                ) == production,
+            )
+        }
+    }
+
+    @Test("developer relay changes apply per request without changing headers or engine")
+    func dynamicDeveloperRelayRouting() async throws {
+        let resolver = DeveloperRelayResolver()
+        let transport = ScriptedHTTPTransport()
+        for _ in 0..<3 {
+            await transport.on("desktops", body: #"{"complete":true,"desktops":[]}"#)
+        }
+        await transport.on("connect", body: #"{"room":"ROOM1","token":"mz_issued"}"#)
+        await transport.on(
+            "bootstrap-read",
+            body: #"{"room":"ROOM2","token":"mz_read","mode":"bootstrap-read","expiresInMs":60000}"#,
+        )
+        await transport.on("me", body: #"{"user":\#(Self.userJSON)}"#)
+
+        let client = AccountClient(
+            baseURL: AccountClient.productionBaseURL,
+            transport: transport,
+            clientId: "install-1",
+            developerRelay: resolver.current,
+        )
+
+        _ = try await client.desktops(token: "sess")
+        resolver.set(DeveloperRelay.defaultBaseURL)
+        _ = try await client.desktops(token: "sess")
+        _ = try await client.connect(token: "sess", deviceId: "mac", engine: "opencode")
+        _ = try await client.bootstrapDiscover(token: "sess", deviceId: "mac")
+        _ = try await client.me(token: "sess")
+        resolver.set(nil)
+        _ = try await client.desktops(token: "sess")
+
+        let requests = await transport.recorded()
+        #expect(requests.map { $0.url?.path } == [
+            "/account/v1/desktops",
+            "/lab/account/v1/desktops",
+            "/lab/account/v1/connect",
+            "/lab/account/v1/bootstrap-read",
+            "/account/v1/me",
+            "/account/v1/desktops",
+        ])
+        #expect(try jsonBody(of: requests[2])["engine"] as? String == "opencode")
+        #expect(try jsonBody(of: requests[3])["engine"] as? String == "discovery")
+        for request in requests {
+            #expect(request.value(forHTTPHeaderField: "authorization") == "Bearer sess")
+            #expect(request.value(forHTTPHeaderField: "x-mizar-client-id") == "install-1")
+        }
+    }
+
+}
+
+private final class DeveloperRelayResolver: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: URL?
+
+    func set(_ value: URL?) {
+        lock.lock()
+        self.value = value
+        lock.unlock()
+    }
+
+    func current() -> URL? {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
 }
