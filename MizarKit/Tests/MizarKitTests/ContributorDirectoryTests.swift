@@ -171,6 +171,41 @@ func sumsCommitsAcrossRepositories() async throws {
     #expect(snapshot.contributors.first?.login == "ShirazuNagisa", "the most commits did not sort first")
 }
 
+@Test("a commit author the contributors endpoint never lists is not a contributor")
+func ignoresZeroCommitAuthorAlias() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("credits-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    // The reported shape: the commit API names `shirazu` while the contributors
+    // endpoint names only `ShirazuNagisa`. The alias passes pass one with no
+    // commits and no trailers, and used to draw as "shirazu · Contributor".
+    let transport = CreditsStub { url in
+        if url.path.hasSuffix("/DSH-Mizar/contributors") { return contributorJSON("ShirazuNagisa", 86) }
+        if url.path.hasSuffix("/DSH-Mizar/commits") {
+            return commitJSON(
+                author: "shirazu",
+                email: "shirazu@users.noreply.github.com",
+                message: "fix: a commit credited to the alias",
+            )
+        }
+        if url.path.hasSuffix("/DSH-Mizar-Android/contributors") { return contributorJSON("Arowey", 147) }
+        if url.path.hasSuffix("/DSH-Mizar-Android/commits") { return "[]" }
+        return nil
+    }
+    let store = ContributorDirectory(
+        cacheDirectory: directory,
+        transport: transport,
+        repositories: repos,
+    )
+    let snapshot = try #require(await store.refresh(force: true))
+    #expect(snapshot.contributors.map(\.login).sorted() == ["Arowey", "ShirazuNagisa"])
+    #expect(!snapshot.contributors.contains { $0.login == "shirazu" })
+    // Real contributors keep their counts.
+    let shirazu = try #require(snapshot.contributors.first { $0.login == "ShirazuNagisa" })
+    #expect(shirazu.commits == 86)
+}
+
 @Test("a first launch with no network still shows the project's two people")
 func failureSeedsTheList() async throws {
     let directory = FileManager.default.temporaryDirectory

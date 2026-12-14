@@ -381,7 +381,16 @@ public actor ContributorDirectory {
             }
         }
 
+        // A commit's `author.login` and the contributors endpoint do not always
+        // agree. On this project the commit API names an account (`shirazu`)
+        // that the contributors endpoint never lists; pass one made it a record
+        // with no commits and no trailers, and the screen drew it as
+        // "shirazu · Contributor" under the people who actually wrote the code.
+        // A row with neither an authored nor a co-authored commit is not a
+        // contributor, whatever endpoint mentioned it -- drop it rather than
+        // name a placeholder.
         return byLogin.values
+            .filter { $0.commits + $0.coAuthored > 0 }
             .map(\.value)
             .sorted {
                 if $0.commits + $0.coAuthored != $1.commits + $1.coAuthored {
@@ -509,8 +518,9 @@ public actor ContributorDirectory {
 
     /// Bumped when the merge rules change: a cache written by an older build
     /// holds counts those rules produced, and keeping it for a day would show
-    /// the wrong order for a day.
-    private static let cacheVersion = 2
+    /// the wrong order for a day. Version 3 drops the zero-commit row, so an
+    /// older cache must not keep drawing it until its day is up.
+    private static let cacheVersion = 3
 
     private var cacheFile: URL { cacheDirectory.appendingPathComponent("contributors.json") }
 
