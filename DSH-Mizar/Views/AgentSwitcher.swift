@@ -193,7 +193,7 @@ struct AgentSwitcherOverlay: View {
         let online = model.isAgentAvailable(choice)
         return Button {
             collapse()
-            Task { await model.chooseAgent(choice) }
+            model.beginAgentSwitch(choice)
         } label: {
             HStack(spacing: 8) {
                 AgentMark(engine: choice.engine, size: 18)

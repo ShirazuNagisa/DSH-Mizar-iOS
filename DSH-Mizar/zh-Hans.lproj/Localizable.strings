@@ -33,6 +33,8 @@
 "subagent" = "子代理";
 "Refresh" = "刷新";
 "New session" = "新建会话";
+"Switching agent…" = "正在切换 Agent…";
+"Could not switch agent" = "无法切换 Agent";
 "Recent" = "最近使用";
 "Anywhere else" = "其他位置";
 "Start session" = "开始会话";
@@ -1385,3 +1387,15 @@
 "Navigation · Chapter 1 of 2" = "导航 · 第 1 章，共 2 章";
 "Conversation · Chapter 2 of 2" = "会话 · 第 2 章，共 2 章";
 "Interface tour" = "界面导览";
+
+"There is no computer to switch." = "当前没有可切换的电脑。";
+"That computer is no longer available." = "这台电脑已不可用。";
+"That computer could not be prepared." = "无法准备这台电脑。";
+"The account computer list could not be loaded. Try again." = "无法载入账户电脑列表，请重试。";
+"The account relay address is invalid." = "账户中继地址无效。";
+"The computer could not open the selected agent." = "电脑无法打开所选 Agent。";
+"The computer did not open the selected agent." = "电脑没有打开所选 Agent。";
+"The computer did not confirm the selected agent. Try again." = "电脑未确认所选 Agent，请重试。";
+"The computer connected, but its session list did not finish loading." = "电脑已连接，但会话列表尚未加载完成。";
+"No saved session list is available for this agent yet." = "这个 Agent 还没有可用的本地会话列表。";
+"The selected agent could not be opened. Try again." = "无法打开所选 Agent，请重试。";

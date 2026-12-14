@@ -643,12 +643,36 @@ final class AppModel {
     /// dictionary is runtime state: a disconnected computer has no bridge, so
     /// it is cleared with the socket rather than persisted into the pairing.
     private(set) var enginePresence: [AgentEngine: HostEngine] = [:]
+    /// Snapshot/event ordering and raw rows for this connection.
+    @ObservationIgnored private var enginePresenceState = HostEnginePresenceState()
 
     /// The picker's selection, or `nil` for "all agents".
     var agentTarget: AgentTarget? {
         guard let engineScope else { return nil }
         return AgentTarget(engine: engineScope, surface: surfaceScope)
     }
+
+    /// The destination covered by the full-screen Agent switch, when one is
+    /// running or failed.
+    private(set) var agentSwitchTarget: AgentTarget?
+
+    /// Why the full-screen Agent switch stopped short of its destination.
+    var agentSwitchError: String?
+
+    private struct ConfirmedAgentScope {
+        let tag: HostTag
+        let reportedEngine: String?
+    }
+
+    @ObservationIgnored private let agentSwitchCoordinator = AgentSwitchCoordinator()
+    @ObservationIgnored private var agentSwitchTask: Task<Void, Never>?
+    @ObservationIgnored private var agentSwitchOriginalTarget: AgentTarget?
+    @ObservationIgnored private var agentSwitchOriginalHostId: String?
+    @ObservationIgnored private var agentSwitchOriginalHost: PairedHost?
+    @ObservationIgnored private var agentSwitchOriginalPhase: Phase?
+    @ObservationIgnored private var agentSwitchOriginalWasConnected = false
+    @ObservationIgnored private var agentSwitchForcesReload = false
+    @ObservationIgnored private var confirmedAgentScope: ConfirmedAgentScope?
 
     /// The sessions the host lists, newest activity first.
     private(set) var sessions: [SessionRow] = [] {
@@ -1812,12 +1836,12 @@ final class AppModel {
         let task: Task<Void, Never>
     }
 
-    /// The payload of `ApiEvent::EngineStatus`.
-    private struct EngineStatusEvent: Decodable {
-        let status: HostEngine
-    }
     /// The task consuming host-pushed events.
     private var eventListener: Task<Void, Never>?
+    /// The socket whose event stream `eventListener` consumes.
+    @ObservationIgnored private var eventListenerConnection: MizarConnection?
+    /// Guards a second caller while `events()` is registering its subscription.
+    @ObservationIgnored private var eventListenerStartingFor: MizarConnection?
     /// One coalesced session-catalog refresh for a burst of `session.changed`.
     private var sessionChangedRefresh: Task<Void, Never>?
     /// The resident task that asks the local network whether the computer is on
@@ -2248,7 +2272,13 @@ final class AppModel {
         connectionLostAt = Date()
         refreshHostLiveness()
         startLivenessWatch()
+        eventListener?.cancel()
+        eventListener = nil
+        eventListenerConnection = nil
+        eventListenerStartingFor = nil
+        enginePresenceState.reset()
         enginePresence = [:]
+        confirmedAgentScope = nil
         forgetAgentSkillConnection()
     }
 
@@ -4285,6 +4315,16 @@ final class AppModel {
         guard let next = hostsOnCurrentServer.first(where: {
             $0.hostId == hostId
         }) ?? hosts.first(where: { $0.hostId == hostId }) else { return }
+        _ = await open(next)
+    }
+
+    /// Open one exact credential record.
+    ///
+    /// An account switch has already replaced a same-id record with a freshly
+    /// minted token. Resolving by host id again would let another origin or
+    /// credential with that id win the lookup.
+    @discardableResult
+    private func open(_ next: PairedHost) async -> Bool {
         // An explicit open supersedes every reconnect decided for the host
         // selection that came before it, including a switch away and back to
         // the same id while an old handshake is still suspended.
@@ -4312,7 +4352,7 @@ final class AppModel {
             ?? Self.defaultEngine(for: next)
         surfaceScope = Self.storedSurface(for: next.hostId, engine: engineScope)
         guard let overlayIdentity = sessionDirectoryIdentity(for: next.hostId) else {
-            return
+            return false
         }
         let overlay = await confirmedStashOverlay(
             hostId: next.hostId,
@@ -4320,14 +4360,15 @@ final class AppModel {
         )
         guard host?.hostId == next.hostId,
               sessionDirectoryIdentity(for: next.hostId) == overlayIdentity
-        else { return }
+        else { return false }
         stashOverlayEntries = overlay
         // The next launch opens this one. Remembered here, when the operator
         // chose it, rather than when a connection happens to succeed: where they
         // chose to be is the question the next launch asks.
         LastOpenedHostStore.store(next.hostId)
+        var directoryLoaded = false
         do {
-            try await connect(using: next)
+            directoryLoaded = try await connect(using: next)
         } catch {
             failConnection(error, authority: next.authority ?? next.baseURL)
         }
@@ -4335,6 +4376,7 @@ final class AppModel {
             await pullStash(for: next)
             await reloadStashOverlay(for: next.hostId)
         }
+        return directoryLoaded
     }
 
     /// Switch the one connection to the on-device agent.
@@ -4474,7 +4516,7 @@ final class AppModel {
             modelChoice = [:]
             host = next
             LastOpenedHostStore.store(next.hostId)
-            try? await connect(using: next)
+            _ = try? await connect(using: next)
         } else {
             modelChoice = [:]
             host = nil
@@ -4582,13 +4624,14 @@ final class AppModel {
         }
     }
 
+    @discardableResult
     func openAccountDesktop(
         _ desktop: AccountDesktop,
         using connection: DesktopConnection,
         at origin: URL,
         engine: AgentEngine? = nil,
-    ) async {
-        guard !isUnpairing else { return }
+    ) async -> Bool {
+        guard !isUnpairing else { return false }
         let authorizationAtStart = liveActivityAuthorizationRevision
         let unpairAtStart = liveActivityUnpairRevision
         // Set before the socket opens: the first list read must already be
@@ -4623,7 +4666,7 @@ final class AppModel {
             if forgottenLiveActivityHosts.contains(paired.hostId) {
                 try? await credentials.remove(paired)
             }
-            return
+            return false
         }
         authorizeLiveActivityHost(paired.hostId)
         if let index = hosts.firstIndex(where: {
@@ -4633,7 +4676,7 @@ final class AppModel {
         } else {
             hosts.append(paired)
         }
-        await open(hostId: paired.hostId)
+        return await open(paired)
     }
 
     /// Open the first durable onboarding snapshot without requiring a socket.
@@ -5414,9 +5457,11 @@ final class AppModel {
     }
 
     /// React to what the host pushes, and fall back to asking occasionally.
-    private func startInteractionPoll() {
+    private func startInteractionPoll(skipFirstCatalogRead: Bool = false) async {
+        await startEventListening()
         interactionPoll?.cancel()
         interactionPoll = Task { [weak self] in
+            var skipCatalogRead = skipFirstCatalogRead
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.refreshInteractions()
@@ -5424,23 +5469,48 @@ final class AppModel {
                 // started desktop session invisible until the next app launch.
                 // This is the slow safety net; the host's session.changed
                 // event is the fast path.
-                if self.appIsActive {
+                if self.appIsActive, !skipCatalogRead {
                     _ = await self.refreshRunningSessionList()
                 }
+                skipCatalogRead = false
                 try? await Task.sleep(for: Self.interactionPollSeconds)
             }
         }
+    }
 
+    /// Register the connection's event stream before any snapshot is requested.
+    ///
+    /// `events()` establishes the subscription before returning its stream. The
+    /// await is the barrier that prevents a host.info snapshot from starting in
+    /// the window where status events have no consumer.
+    private func startEventListening() async {
+        guard let opened = connection,
+              let tag = currentTag else {
+            return
+        }
+        if eventListenerConnection === opened, eventListener != nil { return }
+        // A second entry while the first is registering must not create a
+        // duplicate subscription. Its caller was reached from the same
+        // connection path, and the first call completes installation.
+        if eventListenerStartingFor === opened { return }
+
+        eventListenerStartingFor = opened
         eventListener?.cancel()
+        eventListener = nil
+        eventListenerConnection = nil
+        let stream = await opened.events()
+        guard eventListenerStartingFor === opened else { return }
+        eventListenerStartingFor = nil
+        guard connection === opened, tag == currentTag else { return }
+
+        eventListenerConnection = opened
         eventListener = Task { [weak self] in
-            guard let self else { return }
-            // The connection the stream belongs to, captured before the first
-            // suspension: a reconnect during this task replaces the model's
-            // connection, and the end of the old stream must not clear the new
-            // socket.
-            guard let opened = self.connection else { return }
-            let stream = await opened.events()
             for await frame in stream {
+                guard let self,
+                      self.connection === opened,
+                      self.currentTag == tag else {
+                    return
+                }
                 guard case .event(let name, let data) = frame else { continue }
                 self.noteHostEvent(name)
                 if name == "relay.changed" {
@@ -5452,7 +5522,7 @@ final class AppModel {
                     continue
                 }
                 if name == "engine_status" {
-                    self.applyEngineStatus(data)
+                    self.applyEngineStatus(data, from: opened, tag: tag)
                     continue
                 }
                 // Any other event name is for a future build; ignoring it is not
@@ -5463,7 +5533,11 @@ final class AppModel {
             // A stream ends when the socket does. Clearing the reference here is
             // what lets the next read take the reconnect path instead of asking
             // a dead transport for an answer.
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled,
+                  let self,
+                  self.connection === opened else {
+                return
+            }
             await self.noteSocketClosed(opened)
         }
         linkWatchdogCoordinator.start(using: linkWatchdogOperations)
@@ -5486,6 +5560,7 @@ final class AppModel {
         guard clearConnection(ifMatching: closed) else { return }
         scheduleLiveActivityDisconnectSweep()
         log.add(.connection, "the socket closed; the next read reconnects")
+        let recoveryIdentity = currentReconnectIdentity
 
         // The one close the operator must see rather than infer: the relay
         // refuses more bytes once the day's allowance is gone, and closes this
@@ -5495,6 +5570,7 @@ final class AppModel {
             log.add(.connection, "the relay closed the socket: the daily traffic allowance is spent")
             trafficNotice = true
         }
+        guard currentReconnectIdentity == recoveryIdentity else { return }
 
         // A socket that dies cannot be left to the next read: if the request
         // that fails is a 60 s one, the screen says "connecting" for a minute
@@ -5510,7 +5586,7 @@ final class AppModel {
             ? "the local link closed; failing over to the relay"
             : "the socket closed; reconnecting")
         Task { [weak self] in
-            guard let self else { return }
+            guard let self, let recoveryIdentity else { return }
             // One dial is not always enough on a phone that changed networks:
             // the first attempt can land while the radio is still selecting the
             // new interface, and the old build then sat on "offline" until the
@@ -5518,21 +5594,32 @@ final class AppModel {
             // is on screen; the fourth failure is the honest one and leaves the
             // failure card up.
             for attempt in 0..<4 {
-                if await self.reconnect(preferringRelay: wasLocal) {
+                guard self.currentReconnectIdentity == recoveryIdentity else { return }
+                let reconnected = await self.reconnect(preferringRelay: wasLocal)
+                guard self.currentReconnectIdentity == recoveryIdentity else { return }
+                if reconnected {
                     await self.refreshSessions(reconnectingIfNeeded: false)
+                    guard self.currentReconnectIdentity == recoveryIdentity else { return }
                     await self.refreshInteractions()
+                    guard self.currentReconnectIdentity == recoveryIdentity else { return }
                     // The relay is up, so asking the LAN cannot delay recovery.
                     // A Wi-Fi blip that came back gets its direct route; a
                     // genuinely lost one stays on the relay without another
                     // dead probe first.
                     if wasLocal, await self.scanForLocalNetwork() {
+                        guard self.currentReconnectIdentity == recoveryIdentity else { return }
                         await self.refreshSessions(reconnectingIfNeeded: false)
+                        guard self.currentReconnectIdentity == recoveryIdentity else { return }
                         await self.refreshInteractions()
                     }
                     return
                 }
-                guard self.appIsActive, attempt < 3 else { return }
+                guard self.appIsActive,
+                      attempt < 3,
+                      self.currentReconnectIdentity == recoveryIdentity
+                else { return }
                 try? await Task.sleep(for: .seconds(1 << attempt))
+                guard self.currentReconnectIdentity == recoveryIdentity else { return }
             }
         }
     }
@@ -5580,11 +5667,31 @@ final class AppModel {
         log.add(.host, "event \(name)")
     }
 
-    /// Fold one `engine_status` event into the lamp state.
-    private func applyEngineStatus(_ data: JSONValue) {
-        guard let event = try? data.decoded(as: EngineStatusEvent.self),
-              let engine = AgentEngine(rawValue: event.status.id) else { return }
-        enginePresence[engine] = event.status
+    /// Fold one `engine_status` event into the lamp state for the socket that
+    /// delivered it. A stream from a replaced connection owns nothing here.
+    private func applyEngineStatus(
+        _ data: JSONValue,
+        from opened: MizarConnection,
+        tag: HostTag,
+    ) {
+        guard connection === opened,
+              currentTag == tag,
+              let event = try? data.decoded(as: HostEngineStatusEvent.self) else {
+            return
+        }
+        enginePresenceState.apply(event)
+        publishEnginePresence()
+    }
+
+    /// Project the reducer's wire-name rows into the four picker engines.
+    private func publishEnginePresence() {
+        let next = enginePresenceState.engines.reduce(into: [AgentEngine: HostEngine]()) {
+            presence, engine in
+            guard let target = AgentEngine(rawValue: engine.id) else { return }
+            presence[target] = engine
+        }
+        guard next != enginePresence else { return }
+        enginePresence = next
     }
 
     /// How many host events are kept for the log export.
@@ -6523,6 +6630,7 @@ final class AppModel {
         guard let connection, phase == .ready, let tag = currentTag else { return }
         // Captured before the round trip: the operator can switch computers
         // while it is in flight, and this answer is only about this socket.
+        let engineSnapshot = enginePresenceState.beginSnapshot()
         guard let info = try? await connection.call("host.info", as: HostInfo.self) else { return }
         guard relayTierIsCurrent(tag, validity: validity) else { return }
         // The skills sync needs the same plugin report, and this is already the
@@ -6560,15 +6668,19 @@ final class AppModel {
         // label above, because a host upgraded mid-pairing can start serving
         // three agents without the phone being re-paired.
         if let engines = info.engines {
-            enginePresence = engines.reduce(into: [:]) { presence, engine in
-                guard let target = AgentEngine(rawValue: engine.id) else { return }
-                presence[target] = engine
-            }
+            enginePresenceState.applySnapshot(engines, startedAt: engineSnapshot)
+            publishEnginePresence()
             await rememberEngines(engines.map(\.id))
             guard relayTierIsCurrent(tag, validity: validity) else { return }
-            await adoptEngineScope(info.engine.flatMap(AgentEngine.init(rawValue:)))
-            guard relayTierIsCurrent(tag, validity: validity) else { return }
+            if let reportedEngine = info.engine.flatMap(AgentEngine.init(rawValue:)) {
+                await adoptEngineScope(reportedEngine)
+                guard relayTierIsCurrent(tag, validity: validity) else { return }
+            }
         }
+        confirmedAgentScope = ConfirmedAgentScope(
+            tag: tag,
+            reportedEngine: info.engine,
+        )
         // A self-hosted relay is where it is because the operator configured
         // it, not because a plan moved. There is no other tier to move to. The
         // engine presence above is still worth reading on this path.
@@ -6731,17 +6843,21 @@ final class AppModel {
     /// - Parameters:
     ///   - engine: the agent to show, or `nil` for every agent the computer has.
     ///   - hostId: the computer. Defaults to the open one.
-    func chooseEngine(_ engine: AgentEngine?, for hostId: String? = nil) async {
-        guard let hostId = hostId ?? host?.hostId else { return }
-        guard let current = hostsOnCurrentServer.first(where: {
-            $0.hostId == hostId
-        }) ?? hosts.first(where: { $0.hostId == hostId }) else { return }
+    @discardableResult
+    func chooseEngine(_ engine: AgentEngine?, for hostId: String? = nil) async -> Bool {
+        guard let hostId = hostId ?? host?.hostId else { return false }
+        let current = host?.hostId == hostId
+            ? host
+            : hostsOnCurrentServer.first(where: {
+                $0.hostId == hostId
+            }) ?? hosts.first(where: { $0.hostId == hostId })
+        guard let current else { return false }
         // Tapping the agent that is already on screen is not a reason to drop a
         // working socket. Compared against the effective scope rather than the
         // record, because those differ for a connection the relay scoped -- and
         // only for the computer that is open: choosing for another one is a
         // stored preference, not a comparison with what is on screen.
-        if host?.hostId == hostId, engine == engineScope { return }
+        if host?.hostId == hostId, engine == engineScope { return true }
         if engine != engineScope { surfaceScope = nil }
         let updated = current.opened(on: engine?.rawValue)
         if let index = hosts.firstIndex(where: {
@@ -6754,8 +6870,8 @@ final class AppModel {
         // design (``enterLocalAgent``), so "not the open computer" cannot be
         // told from "nothing is open" -- and a tap there means leave the local
         // agent and open this computer, which ``open(hostId:)`` already does.
-        guard host?.hostId == hostId || isLocalAgentMode else { return }
-        await open(hostId: hostId)
+        guard host?.hostId == hostId || isLocalAgentMode else { return true }
+        return await open(updated)
     }
 
     /// The target a computer should open with when its row is tapped.
@@ -6764,8 +6880,10 @@ final class AppModel {
     /// this phone by host id. If either is absent, the first destination the
     /// computer actually serves is used, which is DSH on an account desktop.
     func preferredAgent(for hostId: String) -> AgentTarget {
-        let record = hostsOnCurrentServer.first { $0.hostId == hostId }
-            ?? hosts.first { $0.hostId == hostId }
+        let record = host?.hostId == hostId
+            ? host
+            : hostsOnCurrentServer.first { $0.hostId == hostId }
+                ?? hosts.first { $0.hostId == hostId }
         let engine = record?.engine.flatMap(AgentEngine.init(rawValue:))
         let served = record?.engineChoices.compactMap(AgentEngine.init(rawValue:)) ?? []
         let candidates = served.isEmpty
@@ -6835,90 +6953,467 @@ final class AppModel {
     /// Changing engine redials; changing only GUI/CLI keeps the socket and
     /// refilters the list, because both surfaces are served by the same token.
     func chooseAgent(_ target: AgentTarget, for hostId: String? = nil) async {
-        let hostId = hostId ?? host?.hostId
+        do {
+            _ = try await applyAgentChoice(target, for: hostId)
+        } catch {
+            guard let hostId = hostId ?? host?.hostId else {
+                reportAccountFailure(error)
+                return
+            }
+            let wasConnected = isConnected
+            _ = await switchAgentOffline(
+                to: target,
+                hostId: hostId,
+                failure: error,
+                rewriteCredential: isSelfHosted,
+            )
+            if wasConnected {
+                reportAccountFailure(error)
+            } else {
+                log.add(
+                    .connection,
+                    "agent: offline switch to \(target.id): \(error.localizedDescription)",
+                )
+            }
+        }
+    }
+
+    /// Start the full-screen Agent switch used by the picker.
+    func beginAgentSwitch(_ target: AgentTarget) {
+        startAgentSwitch(target, originalTarget: agentTarget, forceReload: false)
+    }
+
+    private func startAgentSwitch(
+        _ target: AgentTarget,
+        originalTarget: AgentTarget?,
+        forceReload: Bool,
+    ) {
+        guard let ticket = agentSwitchCoordinator.begin(target) else { return }
+        reconnectInvalidation &+= 1
+        agentSwitchOriginalTarget = originalTarget
+        agentSwitchOriginalHostId = host?.hostId
+        agentSwitchOriginalHost = host
+        agentSwitchOriginalPhase = phase
+        agentSwitchOriginalWasConnected = isConnected
+        agentSwitchForcesReload = forceReload
+        agentSwitchTarget = target
+        agentSwitchError = nil
+        agentSwitchTask = Task { [weak self] in
+            // Let the full-screen surface draw before disk and network work
+            // starts. Activating the row must feel immediate.
+            await Task.yield()
+            guard let self, self.agentSwitchCoordinator.isCurrent(ticket) else { return }
+            let error = await self.performAgentSwitch(ticket)
+            guard self.agentSwitchCoordinator.finish(ticket) else { return }
+            self.agentSwitchTask = nil
+            if let error {
+                self.agentSwitchTarget = ticket.target
+                self.agentSwitchError = error
+            } else {
+                self.agentSwitchTarget = nil
+                self.agentSwitchError = nil
+                self.clearAgentSwitchOrigin()
+            }
+        }
+    }
+
+    /// Retry the full-screen switch after its error card appears.
+    func retryAgentSwitch() {
+        guard agentSwitchError != nil, let target = agentSwitchTarget else { return }
+        let originalTarget = agentSwitchOriginalTarget
+        agentSwitchError = nil
+        startAgentSwitch(
+            target,
+            originalTarget: originalTarget,
+            forceReload: true,
+        )
+    }
+
+    /// Leave the error card without trapping the operator in a failed target.
+    func dismissAgentSwitchError() {
+        guard agentSwitchError != nil else { return }
+        agentSwitchError = nil
+        agentSwitchTarget = nil
+        clearAgentSwitchOrigin()
+    }
+
+    private func performAgentSwitch(
+        _ ticket: AgentSwitchCoordinator.Ticket,
+    ) async -> String? {
+        let originalTarget = agentSwitchOriginalTarget
+        let originalHostId = agentSwitchOriginalHostId
+        let forceReload = agentSwitchForcesReload
+        let isValid: @MainActor () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return self.agentSwitchCoordinator.isCurrent(ticket)
+                && self.host?.hostId == originalHostId
+        }
+        do {
+            let directoryLoaded = try await applyAgentChoice(
+                ticket.target,
+                for: nil,
+                validity: isValid,
+                forceReload: forceReload,
+            )
+            guard isValid() else { return nil }
+            guard host?.hostId == originalHostId, agentTarget == ticket.target else {
+                throw AgentSwitchFailure(
+                    message: String(localized: "The computer did not open the selected agent."),
+                )
+            }
+            guard directoryLoaded, agentSwitchDirectoryIsReady else {
+                throw AgentSwitchFailure(
+                    message: isConnected
+                        ? String(localized: "The computer connected, but its session list did not finish loading.")
+                        : String(localized: "No saved session list is available for this agent yet."),
+                )
+            }
+            if originalTarget?.engine != ticket.target.engine, isConnected {
+                guard let confirmation = confirmedAgentScope,
+                      currentTag.map({ $0 == confirmation.tag }) == true
+                else {
+                    throw AgentSwitchFailure(
+                        message: String(localized: "The computer did not confirm the selected agent. Try again."),
+                    )
+                }
+                guard AgentSwitchPolicy.confirmation(
+                    engine: ticket.target.engine,
+                    reported: confirmation.reportedEngine,
+                ) != .mismatch else {
+                    throw AgentSwitchFailure(
+                        message: String(localized: "The computer did not confirm the selected agent. Try again."),
+                    )
+                }
+            }
+            return nil
+        } catch is AgentSwitchSuperseded {
+            return nil
+        } catch is CancellationError {
+            guard agentSwitchCoordinator.isCurrent(ticket) else { return nil }
+            await recoverFailedAgentSwitch()
+            return String(localized: "The selected agent could not be opened. Try again.")
+        } catch {
+            guard agentSwitchCoordinator.isCurrent(ticket) else { return nil }
+            await recoverFailedAgentSwitch()
+            return agentSwitchMessage(error)
+        }
+    }
+
+    /// Apply a picker choice without owning the full-screen presentation.
+    private func applyAgentChoice(
+        _ target: AgentTarget,
+        for requestedHostId: String?,
+        validity: @MainActor () -> Bool = { true },
+        forceReload: Bool = false,
+    ) async throws -> Bool {
+        guard validity() else { throw AgentSwitchSuperseded() }
+        let hostId = requestedHostId ?? host?.hostId
+        guard let hostId else {
+            throw AgentSwitchFailure(
+                message: String(localized: "There is no computer to switch."),
+            )
+        }
         let nextSurface = target.engine.hasSurfaces ? target.surface : nil
-        // An account desktop's token is minted for one engine. Redialling the
-        // old token cannot change agents, so mint a new one before opening.
-        if !isSelfHosted,
-           let hostId, host?.hostId == hostId,
-           target.engine != engineScope,
-           let desktop = account.desktops.first(where: { $0.deviceId == hostId }) {
-            // Store the chosen surface before `openAccountDesktop` loads the
-            // cached index, so the very first offline read already matches the
-            // surface the operator picked.
+        let record = host?.hostId == hostId
+            ? host
+            : hostsOnCurrentServer.first(where: { $0.hostId == hostId })
+                ?? hosts.first(where: { $0.hostId == hostId })
+        guard let record else {
+            throw AgentSwitchFailure(
+                message: String(localized: "That computer is no longer available."),
+            )
+        }
+        let usesAccountRelay = record.baseURL.map {
+            AccountClient.isAccountHost($0)
+        } == true
+        let accountDesktop = account.desktops.first { $0.deviceId == hostId }
+        let isAccountHost = AgentSwitchPolicy.isAccountPairing(
+            isSelfHosted: isSelfHosted,
+            deviceId: record.deviceId,
+            hostId: hostId,
+            usesAccountRelay: usesAccountRelay,
+        )
+        let route = AgentSwitchPolicy.route(
+            isOpenHost: host?.hostId == hostId,
+            isAccountHost: isAccountHost,
+            isSelfHosted: isSelfHosted,
+            currentEngine: engineScope,
+            targetEngine: target.engine,
+        )
+
+        if route == .storedPreference {
             Self.storeSurface(nextSurface, for: hostId)
+            guard await chooseEngine(target.engine, for: hostId) else {
+                throw AgentSwitchFailure(
+                    message: String(localized: "That computer could not be prepared."),
+                )
+            }
+            return true
+        }
+
+        if !forceReload, target == agentTarget, agentSwitchDirectoryIsReady {
+            return true
+        }
+
+        if route == .accountReconnect {
+            if !isConnected, !forceReload {
+                let loaded = await switchAgentOffline(
+                    to: target,
+                    hostId: hostId,
+                    rewriteCredential: isSelfHosted,
+                )
+                guard validity() else { throw AgentSwitchSuperseded() }
+                return loaded
+            }
+            var desktop = accountDesktop
+            if desktop == nil {
+                await account.loadDesktops()
+                guard validity() else { throw AgentSwitchSuperseded() }
+                desktop = account.desktops.first { $0.deviceId == hostId }
+            }
+            guard let desktop else {
+                throw AgentSwitchFailure(
+                    message: String(localized: "The account computer list could not be loaded. Try again."),
+                )
+            }
+            let connection = try await account.connect(
+                to: desktop,
+                engine: target.engine,
+            )
+            guard validity() else { throw AgentSwitchSuperseded() }
+            Self.storeSurface(nextSurface, for: hostId)
+            guard let origin = URL(string: RelayTier.paidBaseURL) else {
+                throw AgentSwitchFailure(
+                    message: String(localized: "The account relay address is invalid."),
+                )
+            }
+            let loaded = await openAccountDesktop(
+                desktop,
+                using: connection,
+                at: origin,
+                engine: target.engine,
+            )
+            guard validity() else { throw AgentSwitchSuperseded() }
+            guard loaded else {
+                throw AgentSwitchFailure(
+                    message: String(localized: "The computer connected, but its session list did not finish loading."),
+                )
+            }
+            return loaded
+        }
+
+        Self.storeSurface(nextSurface, for: hostId)
+        if route == .storedReconnect {
+            if !isConnected, !forceReload {
+                let loaded = await switchAgentOffline(
+                    to: target,
+                    hostId: hostId,
+                    rewriteCredential: isSelfHosted,
+                )
+                guard validity() else { throw AgentSwitchSuperseded() }
+                return loaded
+            }
+            browsingOfflineAgent = true
+            let opened = await chooseEngine(target.engine, for: hostId)
+            guard validity() else { throw AgentSwitchSuperseded() }
+            guard opened, agentTarget == target else {
+                throw AgentSwitchFailure(
+                    message: String(localized: "The computer could not open the selected agent."),
+                )
+            }
+            return opened && agentSwitchDirectoryIsReady
+        } else if route == .sameEngineSurface {
+            setSurface(nextSurface)
+            if forceReload {
+                let loaded = await refreshSessions(reconnectingIfNeeded: true)
+                guard validity() else { throw AgentSwitchSuperseded() }
+                return loaded && agentSwitchDirectoryIsReady
+            }
+            // Both surfaces are projections of the same complete host list.
+            return agentSwitchDirectoryIsReady
+        }
+
+        // A forced same-engine retry explicitly re-reads the directory. The
+        // normal surface switch above does not spend a request.
+        if isConnected {
+            return await refreshSessions(reconnectingIfNeeded: false)
+        }
+        await loadIndex(for: hostId)
+        return agentSwitchDirectoryIsReady
+    }
+
+    private func recoverFailedAgentSwitch() async {
+        guard let originalHost = agentSwitchOriginalHost,
+              let originalTarget = agentSwitchOriginalTarget
+        else { return }
+        let scopeChanged = host != originalHost || agentTarget != originalTarget
+        if scopeChanged {
+            reconnectInvalidation &+= 1
+            disconnectCurrent(preserveSelection: true)
+            if let index = hosts.firstIndex(where: {
+                $0.credentialStorageIdentity == originalHost.credentialStorageIdentity
+            }) {
+                hosts[index] = originalHost
+            } else {
+                hosts.append(originalHost)
+            }
+            host = originalHost
+            engineScope = originalTarget.engine
+            setSurface(
+                originalTarget.engine.hasSurfaces ? originalTarget.surface : nil,
+            )
+            Self.storeSurface(surfaceScope, for: originalHost.hostId)
+            browsingOfflineAgent = true
+            phase = agentSwitchOriginalPhase ?? .ready
+            connectionError = nil
+            linkFailure = nil
+            try? await credentials.save(originalHost)
+            await loadIndex(for: originalHost.hostId)
+        } else {
+            if let originalPhase = agentSwitchOriginalPhase {
+                phase = originalPhase
+            }
+            if !isConnected {
+                await loadIndex(for: originalHost.hostId)
+            }
+        }
+
+        guard agentSwitchOriginalWasConnected, !isConnected else { return }
+        await reconnectAfterFailedAgentSwitch(
+            to: originalHost,
+            target: originalTarget,
+        )
+    }
+
+    private func reconnectAfterFailedAgentSwitch(
+        to originalHost: PairedHost,
+        target: AgentTarget,
+    ) async {
+        var recoveredOnline = false
+        let usesAccountRelay = originalHost.baseURL.map {
+            AccountClient.isAccountHost($0)
+        } == true
+        let usesAccount = AgentSwitchPolicy.isAccountPairing(
+            isSelfHosted: isSelfHosted,
+            deviceId: originalHost.deviceId,
+            hostId: originalHost.hostId,
+            usesAccountRelay: usesAccountRelay,
+        )
+        if usesAccount {
+            guard host == originalHost,
+                  let desktop = account.desktops.first(where: {
+                      $0.deviceId == originalHost.hostId
+                  })
+            else { return }
             do {
-                let connection = try await account.connect(to: desktop, engine: target.engine)
-                guard let origin = URL(string: RelayTier.paidBaseURL) else { return }
-                await openAccountDesktop(
+                let connection = try await account.connect(
+                    to: desktop,
+                    engine: target.engine,
+                )
+                guard host == originalHost,
+                      let origin = URL(string: RelayTier.paidBaseURL)
+                else { return }
+                recoveredOnline = await openAccountDesktop(
                     desktop,
                     using: connection,
                     at: origin,
                     engine: target.engine,
                 )
-                surfaceScope = nextSurface
-                publishMergedSessions()
-                await refreshSessions(reconnectingIfNeeded: false)
             } catch {
-                // When the computer or network is offline, token minting fails
-                // even though this phone may hold cached sessions for the
-                // chosen agent. Switch the local scope so offline history stays
-                // reachable.
-                let wasConnected = isConnected
-                await switchAgentOffline(to: target, hostId: hostId, failure: error)
-                if wasConnected {
-                    reportAccountFailure(error)
-                } else {
-                    log.add(.connection, "agent: offline switch to \(target.id): \(error.localizedDescription)")
-                }
+                // One bounded recovery attempt. The restored cached scope
+                // remains usable when this fails.
             }
-            return
+        } else {
+            guard host == originalHost else { return }
+            recoveredOnline = await open(originalHost)
         }
-        // Choosing for a computer that is not open is a stored preference, not
-        // a redial: its row will use it the next time it is opened. Writing the
-        // surface before the engine keeps the two halves of the choice together.
-        guard host?.hostId == hostId else {
-            Self.storeSurface(nextSurface, for: hostId)
-            await chooseEngine(target.engine, for: hostId)
-            return
+
+        guard !recoveredOnline else { return }
+        if isConnected {
+            reconnectInvalidation &+= 1
+            disconnectCurrent(preserveSelection: true)
+            host = originalHost
+            engineScope = target.engine
+            setSurface(target.engine.hasSurfaces ? target.surface : nil)
+            Self.storeSurface(surfaceScope, for: originalHost.hostId)
+            await loadIndex(for: originalHost.hostId)
         }
-        Self.storeSurface(nextSurface, for: hostId)
-        if engineScope != target.engine {
+        if hasStoredIndex {
             browsingOfflineAgent = true
-            await chooseEngine(target.engine, for: hostId)
+            phase = .ready
         }
-        surfaceScope = nextSurface
+    }
+
+    private func clearAgentSwitchOrigin() {
+        agentSwitchOriginalTarget = nil
+        agentSwitchOriginalHostId = nil
+        agentSwitchOriginalHost = nil
+        agentSwitchOriginalPhase = nil
+        agentSwitchOriginalWasConnected = false
+        agentSwitchForcesReload = false
+    }
+
+    private var agentSwitchDirectoryIsReady: Bool {
+        if isConnected {
+            return phase == .ready && sessionsAreKnown
+        }
+        return browsingOfflineAgent && hasStoredIndex
+    }
+
+    private func setSurface(_ surface: AgentSurface?) {
+        surfaceScope = surface
         publishMergedSessions()
-        // Re-read rather than filtering the already-filtered array: `sessions`
-        // holds only the previous surface's rows, so a GUI switch from CLI
-        // would otherwise see nothing.
-        await refreshSessions(reconnectingIfNeeded: false)
+        guard let selectedSessionId,
+              !sessions.contains(where: { $0.sessionId == selectedSessionId })
+        else { return }
+        self.selectedSessionId = nil
+    }
+
+    private func agentSwitchMessage(_ error: any Error) -> String {
+        if let accountError = error as? AccountError {
+            return account.message(for: accountError)
+        }
+        if let failure = error as? AgentSwitchFailure,
+           let message = failure.errorDescription,
+           !message.isEmpty {
+            return message
+        }
+        return String(localized: "The selected agent could not be opened. Try again.")
     }
 
     /// Switch the open computer to another agent without a live socket, loading
     /// whatever cached sessions and confirmed stash overlay exist on this phone.
+    @discardableResult
     private func switchAgentOffline(
         to target: AgentTarget,
         hostId: String,
         failure: (any Error)? = nil,
-    ) async {
-        guard let current = hostsOnCurrentServer.first(where: {
-            $0.hostId == hostId
-        }) ?? hosts.first(where: { $0.hostId == hostId }) else { return }
+        rewriteCredential: Bool = true,
+    ) async -> Bool {
+        let selected = host?.hostId == hostId
+            ? host
+            : hostsOnCurrentServer.first(where: {
+                $0.hostId == hostId
+            }) ?? hosts.first(where: { $0.hostId == hostId })
+        guard let current = selected else { return false }
         let previousPhase = phase
         let previousLinkFailure = linkFailure
         let previousConnectionError = connectionError
         let nextSurface = target.engine.hasSurfaces ? target.surface : nil
         reconnectInvalidation &+= 1
         disconnectCurrent()
-        let updated = current.opened(on: target.engine.rawValue)
-        if let index = hosts.firstIndex(where: {
-            $0.credentialStorageIdentity == current.credentialStorageIdentity
-        }) { hosts[index] = updated }
+        let updated = rewriteCredential
+            ? current.opened(on: target.engine.rawValue)
+            : current
+        if rewriteCredential {
+            if let index = hosts.firstIndex(where: {
+                $0.credentialStorageIdentity == current.credentialStorageIdentity
+            }) { hosts[index] = updated }
+            try? await credentials.save(updated)
+        }
         host = updated
-        try? await credentials.save(updated)
         engineScope = target.engine
-        surfaceScope = nextSurface
+        setSurface(nextSurface)
         Self.storeSurface(nextSurface, for: hostId)
         browsingOfflineAgent = true
         if case .failed = previousPhase {
@@ -6929,6 +7424,7 @@ final class AppModel {
             failConnection(failure, authority: updated.authority ?? updated.baseURL)
         }
         await loadIndex(for: hostId)
+        return agentTarget == target && agentSwitchDirectoryIsReady
     }
 
     /// The surface this phone last chose for a computer.
@@ -9009,8 +9505,7 @@ final class AppModel {
             // screen through it; clearing the selection here wrote an empty
             // lastSession and made a return look like a deliberate home tap.
             disconnectCurrent(preserveSelection: true)
-            let adopted = (try? await connect(using: host)) != nil
-            if adopted {
+            if (try? await connect(using: host)) != nil {
                 // 3. A socket exists now, so the host can be asked for the
                 //    addresses it is listening on -- the one fact the pairing
                 //    cannot know in advance.
@@ -9226,9 +9721,8 @@ final class AppModel {
         }) {
             hosts[index] = moved
         }
-        eventListener?.cancel()
         interactionPoll?.cancel()
-        startInteractionPoll()
+        await startInteractionPoll()
         phase = .ready
         connectionError = nil
         linkFailure = nil
@@ -9713,7 +10207,7 @@ final class AppModel {
         connectionError = nil
         linkFailure = nil
         log.add(.connection, "reconnected after \(attempt + 1) attempt(s)")
-        startInteractionPoll()
+        await startInteractionPoll()
         phase = .ready
 
         if case .relay(let baseURL) = route, host.baseURL != baseURL {
@@ -12293,10 +12787,11 @@ final class AppModel {
     ///   - host: the pairing to connect with.
     ///   - preferred: the route that just answered, when this connect follows a
     ///     pairing; `nil` opens the pairing's own order.
+    @discardableResult
     private func connect(
         using host: PairedHost,
         preferring preferred: PairedHost.Endpoint? = nil,
-    ) async throws {
+    ) async throws -> Bool {
         phase = .connecting
         // A new dial is not the last one: the bar goes back to "connecting"
         // rather than keeping the cross from the attempt before it.
@@ -12397,7 +12892,7 @@ final class AppModel {
             phase = .failed(message)
             throw failure
         }
-        await adopt(answer, host: host)
+        return await adopt(answer, host: host)
     }
 
     /// Whether a cable-attached test asked for the punched route alone.
@@ -12423,7 +12918,7 @@ final class AppModel {
     /// - Parameters:
     ///   - answer: the route that answered, with its open connection.
     ///   - host: the pairing it belongs to.
-    private func adopt(_ answer: Answered, host: PairedHost) async {
+    private func adopt(_ answer: Answered, host: PairedHost) async -> Bool {
         browsingOfflineAgent = false
         // A new subject, before the state below rather than after it:
         // everything here reads and writes host-scoped state, and the epoch is
@@ -12443,7 +12938,7 @@ final class AppModel {
         if case .relay(let baseURL) = answer.endpoint, host.baseURL != baseURL {
             await rememberRelayBaseURL(baseURL)
         }
-        await finishAdopting()
+        let directoryLoaded = await finishAdopting()
         // A launch that lands on the relay should ask the LAN question in the
         // same second, not thirty seconds later. On a phone whose computer is on
         // the same hotspot, the resident watch was the difference between a
@@ -12452,6 +12947,7 @@ final class AppModel {
         if case .relay = answer.endpoint, settings.values.localNetworkFirst {
             Task { [weak self] in await self?.scanForLocalNetwork() }
         }
+        return directoryLoaded
     }
 
     /// The on-device agent's handshake has completed: the same tail as a computer.
@@ -12468,7 +12964,7 @@ final class AppModel {
         // No route: the frames never leave the process, so there is no address
         // to name and nothing to switch between.
         activeEndpoint = nil
-        await finishAdopting()
+        _ = await finishAdopting()
     }
 
     /// Everything a freshly handshaken connection needs, whoever it is to.
@@ -12476,7 +12972,10 @@ final class AppModel {
     /// Split out so the two adopters cannot drift: the session list, the poll
     /// and the ready phase are the same facts whether the frames came off a
     /// socket or out of this process.
-    private func finishAdopting() async {
+    private func finishAdopting() async -> Bool {
+        // Register before the first snapshot read. Events emitted while
+        // host.info is in flight are merged by the presence ordering state.
+        await startEventListening()
         // A link is open, so whatever the last dial failed with is no longer
         // what is wrong.
         connectionError = nil
@@ -12493,7 +12992,7 @@ final class AppModel {
         // that a person would have tapped instead shows itself working; see
         // ``autoRefreshing``.
         beginAutomaticRefresh()
-        await refreshSessions()
+        let directoryLoaded = await refreshSessions(reconnectingIfNeeded: false)
         endAutomaticRefresh()
         // Both are about reaching the phone from a computer: the push
         // registration that wakes this app, and the relay tier the host's
@@ -12510,7 +13009,7 @@ final class AppModel {
             // relay.
             await syncRelayTier()
         }
-        startInteractionPoll()
+        await startInteractionPoll(skipFirstCatalogRead: directoryLoaded)
         // The cold-launch half of "refresh on entering the app": the return path
         // has its own call in ``refreshAfterReturning()``, and the throttle makes
         // the two harmless when both fire for one launch. Background, because
@@ -12525,6 +13024,7 @@ final class AppModel {
         // The home page's figures are about the computer we just reached; load
         // them now rather than waiting for the home screen to appear.
         Task { await loadUsageOverview() }
+        return directoryLoaded
     }
 
     /// Build a connection for one route, not yet opened.

@@ -24,6 +24,7 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(InterfaceTourCoordinator.self) private var interfaceTour: InterfaceTourCoordinator?
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(OnboardingKeys.done) private var onboardingDone = false
     @AppStorage(OnboardingKeys.started) private var onboardingStarted = false
     @AppStorage(OnboardingKeys.location) private var onboardingLocation: OnboardingAgentLocation = .computer
@@ -313,6 +314,33 @@ struct RootView: View {
                 interfaceTour?.suppressForExternalRoute()
                 model.selectedSessionId = waiting
             }
+        }
+        // Keep the switch above every shell hosted by the root. The opaque
+        // cover is owned here so a host change cannot expose an intermediate
+        // screen, and the base is inert for both touch and VoiceOver while the
+        // model is switching.
+        .allowsHitTesting(model.agentSwitchTarget == nil)
+        .accessibilityHidden(model.agentSwitchTarget != nil)
+        .overlay {
+            Group {
+                if let target = model.agentSwitchTarget {
+                    AgentSwitchLoadingView(
+                        target: target,
+                        error: model.agentSwitchError,
+                        onRetry: model.retryAgentSwitch,
+                        onDismiss: model.dismissAgentSwitchError,
+                    )
+                    // The opaque ground arrives before the first switch frame.
+                    // Only the content inside it eases in, then the whole cover
+                    // fades away once the model has finished switching.
+                    .transition(.asymmetric(insertion: .identity, removal: .opacity))
+                    .zIndex(100)
+                }
+            }
+            .animation(
+                reduceMotion ? .mizarFade : .easeOut(duration: 0.24),
+                value: model.agentSwitchTarget,
+            )
         }
     }
 

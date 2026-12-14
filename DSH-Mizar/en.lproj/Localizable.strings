@@ -32,6 +32,8 @@
 "subagent" = "subagent";
 "Refresh" = "Refresh";
 "New session" = "New session";
+"Switching agent…" = "Switching agent…";
+"Could not switch agent" = "Could not switch agent";
 "Recent" = "Recent";
 "Anywhere else" = "Anywhere else";
 "Start session" = "Start session";
@@ -1383,3 +1385,15 @@
 "Navigation · Chapter 1 of 2" = "Navigation · Chapter 1 of 2";
 "Conversation · Chapter 2 of 2" = "Conversation · Chapter 2 of 2";
 "Interface tour" = "Interface tour";
+
+"There is no computer to switch." = "There is no computer to switch.";
+"That computer is no longer available." = "That computer is no longer available.";
+"That computer could not be prepared." = "That computer could not be prepared.";
+"The account computer list could not be loaded. Try again." = "The account computer list could not be loaded. Try again.";
+"The account relay address is invalid." = "The account relay address is invalid.";
+"The computer could not open the selected agent." = "The computer could not open the selected agent.";
+"The computer did not open the selected agent." = "The computer did not open the selected agent.";
+"The computer did not confirm the selected agent. Try again." = "The computer did not confirm the selected agent. Try again.";
+"The computer connected, but its session list did not finish loading." = "The computer connected, but its session list did not finish loading.";
+"No saved session list is available for this agent yet." = "No saved session list is available for this agent yet.";
+"The selected agent could not be opened. Try again." = "The selected agent could not be opened. Try again.";
