@@ -2,14 +2,15 @@
 //  DeveloperRelay.swift
 //  MizarKit
 //
-//  The hidden switch that points the phone at the experimental relay.
+//  The switch that points the phone at the experimental relay.
 //
-//  There is deliberately no toggle anywhere in the UI. The switch lives in
-//  `UserDefaults` under ``defaultsKey`` and can also be supplied by the
-//  `MIZAR_DEV_RELAY` environment variable (simulator builds and tests, where
-//  writing app defaults is awkward). An empty or unusable value means "off",
-//  which is also what a deleted key means -- so switching it off restores the
-//  online behaviour without a migration.
+//  It is a visible row in Settings > About, behind a warning, because the value
+//  moves the device token and the account session to a different server. The
+//  switch lives in `UserDefaults` under ``defaultsKey`` and can also be supplied
+//  by the `MIZAR_DEV_RELAY` environment variable (simulator builds and tests,
+//  where writing app defaults is awkward). An empty or unusable value means
+//  "off", which is also what a deleted key means -- so switching it off
+//  restores the online behaviour without a migration.
 //
 //  Read at dial time, never written into a pairing: the pairing's stored base
 //  URL stays the real relay, and this is applied between reading that record
@@ -60,11 +61,36 @@ public enum DeveloperRelay {
         current(defaults: defaults, environment: environment) != nil
     }
 
-    /// Turn developer mode on or off, and report the state afterwards.
+    /// Set developer mode on or off, and report the state afterwards.
+    ///
+    /// The setter is explicit rather than a toggle because the settings row has
+    /// a warning between the tap and the change: confirming twice must not turn
+    /// the switch back off.
     ///
     /// "On" writes ``defaultBaseURL``. "Off" removes the key; an environment
     /// override still wins, which is intentional -- a test process cannot be
     /// switched off from the UI.
+    ///
+    /// - Returns: whether developer mode is on after the write.
+    @discardableResult
+    public static func setEnabled(
+        _ enabled: Bool,
+        defaults: UserDefaults = .standard,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+    ) -> Bool {
+        if enabled {
+            defaults.set(defaultBaseURL.absoluteString, forKey: defaultsKey)
+        } else {
+            defaults.removeObject(forKey: defaultsKey)
+        }
+        return isEnabled(defaults: defaults, environment: environment)
+    }
+
+    /// Flip developer mode, and report the state afterwards.
+    ///
+    /// Kept for callers that want a toggle; the settings row uses
+    /// ``setEnabled(_:defaults:environment:)`` so a confirmed "on" cannot be
+    /// undone by a second call.
     ///
     /// - Returns: whether developer mode is on after the toggle.
     @discardableResult
@@ -72,12 +98,11 @@ public enum DeveloperRelay {
         defaults: UserDefaults = .standard,
         environment: [String: String] = ProcessInfo.processInfo.environment,
     ) -> Bool {
-        if isEnabled(defaults: defaults, environment: environment) {
-            defaults.removeObject(forKey: defaultsKey)
-        } else {
-            defaults.set(defaultBaseURL.absoluteString, forKey: defaultsKey)
-        }
-        return isEnabled(defaults: defaults, environment: environment)
+        setEnabled(
+            !isEnabled(defaults: defaults, environment: environment),
+            defaults: defaults,
+            environment: environment,
+        )
     }
 
     /// Parse and clean a relay base URL.

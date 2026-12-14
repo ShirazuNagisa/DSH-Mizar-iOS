@@ -77,6 +77,28 @@ struct DeveloperRelayTests {
         #expect(!DeveloperRelay.isEnabled(defaults: defaults, environment: [:]))
     }
 
+    @Test("the visible switch sets on and off without flipping twice")
+    func setEnabledWritesExplicitly() {
+        let defaults = makeDefaults()
+        // Confirming "on" twice must leave it on: the settings row writes after
+        // the warning, not a blind toggle.
+        #expect(DeveloperRelay.setEnabled(true, defaults: defaults, environment: [:]))
+        #expect(defaults.string(forKey: defaultsKey) == lab)
+        #expect(DeveloperRelay.setEnabled(true, defaults: defaults, environment: [:]))
+        #expect(DeveloperRelay.isEnabled(defaults: defaults, environment: [:]))
+        #expect(!DeveloperRelay.setEnabled(false, defaults: defaults, environment: [:]))
+        #expect(defaults.string(forKey: defaultsKey) == nil)
+        #expect(!DeveloperRelay.setEnabled(false, defaults: defaults, environment: [:]))
+    }
+
+    @Test("the environment override still wins when the visible switch is off")
+    func setEnabledRespectsEnvironment() {
+        let defaults = makeDefaults()
+        let environment = [environmentKey: lab]
+        #expect(DeveloperRelay.setEnabled(false, defaults: defaults, environment: environment))
+        #expect(defaults.string(forKey: defaultsKey) == nil)
+    }
+
     // MARK: - isDeveloperRelay
 
     @Test("a pairing recorded through the developer relay belongs to it")

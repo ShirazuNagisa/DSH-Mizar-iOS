@@ -26,17 +26,11 @@ struct AboutSettingsView: View {
     @AppStorage(OnboardingKeys.replayRequested) private var replayRequested = false
     /// The pairing sheet, kept here as a developer tool while accounts replace it.
     @State private var showingPairing = false
-    /// Taps on the version row, for the hidden developer-mode gesture.
-    @State private var versionTapTimes: [Date] = []
-
-    /// The hidden gesture: seven taps on the version row within three seconds.
-    ///
-    /// Deliberately invisible -- no new row, no copy, no state shown. The window
-    /// is measured from the first tap of the run, and a successful run clears
-    /// itself so the next seven taps are a fresh gesture rather than an
-    /// immediate second toggle.
-    private static let developerTapWindow: TimeInterval = 3
-    private static let developerTapCount = 7
+    /// Whether the experimental relay is on, mirrored so the switch can wait for
+    /// the warning before it changes.
+    @State private var developerMode = DeveloperRelay.isEnabled()
+    /// The warning between the tap and the change.
+    @State private var showingDeveloperModeWarning = false
 
     var body: some View {
         SettingsPage(title: "About & More", onDone: onDone) {
@@ -44,12 +38,27 @@ struct AboutSettingsView: View {
                 aboutSection
                 surveysSection
                 creditsSection
-                if AppModel.showsManualPairing {
-                    developerSection
-                }
+                developerSection
             }
             .refreshable { await model.credits.refresh() }
             .task { await model.credits.start() }
+            .alert(
+                Text("Do not turn this on unless you are debugging the app"),
+                isPresented: $showingDeveloperModeWarning,
+            ) {
+                Button("Turn On") {
+                    applyDeveloperMode(true)
+                }
+                .accessibilityIdentifier("settings.about.developerMode.enable")
+                Button("Don't Turn On", role: .cancel) {
+                    // The switch may have animated on before the alert; the
+                    // relay is still off, so putting the row back is enough.
+                    developerMode = DeveloperRelay.isEnabled()
+                }
+                .accessibilityIdentifier("settings.about.developerMode.cancel")
+            } message: {
+                Text("Turning this on connects the phone to the developer server (experimental relay).")
+            }
         }
     }
 
@@ -94,27 +103,10 @@ struct AboutSettingsView: View {
             } label: {
                 SettingsRowLabel("Version", systemImage: "number")
             }
-            .contentShape(Rectangle())
-            .onTapGesture { versionTapped() }
             .accessibilityIdentifier("settings.about.version")
         } header: {
             SettingsSectionHeader("About")
         }
-    }
-
-    /// Count one tap on the version row, and toggle developer mode on the
-    /// seventh inside the window.
-    ///
-    /// One light impact is the entire feedback: the mode is a testing tool and
-    /// showing a confirmation would be the one thing that makes it visible.
-    private func versionTapped() {
-        let now = Date()
-        versionTapTimes = versionTapTimes.filter { now.timeIntervalSince($0) < Self.developerTapWindow }
-        versionTapTimes.append(now)
-        guard versionTapTimes.count >= Self.developerTapCount else { return }
-        versionTapTimes.removeAll()
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        DeveloperRelay.toggle()
     }
 
     // MARK: - 问卷
@@ -195,24 +187,66 @@ struct AboutSettingsView: View {
 
     /// The tools that only exist for testing or for a host without an account.
     ///
-    /// Pairing is the old way in. Accounts replaced it for everyday use, but a
+    /// Developer mode is visible and guarded by a warning: it moves the device
+    /// token to another server, so it must not be reachable by accident. Pairing
+    /// is the old way in -- accounts replaced it for everyday use, but a
     /// developer machine, a relay that has not been flipped to accounts, and a
     /// UI test all still need the code path.
     private var developerSection: some View {
         Section {
-            Button("Pair a computer") {
-                showingPairing = true
+            Toggle(isOn: developerModeBinding) {
+                SettingsRowLabel("Developer Mode", systemImage: "hammer")
             }
             .tint(Theme.accentText)
-            .accessibilityIdentifier("settings.pair")
+            .accessibilityIdentifier("settings.about.developerMode")
+            .accessibilityValue(developerMode ? Text("On") : Text("Off"))
+            if AppModel.showsManualPairing {
+                Button("Pair a computer") {
+                    showingPairing = true
+                }
+                .tint(Theme.accentText)
+                .accessibilityIdentifier("settings.pair")
+            }
         } header: {
             SettingsSectionHeader("Developer")
         } footer: {
-            Text("Pairing with a code is kept for development; sign in above to find your computers by account.")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Turns on the experimental relay for debugging. The phone redials through it as soon as the switch changes.")
+                if AppModel.showsManualPairing {
+                    Text("Pairing with a code is kept for development; sign in above to find your computers by account.")
+                }
+            }
         }
         .sheet(isPresented: $showingPairing) {
             PairingSheet()
         }
+    }
+
+    /// The switch reads the relay and only writes it after the warning's "Turn
+    /// On"; a tap that opens the warning leaves the row off.
+    private var developerModeBinding: Binding<Bool> {
+        Binding(
+            get: { developerMode },
+            set: { wantsOn in
+                if wantsOn {
+                    showingDeveloperModeWarning = true
+                } else {
+                    applyDeveloperMode(false)
+                }
+            },
+        )
+    }
+
+    /// Write the switch, then make the open connection follow it.
+    ///
+    /// `setEnabled` rather than `toggle`: the alert can be confirmed after the
+    /// row's own tap, and a blind toggle would turn the mode back off.
+    private func applyDeveloperMode(_ enabled: Bool) {
+        DeveloperRelay.setEnabled(enabled)
+        // An environment override wins over the stored value; the row shows what
+        // the next dial will actually use.
+        developerMode = DeveloperRelay.isEnabled()
+        Task { await model.developerRelayChanged() }
     }
 }
 
