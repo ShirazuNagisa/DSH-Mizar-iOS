@@ -814,9 +814,9 @@
 "Codex CLI threads on this computer" = "这台电脑上的 Codex CLI 线程";
 "Codex threads on this computer" = "这台电脑上的 Codex 线程";
 "Connect to which agent" = "连接到哪个 Agent";
-"Which agent this connection is for" = "这条连接连到哪个 Agent";
 
 "(Experimental)" = "（实验性）";
+"Experimental" = "实验性";
 "Can't reach the desktop. Try reconnecting." = "无法连接到桌面端，请尝试重连";
 "Refresh computers" = "刷新电脑列表";
 "Commands and attachments" = "命令与附件";

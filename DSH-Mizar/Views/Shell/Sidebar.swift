@@ -29,6 +29,7 @@ struct SidebarView: View {
     @Environment(AppModel.self) private var model
     @Environment(ShellState.self) private var shell
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.scenePhase) private var scenePhase
     @State private var query = ""
     @FocusState private var searching: Bool
     /// How many sessions each workspace shows before offering more.
@@ -45,8 +46,11 @@ struct SidebarView: View {
     @State private var showingUnreachable = false
     @State private var showingNewSession = false
     @State private var showingNewWorkspace = false
-    /// Which agent this computer's list is showing, when it serves more than one.
+    /// Whether the agent capsule has grown into its card of agents.
     @State private var showingAgentPicker = false
+    /// Where the row's invisible copy of the agent capsule is, in global
+    /// coordinates: the overlay draws the real one there.
+    @State private var agentCapsuleFrame: CGRect = .zero
     @State private var showingConnection = false
     @State private var showingSettings = false
 
@@ -65,6 +69,9 @@ struct SidebarView: View {
         }
         .scrollDismissesKeyboard(.immediately)
         .scrollIndicators(.hidden)
+        .onScrollPhaseChange { _, phase in
+            if phase != .idle { collapseAgentPicker() }
+        }
         // A pull is the operator asking "is it still there", and the first half
         // of that answer is which way there is: the model scans the local network
         // once before it re-reads the list, so a phone that came home to the same
@@ -80,6 +87,42 @@ struct SidebarView: View {
         }
         .scrollEdgeEffectStyle(.soft, for: .vertical)
         .background(Theme.sidebarBackground)
+        // The agent capsule and the card it grows into float over everything
+        // else in the sidebar; see `AgentSwitcherOverlay`.
+        .overlay {
+            if let target = switchableAgent, agentCapsuleFrame != .zero {
+                AgentSwitcherOverlay(
+                    target: target,
+                    capsuleFrame: agentCapsuleFrame,
+                    isExpanded: $showingAgentPicker,
+                )
+            }
+        }
+        // The card is about the agent on screen and the sidebar where it
+        // opened: any focus loss, scroll, drawer motion, competing window or
+        // app deactivation puts it away cleanly.
+        .onChange(of: model.agentTarget) { _, _ in collapseAgentPicker() }
+        .onChange(of: switchableAgent == nil) { _, gone in
+            if gone { collapseAgentPicker() }
+        }
+        .onChange(of: shell.isDragging) { _, dragging in
+            if dragging { collapseAgentPicker() }
+        }
+        .onChange(of: shell.settledOpen) { _, open in
+            if !open { collapseAgentPicker() }
+        }
+        .onChange(of: shell.pinnedVisible) { _, visible in
+            if !visible { collapseAgentPicker() }
+        }
+        .onChange(of: searching) { _, focused in
+            if focused { collapseAgentPicker() }
+        }
+        .onChange(of: otherSidebarSurfacePresented) { _, presented in
+            if presented { collapseAgentPicker() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { collapseAgentPicker() }
+        }
         .onChange(of: model.selectedSessionId, initial: true) { _, selected in
             revealSelection(selected)
         }
@@ -200,62 +243,57 @@ struct SidebarView: View {
     /// The agent this list belongs to.
     ///
     /// Tappable only when there is a choice to make. With one agent the capsule
-    /// still says which one, but it is a label rather than a control -- a
-    /// chevron and a press animation on something that cannot open is a button
-    /// that lies.
+    /// still says which one, but it is a label rather than a control -- glass
+    /// that answers a touch on something that cannot open is a button that
+    /// lies.
+    ///
+    /// When there is a choice, the row holds an invisible copy: the capsule
+    /// itself is drawn by `AgentSwitcherOverlay`, so it can grow into a card
+    /// that floats over the session list.
     @ViewBuilder
     private var agentCapsule: some View {
-        if let title = agentTitle {
+        if let target = model.agentTarget {
+            let online = model.isAgentAvailable(target)
             if model.agentChoices.count > 1 {
-                Button {
-                    showingAgentPicker = true
-                } label: {
-                    agentCapsuleLabel(title, showsChevron: true)
-                }
-                .buttonStyle(.pressable(scale: 0.96))
-                .accessibilityIdentifier("sessions.agent")
-                .accessibilityValue(Text(model.agentTarget?.experimentalTitle ?? "Agent"))
-                .interfaceTourAnchor(.agentSelector)
-                .mizarPopover(isPresented: $showingAgentPicker, arrowEdge: .top) {
-                    AgentSwitcher()
-                }
+                AgentCapsuleLabel(target: target, online: online)
+                    .hidden()
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .global)
+                    } action: { frame in
+                        agentCapsuleFrame = frame
+                    }
+                    .interfaceTourAnchor(.agentSelector)
             } else {
-                agentCapsuleLabel(title, showsChevron: false)
+                AgentCapsuleLabel(target: target, online: online)
+                    .background(.fill.tertiary, in: Capsule())
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Text(title))
+                    .accessibilityLabel(Text(target.experimentalTitle))
+                    .accessibilityValue(
+                        Text(online ? String(localized: "Online") : String(localized: "Offline")),
+                    )
                     .accessibilityIdentifier("sessions.agent")
                     .interfaceTourAnchor(.agentSelector)
             }
         }
     }
 
-    /// What the agent capsule says.
-    ///
-    /// `nil` when no target is known yet; there is no mixed list to name.
-    private var agentTitle: String? {
-        if model.agentChoices.count > 1 {
-            return model.agentTarget?.capsuleTitle
-        }
-        return model.agentTarget?.capsuleTitle
+    private func collapseAgentPicker() {
+        guard showingAgentPicker else { return }
+        withMizarAnimation(.mizarMorphOut) { showingAgentPicker = false }
     }
 
-    private func agentCapsuleLabel(_ title: String, showsChevron: Bool) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: "square.stack.3d.up")
-                .font(.system(size: 10, weight: .semibold))
-            Text(title)
-                .font(.caption2.weight(.semibold))
-            if showsChevron {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .bold))
-                    .opacity(0.7)
-            }
-        }
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 8)
-        .frame(height: 22)
-        .background(.fill.tertiary, in: Capsule())
-        .contentShape(.rect)
+    private var otherSidebarSurfacePresented: Bool {
+        showingComputers || showingSync || showingUnreachable
+            || showingNewSession || showingNewWorkspace
+            || showingConnection || showingSettings
+    }
+
+    /// The agent the capsule can switch away from: the same conditions under
+    /// which `agentRow` draws an invisible copy of it.
+    private var switchableAgent: AgentTarget? {
+        guard !model.isLocalAgentMode, model.linkStatus != nil,
+              model.agentChoices.count > 1 else { return nil }
+        return model.agentTarget
     }
 
     /// Whether the refresh button should draw itself as working.

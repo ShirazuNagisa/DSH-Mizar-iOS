@@ -935,7 +935,12 @@ final class AppModel {
     /// replaces a conversation the operator already has with "cannot reach the
     /// computer" is a screen that threw away the answer to the question they opened
     /// it with.
+    /// Whether a stored index has been read for this pairing.
     private(set) var hasStoredIndex = false
+    /// Kept true after the operator explicitly switches agents on the open
+    /// computer while offline, so an agent with no cached sessions yet stays
+    /// inside the shell instead of bouncing out to ``UnreachableView``.
+    private(set) var browsingOfflineAgent = false
 
     /// The thing that is currently wrong, if anything.
     ///
@@ -4294,7 +4299,10 @@ final class AppModel {
         // made on one is not a choice made on the other even when the ids agree,
         // which on a fixture they do. Kept across a reconnect to the *same*
         // machine, where it is still this session's last instruction.
-        if leaving { modelChoice = [:] }
+        if leaving {
+            modelChoice = [:]
+            browsingOfflineAgent = false
+        }
         host = next
         // The overlay file is filed under the pairing's exact agent. Settle that
         // choice before reading it, rather than after the handshake, so this read
@@ -4335,6 +4343,7 @@ final class AppModel {
     /// what keeps every screen, notification and poll working unmodified.
     func enterLocalAgent() async {
         guard !isLocalAgentMode || connection == nil else { return }
+        browsingOfflineAgent = false
         disconnectCurrent()
         host = nil
         activeEndpoint = nil
@@ -6782,7 +6791,7 @@ final class AppModel {
     /// falls back to the old membership rule so an older computer still has a
     /// picker.
     func isAgentAvailable(_ target: AgentTarget) -> Bool {
-        guard host != nil else { return false }
+        guard isConnected, host != nil else { return false }
         return Self.agentAvailable(
             target,
             presence: enginePresence[target.engine],
@@ -6826,12 +6835,17 @@ final class AppModel {
     /// refilters the list, because both surfaces are served by the same token.
     func chooseAgent(_ target: AgentTarget, for hostId: String? = nil) async {
         let hostId = hostId ?? host?.hostId
+        let nextSurface = target.engine == .dsh ? nil : target.surface
         // An account desktop's token is minted for one engine. Redialling the
         // old token cannot change agents, so mint a new one before opening.
         if !isSelfHosted,
            let hostId, host?.hostId == hostId,
            target.engine != engineScope,
            let desktop = account.desktops.first(where: { $0.deviceId == hostId }) {
+            // Store the chosen surface before `openAccountDesktop` loads the
+            // cached index, so the very first offline read already matches the
+            // surface the operator picked.
+            Self.storeSurface(nextSurface, for: hostId)
             do {
                 let connection = try await account.connect(to: desktop, engine: target.engine)
                 guard let origin = URL(string: RelayTier.paidBaseURL) else { return }
@@ -6841,11 +6855,21 @@ final class AppModel {
                     at: origin,
                     engine: target.engine,
                 )
-                surfaceScope = target.engine == .dsh ? nil : target.surface
-                Self.storeSurface(surfaceScope, for: hostId)
+                surfaceScope = nextSurface
+                publishMergedSessions()
                 await refreshSessions(reconnectingIfNeeded: false)
             } catch {
-                reportAccountFailure(error)
+                // When the computer or network is offline, token minting fails
+                // even though this phone may hold cached sessions for the
+                // chosen agent. Switch the local scope so offline history stays
+                // reachable.
+                let wasConnected = isConnected
+                await switchAgentOffline(to: target, hostId: hostId, failure: error)
+                if wasConnected {
+                    reportAccountFailure(error)
+                } else {
+                    log.add(.connection, "agent: offline switch to \(target.id): \(error.localizedDescription)")
+                }
             }
             return
         }
@@ -6853,19 +6877,57 @@ final class AppModel {
         // a redial: its row will use it the next time it is opened. Writing the
         // surface before the engine keeps the two halves of the choice together.
         guard host?.hostId == hostId else {
-            Self.storeSurface(target.surface, for: hostId)
+            Self.storeSurface(nextSurface, for: hostId)
             await chooseEngine(target.engine, for: hostId)
             return
         }
+        Self.storeSurface(nextSurface, for: hostId)
         if engineScope != target.engine {
+            browsingOfflineAgent = true
             await chooseEngine(target.engine, for: hostId)
         }
-        surfaceScope = target.engine == .dsh ? nil : target.surface
-        Self.storeSurface(surfaceScope, for: hostId)
+        surfaceScope = nextSurface
+        publishMergedSessions()
         // Re-read rather than filtering the already-filtered array: `sessions`
         // holds only the previous surface's rows, so a GUI switch from CLI
         // would otherwise see nothing.
         await refreshSessions(reconnectingIfNeeded: false)
+    }
+
+    /// Switch the open computer to another agent without a live socket, loading
+    /// whatever cached sessions and confirmed stash overlay exist on this phone.
+    private func switchAgentOffline(
+        to target: AgentTarget,
+        hostId: String,
+        failure: (any Error)? = nil,
+    ) async {
+        guard let current = hostsOnCurrentServer.first(where: {
+            $0.hostId == hostId
+        }) ?? hosts.first(where: { $0.hostId == hostId }) else { return }
+        let previousPhase = phase
+        let previousLinkFailure = linkFailure
+        let previousConnectionError = connectionError
+        let nextSurface = target.engine == .dsh ? nil : target.surface
+        reconnectInvalidation &+= 1
+        disconnectCurrent()
+        let updated = current.opened(on: target.engine.rawValue)
+        if let index = hosts.firstIndex(where: {
+            $0.credentialStorageIdentity == current.credentialStorageIdentity
+        }) { hosts[index] = updated }
+        host = updated
+        try? await credentials.save(updated)
+        engineScope = target.engine
+        surfaceScope = nextSurface
+        Self.storeSurface(nextSurface, for: hostId)
+        browsingOfflineAgent = true
+        if case .failed = previousPhase {
+            linkFailure = previousLinkFailure
+            connectionError = previousConnectionError
+            phase = previousPhase
+        } else if let failure {
+            failConnection(failure, authority: updated.authority ?? updated.baseURL)
+        }
+        await loadIndex(for: hostId)
     }
 
     /// The surface this phone last chose for a computer.
@@ -12348,6 +12410,7 @@ final class AppModel {
     ///   - answer: the route that answered, with its open connection.
     ///   - host: the pairing it belongs to.
     private func adopt(_ answer: Answered, host: PairedHost) async {
+        browsingOfflineAgent = false
         // A new subject, before the state below rather than after it:
         // everything here reads and writes host-scoped state, and the epoch is
         // what says which socket that state belongs to.

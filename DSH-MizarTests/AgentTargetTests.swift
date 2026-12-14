@@ -105,4 +105,67 @@ struct AgentTargetTests {
         #expect(AppModel.surfaced(rows, to: .cli).map(\.sessionId) == ["claude:cli"])
         #expect(AppModel.surfaced(rows, to: nil).count == 3)
     }
+
+    @Test func disconnectedHostReportsEveryAgentOfflineAndStillSwitchesTargets() async throws {
+        let hostId = "host-offline"
+        let origin = "https://offline.example.test"
+        let suite = "AgentTargetTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(storage: UserDefaultsSettingsStorage(defaults: defaults))
+        settings.values.serverMode = .selfHosted
+        settings.values.selfHostedOrigin = origin
+        let model = AppModel(
+            credentials: InMemoryCredentialStore(),
+            conversations: InMemoryConversationCache(),
+            index: InMemorySessionIndexStore(),
+            settings: settings,
+            accountStore: InMemoryAccountStore(),
+        )
+        RelayTier.setCustomOrigin(nil)
+        defer { RelayTier.setCustomOrigin(nil) }
+        let scope = try #require(RemoteAgentScope(
+            serverMode: .selfHosted,
+            canonicalOrigin: origin,
+            hostId: hostId,
+            agentId: "dsh",
+        ))
+        let snapshot = try #require(FirstScreenSnapshot(
+            scope: scope,
+            hostCapabilities: [],
+            agents: [FirstScreenAgent(id: "dsh")],
+            sessions: [],
+            workspaces: [],
+            usage: .unsupported,
+            modelCatalog: nil,
+            permissionsCatalog: nil,
+            savedAt: Date(),
+        ))
+        let opened = await model.applyOnboardingFirstScreen(
+            snapshot,
+            host: PairedHost(
+                hostId: hostId,
+                hostName: "Mac",
+                authority: nil,
+                deviceId: hostId,
+                deviceToken: "",
+                baseURL: nil,
+                engine: "dsh",
+                knownEngines: ["dsh", "claude", "codex"],
+            ),
+        )
+        try #require(opened)
+        #expect(!model.isConnected)
+        for target in AgentTarget.all {
+            #expect(!model.isAgentAvailable(target))
+        }
+        let codexGUI = AgentTarget(engine: .codex, surface: .gui)
+        await model.chooseAgent(codexGUI)
+        #expect(model.agentTarget == codexGUI)
+        #expect(model.browsingOfflineAgent)
+        let codexCLI = AgentTarget(engine: .codex, surface: .cli)
+        await model.chooseAgent(codexCLI)
+        #expect(model.agentTarget == codexCLI)
+    }
 }

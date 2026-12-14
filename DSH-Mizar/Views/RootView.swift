@@ -520,7 +520,7 @@ private extension RootView {
             // banner over the top. Only a phone that has never synced gets
             // the screen below, because only then is there nothing to look
             // at.
-            if model.hasStoredIndex {
+            if model.hasStoredIndex || model.browsingOfflineAgent {
                 MizarShell()
             } else {
                 UnreachableView(message: message)
@@ -534,7 +534,7 @@ private extension RootView {
         case .unpaired: 1
         case .connecting where model.host == nil: 2
         case .ready, .connecting: model.firstLoad ? 3 : 4
-        case .failed: model.hasStoredIndex ? 4 : 5
+        case .failed: (model.hasStoredIndex || model.browsingOfflineAgent) ? 4 : 5
         }
     }
 }
