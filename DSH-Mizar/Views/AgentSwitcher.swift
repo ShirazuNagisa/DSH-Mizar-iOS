@@ -22,7 +22,7 @@
 //  keeps an invisible copy of the capsule so the layout, the interface tour and
 //  the overlay all agree on where it is.
 //
-//  There is no mixed list: one connection is always one of the five targets.
+//  There is no mixed list: one connection is always one of the six targets.
 //
 
 import SwiftUI

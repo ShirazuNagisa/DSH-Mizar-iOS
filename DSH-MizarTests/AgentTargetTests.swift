@@ -2,8 +2,8 @@
 //  AgentTargetTests.swift
 //  DSH-MizarTests
 //
-//  The phone's Agent picker has five destinations: DSH, CC GUI, CC CLI,
-//  Codex GUI and Codex CLI. The host still scopes by three engines, so the
+//  The phone's Agent picker has six destinations: DSH, CC GUI, CC CLI,
+//  Codex GUI, Codex CLI and OpenCode. The host scopes by engine, so the
 //  GUI/CLI bit is the phone's own filter over `SessionRow.source`.
 //
 
@@ -14,25 +14,47 @@ import Testing
 
 @MainActor
 struct AgentTargetTests {
-    @Test func thePickerHasFiveDestinationsInOrder() {
+    @Test func thePickerHasSixDestinationsInOrder() {
         #expect(AgentTarget.all.map(\.title) == [
-            "DSH", "CC GUI", "CC CLI", "Codex GUI", "Codex CLI",
+            "DSH", "CC GUI", "CC CLI", "Codex GUI", "Codex CLI", "OpenCode",
         ])
         #expect(AgentTarget.all.map(\.id) == [
-            "dsh", "claude-gui", "claude-cli", "codex-gui", "codex-cli",
+            "dsh", "claude-gui", "claude-cli", "codex-gui", "codex-cli", "opencode",
         ])
+        #expect(AgentTarget.all.count == 6)
     }
 
-    @Test func onlyDSHIsAnEngineWithNoSurface() {
-        #expect(AgentTarget.all.filter { $0.surface == nil }.map(\.engine) == [.dsh])
+    @Test func dshAndOpenCodeAreEnginesWithNoSurface() {
+        #expect(AgentTarget.all.filter { $0.surface == nil }.map(\.engine) == [.dsh, .opencode])
     }
 
-    @Test func fourTargetsAreMarkedExperimental() {
-        #expect(AgentTarget.all.filter(\.isExperimental).count == 4)
+    @Test func openCodeHasNoSurfaceAndIsAKnownAgentPrefix() {
+        let opencode = AgentTarget(engine: .opencode, surface: nil)
+        #expect(opencode.id == "opencode")
+        #expect(opencode.surface == nil)
+        #expect(opencode.isExperimental)
+        #expect(!AgentEngine.opencode.hasSurfaces)
+        #expect(AgentEngine.opencode.wireName == "opencode")
+        // Only the coding agents with a GUI transcript split into two rows.
+        #expect(AgentEngine.claude.hasSurfaces)
+        #expect(AgentEngine.codex.hasSurfaces)
+        #expect(WorkspaceCatalog.knownAgents.contains("opencode"))
+        let session = SessionRow(
+            sessionId: "opencode:s1", updatedAt: 1, running: false, blank: false,
+            agentAvailable: true, cwd: "/tmp",
+        )
+        #expect(session.namedEngine == "opencode")
+    }
+
+    @Test func fiveTargetsAreMarkedExperimental() {
+        #expect(AgentTarget.all.filter(\.isExperimental).count == 5)
         #expect(AgentTarget.all.first?.isExperimental == false)
         let gui = AgentTarget(engine: .claude, surface: .gui)
         #expect(gui.experimentalTitle.contains(gui.experimentalSuffix))
         #expect(gui.experimentalTitle.hasPrefix("CC GUI"))
+        let opencode = AgentTarget(engine: .opencode, surface: nil)
+        #expect(opencode.experimentalTitle.hasPrefix("OpenCode"))
+        #expect(opencode.experimentalTitle.contains(opencode.experimentalSuffix))
     }
 
     @Test func sourceDecodesFromTheHostRow() throws {

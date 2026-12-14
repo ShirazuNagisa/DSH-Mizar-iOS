@@ -631,9 +631,10 @@ final class AppModel {
     /// Which surface of ``engineScope`` the list is showing.
     ///
     /// The host scopes a connection by engine, because that is what its token
-    /// and session index are keyed by. The UI's five choices need one more
+    /// and session index are keyed by. The UI's GUI/CLI rows need one more
     /// bit: GUI transcripts (`source` is `claude_desktop` / `codex_desktop`)
     /// and CLI conversations are different destinations under one engine.
+    /// DSH and OpenCode have no split, so their value is always `nil`.
     private(set) var surfaceScope: AgentSurface?
 
     /// What the computer last said about each agent's bridge.
@@ -643,7 +644,7 @@ final class AppModel {
     /// it is cleared with the socket rather than persisted into the pairing.
     private(set) var enginePresence: [AgentEngine: HostEngine] = [:]
 
-    /// The five-choice selection, or `nil` for "all agents".
+    /// The picker's selection, or `nil` for "all agents".
     var agentTarget: AgentTarget? {
         guard let engineScope else { return nil }
         return AgentTarget(engine: engineScope, surface: surfaceScope)
@@ -6711,7 +6712,7 @@ final class AppModel {
         return host.engineChoices.compactMap(AgentEngine.init(rawValue:))
     }
 
-    /// The five destinations the picker draws.
+    /// The six destinations the picker draws.
     ///
     /// Deliberately independent of ``engineChoices``: a destination that is not
     /// installed still has a page, and the disabled state belongs on the row,
@@ -6776,7 +6777,7 @@ final class AppModel {
         guard let chosen = engine else {
             return candidates.first ?? AgentTarget(engine: .dsh, surface: nil)
         }
-        if chosen == .dsh { return AgentTarget(engine: .dsh, surface: nil) }
+        guard chosen.hasSurfaces else { return AgentTarget(engine: chosen, surface: nil) }
         let surface = Self.storedSurface(for: hostId, engine: chosen) ?? .cli
         return candidates.first { $0.engine == chosen && $0.surface == surface }
             ?? candidates.first { $0.engine == chosen }
@@ -6829,13 +6830,13 @@ final class AppModel {
         return enginePresence[engine]?.attachments
     }
 
-    /// Switch to one of the five visible destinations.
+    /// Switch to one of the six visible destinations.
     ///
     /// Changing engine redials; changing only GUI/CLI keeps the socket and
     /// refilters the list, because both surfaces are served by the same token.
     func chooseAgent(_ target: AgentTarget, for hostId: String? = nil) async {
         let hostId = hostId ?? host?.hostId
-        let nextSurface = target.engine == .dsh ? nil : target.surface
+        let nextSurface = target.engine.hasSurfaces ? target.surface : nil
         // An account desktop's token is minted for one engine. Redialling the
         // old token cannot change agents, so mint a new one before opening.
         if !isSelfHosted,
@@ -6907,7 +6908,7 @@ final class AppModel {
         let previousPhase = phase
         let previousLinkFailure = linkFailure
         let previousConnectionError = connectionError
-        let nextSurface = target.engine == .dsh ? nil : target.surface
+        let nextSurface = target.engine.hasSurfaces ? target.surface : nil
         reconnectInvalidation &+= 1
         disconnectCurrent()
         let updated = current.opened(on: target.engine.rawValue)
@@ -6935,14 +6936,14 @@ final class AppModel {
     /// Stored on the phone, not in the pairing record: a surface is a view of
     /// one engine, and the host token only ever carried the engine. A missing
     /// value defaults to CLI for Claude/Codex, because that is where most
-    /// existing conversations came from and it makes the five-choice picker
-    /// start on a real row rather than an invisible "all surfaces".
+    /// existing conversations came from and it makes the picker start on a
+    /// real row rather than an invisible "all surfaces".
     private static func defaultEngine(for host: PairedHost) -> AgentEngine {
         host.engineChoices.compactMap(AgentEngine.init(rawValue:)).first ?? .dsh
     }
 
     private static func storedSurface(for hostId: String?, engine: AgentEngine?) -> AgentSurface? {
-        guard let engine, engine != .dsh, let hostId else { return nil }
+        guard let engine, engine.hasSurfaces, let hostId else { return nil }
         if let raw = UserDefaults.standard.string(forKey: "mizar.agent.surface.\(hostId)"),
            let surface = AgentSurface(rawValue: raw) {
             return surface
@@ -8877,6 +8878,19 @@ final class AppModel {
             return true
         }
         return await reconnect(patient: patient)
+    }
+
+    /// The developer relay switch moved, so redial on the relay it changed.
+    ///
+    /// ``DeveloperRelay`` rewrites the relay route at dial time and leaves the
+    /// stored pairing on the online relay, which means nothing moves until the
+    /// next dial. Redial now, preferring the relay over a direct route: the
+    /// switch only changes relay addresses, so a LAN scan or a direct attempt
+    /// would answer on the route it did not move. `reconnect` keeps the current
+    /// pairing, engine and selection.
+    func developerRelayChanged() async {
+        guard host != nil else { return }
+        await reconnect(preferringRelay: true)
     }
 
     /// A transport switch moved, and the answer is now rather than later.

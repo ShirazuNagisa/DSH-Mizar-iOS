@@ -2,9 +2,10 @@
 //  EnginePickerSheet.swift
 //  DSH-Mizar
 //
-//  The five destinations a computer can open: DSH, CC GUI, CC CLI, Codex GUI,
-//  Codex CLI. The wire token is still scoped by engine, so GUI and CLI share a
-//  connection; the surface is a phone-side filter over `SessionRow.source`.
+//  The six destinations a computer can open: DSH, CC GUI, CC CLI, Codex GUI,
+//  Codex CLI and OpenCode. The wire token is still scoped by engine, so GUI and
+//  CLI share a connection; the surface is a phone-side filter over
+//  `SessionRow.source`.
 //
 //  There is deliberately no "All agents" row. A mixed list was useful while the
 //  host could only answer for one engine at a time; with two surfaces per coding
@@ -15,7 +16,7 @@ import SwiftUI
 
 struct EnginePickerSheet: View {
     let desktopName: String
-    /// The destinations worth offering. Empty means "ask for all five".
+    /// The destinations worth offering. Empty means "ask for all six".
     var targets: [AgentTarget] = AgentTarget.all
     /// The destination already in use, ticked so a switch is visibly a switch.
     var current: AgentTarget?

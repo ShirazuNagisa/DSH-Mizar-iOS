@@ -813,6 +813,7 @@
 "Codex Desktop threads" = "Codex 桌面的线程";
 "Codex CLI threads on this computer" = "这台电脑上的 Codex CLI 线程";
 "Codex threads on this computer" = "这台电脑上的 Codex 线程";
+"OpenCode sessions on this computer" = "这台电脑上的 OpenCode 会话";
 "Connect to which agent" = "连接到哪个 Agent";
 
 "(Experimental)" = "（实验性）";
@@ -861,6 +862,12 @@
 "Continue where you left off" = "从上次的地方继续";
 "Could not position the conversation" = "无法定位会话";
 "Developer" = "开发者";
+"Developer Mode" = "开发者模式";
+"Turns on the experimental relay for debugging. The phone redials through it as soon as the switch changes." = "打开实验性中继用于调试。开关变化后手机会立刻通过它重连。";
+"Do not turn this on unless you are debugging the app" = "非应用调试开发者请不要打开";
+"Turning this on connects the phone to the developer server (experimental relay)." = "打开后将连接至开发服务器（实验中继）";
+"Turn On" = "打开";
+"Don't Turn On" = "不打开";
 "Earlier %lld steps" = "更早的 %lld 步";
 "Earlier process was omitted." = "更早的过程已省略。";
 "Hide the process" = "收起中间过程";

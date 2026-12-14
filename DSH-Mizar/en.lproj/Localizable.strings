@@ -813,6 +813,7 @@
 "Codex Desktop threads" = "Codex Desktop threads";
 "Codex CLI threads on this computer" = "Codex CLI threads on this computer";
 "Codex threads on this computer" = "Codex threads on this computer";
+"OpenCode sessions on this computer" = "OpenCode sessions on this computer";
 "Connect to which agent" = "Connect to which agent";
 
 "(Experimental)" = "(Experimental)";
@@ -861,6 +862,12 @@
 "Continue where you left off" = "Continue where you left off";
 "Could not position the conversation" = "Could not position the conversation";
 "Developer" = "Developer";
+"Developer Mode" = "Developer Mode";
+"Turns on the experimental relay for debugging. The phone redials through it as soon as the switch changes." = "Turns on the experimental relay for debugging. The phone redials through it as soon as the switch changes.";
+"Do not turn this on unless you are debugging the app" = "Do not turn this on unless you are debugging the app";
+"Turning this on connects the phone to the developer server (experimental relay)." = "Turning this on connects the phone to the developer server (experimental relay).";
+"Turn On" = "Turn On";
+"Don't Turn On" = "Don't Turn On";
 "Earlier %lld steps" = "Earlier %lld steps";
 "Earlier process was omitted." = "Earlier process was omitted.";
 "Hide the process" = "Hide the process";

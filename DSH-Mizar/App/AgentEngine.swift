@@ -4,11 +4,11 @@
 //
 //  Which agent on the computer this phone is talking to.
 //
-//  A computer runs three agents at once and they do not share sessions, working
-//  directories or even tool surfaces. A phone that wants to drive Claude Code is
-//  not "a phone connected to the Mac" in any useful sense -- it is a phone
-//  connected to the Mac's Claude Code, and the other two lists would be noise
-//  and, worse, a way to send a prompt to the wrong agent.
+//  A computer runs several agents at once and they do not share sessions,
+//  working directories or even tool surfaces. A phone that wants to drive
+//  Claude Code is not "a phone connected to the Mac" in any useful sense -- it
+//  is a phone connected to the Mac's Claude Code, and the other lists would be
+//  noise and, worse, a way to send a prompt to the wrong agent.
 //
 //  The choice is made once, when the computer is opened, and travels in the
 //  token: the relay asks the computer to mint a token scoped to it, and the
@@ -23,6 +23,7 @@ enum AgentEngine: String, CaseIterable, Sendable, Identifiable {
     case dsh
     case claude
     case codex
+    case opencode
 
     var id: String { rawValue }
 
@@ -40,6 +41,7 @@ enum AgentEngine: String, CaseIterable, Sendable, Identifiable {
         case .dsh: return "DSH"
         case .claude: return "Claude Code"
         case .codex: return "Codex"
+        case .opencode: return "OpenCode"
         }
     }
 
@@ -52,6 +54,8 @@ enum AgentEngine: String, CaseIterable, Sendable, Identifiable {
             String(localized: "Claude Code transcripts on this computer")
         case .codex:
             String(localized: "Codex threads on this computer")
+        case .opencode:
+            String(localized: "OpenCode sessions on this computer")
         }
     }
 
@@ -64,15 +68,31 @@ enum AgentEngine: String, CaseIterable, Sendable, Identifiable {
         case .dsh: return "DSH"
         case .claude: return "Claude"
         case .codex: return "Codex"
+        case .opencode: return "OpenCode"
+        }
+    }
+
+    /// Whether the phone draws two destinations for this engine.
+    ///
+    /// Claude Code and Codex each write GUI transcripts and CLI conversations,
+    /// so the picker offers both and the list filters on `SessionRow.source`.
+    /// DSH and OpenCode have one surface; their target carries no surface at
+    /// all, and the selection must not invent one. This is the capability that
+    /// tells the two shapes apart -- not "is DSH", which used to stand in for it
+    /// and would have given OpenCode a GUI/CLI split it does not have.
+    var hasSurfaces: Bool {
+        switch self {
+        case .claude, .codex: return true
+        case .dsh, .opencode: return false
         }
     }
 }
 
 /// The two surfaces a coding agent shows on a computer.
 ///
-/// The host still speaks three engine scopes; the phone's picker presents five
-/// destinations because a GUI transcript and a CLI conversation are different
-/// things to open, even when the same binary writes both.
+/// The host still speaks one engine scope per agent; the phone's picker presents
+/// a destination per surface because a GUI transcript and a CLI conversation are
+/// different things to open, even when the same binary writes both.
 enum AgentSurface: String, CaseIterable, Sendable {
     case gui
     case cli
@@ -97,6 +117,7 @@ struct AgentTarget: Hashable, Identifiable, Sendable {
         case (.codex, .cli): return "Codex CLI"
         case (.claude, nil): return "Claude Code"
         case (.codex, nil): return "Codex"
+        case (.opencode, _): return "OpenCode"
         }
     }
 
@@ -117,6 +138,8 @@ struct AgentTarget: Hashable, Identifiable, Sendable {
             return String(localized: "Claude Code transcripts on this computer")
         case (.codex, nil):
             return String(localized: "Codex threads on this computer")
+        case (.opencode, _):
+            return String(localized: "OpenCode sessions on this computer")
         }
     }
 
@@ -141,6 +164,7 @@ struct AgentTarget: Hashable, Identifiable, Sendable {
         case (.codex, .cli): return "Codex CLI"
         case (.claude, nil): return "Claude"
         case (.codex, nil): return "Codex"
+        case (.opencode, _): return "OpenCode"
         }
     }
 
@@ -149,12 +173,13 @@ struct AgentTarget: Hashable, Identifiable, Sendable {
         isExperimental ? "\(shortTitle) \(experimentalSuffix)" : shortTitle
     }
 
-    /// The five destinations, always in the same order.
+    /// The six destinations, always in the same order.
     static let all: [AgentTarget] = [
         AgentTarget(engine: .dsh, surface: nil),
         AgentTarget(engine: .claude, surface: .gui),
         AgentTarget(engine: .claude, surface: .cli),
         AgentTarget(engine: .codex, surface: .gui),
         AgentTarget(engine: .codex, surface: .cli),
+        AgentTarget(engine: .opencode, surface: nil),
     ]
 }

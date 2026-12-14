@@ -2,8 +2,8 @@
 //  AgentMark.swift
 //  DSH-Mizar
 //
-//  The three agents' own marks -- the whale, the sunburst and the knot -- in
-//  their own colours.
+//  The four agents' own marks -- the whale, the sunburst, the knot and the
+//  terminal prompt -- in their own colours.
 //
 //  The paths are the desktop's (`AGI Mizar/ui/src/icons.tsx`), shipped as
 //  template vectors in the asset catalogue so one drawing serves every size
@@ -36,6 +36,7 @@ extension AgentEngine {
         case .dsh: return "AgentMarkDSH"
         case .claude: return "AgentMarkClaude"
         case .codex: return "AgentMarkCodex"
+        case .opencode: return "AgentMarkOpenCode"
         }
     }
 
@@ -44,12 +45,16 @@ extension AgentEngine {
     /// DeepSeek's blue and Claude's terracotta are their products' own. OpenAI
     /// draws its knot in plain ink, which would be the one grey mark in a row
     /// of coloured ones, so Codex takes the blue-to-violet of its app icon.
+    /// OpenCode's prompt is a terminal glyph rather than a brand mark, so it is
+    /// drawn in terminal green -- a colour no other row claims.
     var markStyle: AnyShapeStyle {
         switch self {
         case .dsh:
             AnyShapeStyle(Color(red: 77 / 255, green: 107 / 255, blue: 254 / 255))
         case .claude:
             AnyShapeStyle(Color(red: 217 / 255, green: 119 / 255, blue: 87 / 255))
+        case .opencode:
+            AnyShapeStyle(Color(red: 23 / 255, green: 163 / 255, blue: 122 / 255))
         case .codex:
             AnyShapeStyle(
                 LinearGradient(
