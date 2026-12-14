@@ -148,8 +148,12 @@ private extension SessionGoal {
 
 /// Whether a session should show the goal and plan row.
 enum SessionGoalPlanAvailability {
-    /// Whether this session is a DSH session served by the desktop app.
-    static func isDesktopDSH(
+    /// Whether this session is served by a desktop engine with plans.
+    ///
+    /// DSH has first-class goals and todos; OpenCode has no goal object but its
+    /// todo tool calls are projected as a plan. Claude Code and Codex have no
+    /// plan projection, so the row stays off for them.
+    static func isDesktopAgent(
         sessionId: String,
         isLocalAgent: Bool,
         hasDesktop: Bool,
@@ -158,8 +162,8 @@ enum SessionGoalPlanAvailability {
         guard !isLocalAgent, hasDesktop else { return false }
         if let colon = sessionId.firstIndex(of: ":"),
            let engine = AgentEngine(rawValue: String(sessionId[..<colon])) {
-            return engine == .dsh
+            return engine == .dsh || engine == .opencode
         }
-        return (engineScope ?? .dsh) == .dsh
+        return engineScope == nil || engineScope == .dsh || engineScope == .opencode
     }
 }

@@ -61,14 +61,14 @@ struct SessionGoalPlanTests {
 
     // MARK: - The top row's availability
 
-    @Test func theTopRowNeedsARemoteDSHHost() {
+    @Test func theTopRowNeedsARemoteDSHOrOpenCodeHost() {
         func available(
             sessionId: String = "dsh:session-1",
             isLocalAgent: Bool = false,
             hasDesktop: Bool = true,
             engineScope: AgentEngine? = .dsh,
         ) -> Bool {
-            SessionGoalPlanAvailability.isDesktopDSH(
+            SessionGoalPlanAvailability.isDesktopAgent(
                 sessionId: sessionId,
                 isLocalAgent: isLocalAgent,
                 hasDesktop: hasDesktop,
@@ -87,6 +87,9 @@ struct SessionGoalPlanTests {
         // No prefix: the scope decides, and no scope means DSH.
         #expect(available(sessionId: "session-1", engineScope: nil) == true)
         #expect(available(sessionId: "session-1", engineScope: .claude) == false)
+        // OpenCode has no goal object, but its todo plan uses the same row.
+        #expect(available(sessionId: "opencode:session-1", engineScope: nil) == true)
+        #expect(available(sessionId: "session-1", engineScope: .opencode) == true)
     }
 
     // MARK: - Plan counts

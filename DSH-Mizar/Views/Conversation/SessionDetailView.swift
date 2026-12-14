@@ -490,7 +490,7 @@ struct SessionDetailView: View {
 
     /// Whether the goal and plan row belongs on this page at all.
     private var topRowVisible: Bool {
-        SessionGoalPlanAvailability.isDesktopDSH(
+        SessionGoalPlanAvailability.isDesktopAgent(
             sessionId: sessionId,
             isLocalAgent: model.isLocalAgentMode,
             hasDesktop: model.host?.desktop != nil,
