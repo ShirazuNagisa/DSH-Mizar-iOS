@@ -2,9 +2,9 @@
 //  EnginePickerSheet.swift
 //  DSH-Mizar
 //
-//  The six destinations a computer can open: DSH, CC GUI, CC CLI, Codex GUI,
-//  Codex CLI and OpenCode. The wire token is still scoped by engine, so GUI and
-//  CLI share a connection; the surface is a phone-side filter over
+//  The seven destinations a computer can open: DSH, CC GUI, CC CLI, Codex GUI,
+//  Codex CLI, OpenCode and Grok. The wire token is still scoped by engine, so
+//  GUI and CLI share a connection; the surface is a phone-side filter over
 //  `SessionRow.source`.
 //
 //  There is deliberately no "All agents" row. A mixed list was useful while the
@@ -16,7 +16,7 @@ import SwiftUI
 
 struct EnginePickerSheet: View {
     let desktopName: String
-    /// The destinations worth offering. Empty means "ask for all six".
+    /// The destinations worth offering. Empty means "ask for all seven".
     var targets: [AgentTarget] = AgentTarget.all
     /// The destination already in use, ticked so a switch is visibly a switch.
     var current: AgentTarget?
@@ -44,6 +44,7 @@ struct EnginePickerSheet: View {
                         onPick(target)
                     } label: {
                         HStack(spacing: 12) {
+                            AgentMark(engine: target.engine, size: 22)
                             VStack(alignment: .leading, spacing: 1) {
                                 HStack(spacing: 5) {
                                     Text(target.experimentalTitle)

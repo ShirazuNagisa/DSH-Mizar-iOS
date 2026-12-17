@@ -2,16 +2,18 @@
 //  AgentMark.swift
 //  DSH-Mizar
 //
-//  The four agents' own marks -- the whale, the sunburst, the knot and the
-//  terminal prompt -- in their own colours.
+//  Each agent's own mark, in the colour that mark is known by.
 //
-//  The paths are the desktop's (`AGI Mizar/ui/src/icons.tsx`), shipped as
-//  template vectors in the asset catalogue so one drawing serves every size
-//  and the colour is decided here. A mark is per engine, not per surface: CC
-//  GUI and CC CLI are both Claude, and the name beside the mark says which.
+//  The drawings are filled template vectors, so one asset serves every size
+//  and the colour is decided here. DSH is DeepSeek's whale, Claude is the
+//  sunburst, and Codex is OpenAI's knot -- the mark Codex ships with. OpenCode
+//  is the tall squared O from its brand mark. Grok is the black-hole ring cut
+//  by a slash. A mark is per engine, not per surface: CC GUI and CC CLI are
+//  both Claude, and the name beside the mark says which.
 //
 
 import SwiftUI
+import UIKit
 
 /// One agent's mark, coloured as the agent's own product colours it.
 struct AgentMark: View {
@@ -37,6 +39,7 @@ extension AgentEngine {
         case .claude: return "AgentMarkClaude"
         case .codex: return "AgentMarkCodex"
         case .opencode: return "AgentMarkOpenCode"
+        case .grok: return "AgentMarkGrok"
         }
     }
 
@@ -45,8 +48,9 @@ extension AgentEngine {
     /// DeepSeek's blue and Claude's terracotta are their products' own. OpenAI
     /// draws its knot in plain ink, which would be the one grey mark in a row
     /// of coloured ones, so Codex takes the blue-to-violet of its app icon.
-    /// OpenCode's prompt is a terminal glyph rather than a brand mark, so it is
-    /// drawn in terminal green -- a colour no other row claims.
+    /// OpenCode's squared O and Grok's ring are monochrome brand marks: the
+    /// dark ink on a light row, white on a dark row, so the silhouette stays
+    /// the brand's and still reads on Liquid Glass.
     var markStyle: AnyShapeStyle {
         switch self {
         case .dsh:
@@ -54,7 +58,9 @@ extension AgentEngine {
         case .claude:
             AnyShapeStyle(Color(red: 217 / 255, green: 119 / 255, blue: 87 / 255))
         case .opencode:
-            AnyShapeStyle(Color(red: 23 / 255, green: 163 / 255, blue: 122 / 255))
+            Self.monochromeMark(light: UIColor(red: 33 / 255, green: 30 / 255, blue: 30 / 255, alpha: 1))
+        case .grok:
+            Self.monochromeMark(light: .black)
         case .codex:
             AnyShapeStyle(
                 LinearGradient(
@@ -67,5 +73,13 @@ extension AgentEngine {
                 ),
             )
         }
+    }
+
+    /// A monochrome brand mark: its own dark ink in light mode, white in dark
+    /// mode. A fixed black silhouette disappears on dark glass.
+    private static func monochromeMark(light: UIColor) -> AnyShapeStyle {
+        AnyShapeStyle(Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark ? .white : light
+        }))
     }
 }
