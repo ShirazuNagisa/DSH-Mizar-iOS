@@ -373,8 +373,10 @@ final class LanPriorityUITests: XCTestCase {
         if marker.exists, marker.isHittable { return }
         // A first pairing can still be showing the history sheet. That sheet
         // is modal, so the shell toggle is not in the tree until it is put away.
-        let syncDone = app.buttons["sync.done"]
-        if syncDone.waitForExistence(timeout: 3), syncDone.isHittable { syncDone.tap() }
+        let syncPanel = app.descendants(matching: .any)["sync.panel"]
+        if syncPanel.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72)).tap()
+        }
         let toggle = app.buttons["shell.sidebarToggle"]
         if !toggle.waitForExistence(timeout: Self.patience) {
             let names = (0..<min(app.buttons.count, 8)).map { index in
@@ -398,6 +400,9 @@ final class LanPriorityUITests: XCTestCase {
         let gear = app.buttons["sidebar.settings"]
         expect(gear, "there is no way to the settings")
         gear.tap()
+        if app.buttons["sidebar.settings.open"].waitForExistence(timeout: 2) {
+            app.buttons["sidebar.settings.open"].tap()
+        }
         expect(app.buttons["settings.done"], "the settings window did not open")
     }
 

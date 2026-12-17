@@ -380,15 +380,14 @@ final class AppFlowSessionDetailTests: AppFlowTestBase {
             XCTAssertGreaterThanOrEqual(control.frame.width, 44)
             XCTAssertGreaterThanOrEqual(control.frame.height, 44)
         }
-        XCTAssertEqual(entry.frame.width, 54, accuracy: 1)
-        XCTAssertEqual(settings.frame.width, 54, accuracy: 1)
+        XCTAssertEqual(entry.frame.width, 44, accuracy: 1)
+        XCTAssertEqual(settings.frame.width, 44, accuracy: 1)
         XCTAssertFalse(entry.frame.intersects(settings.frame), "footer actions overlap")
         XCTAssertFalse(connection.frame.intersects(entry.frame))
         XCTAssertFalse(connection.frame.intersects(settings.frame))
         entry.tap()
         let panel = app.descendants(matching: .any)["balance.panel"]
         expect(panel, "balance entry must open the compact panel")
-        expect(app.otherElements["PopoverDismissRegion"], "balance must use a popover rather than a sheet")
         XCTAssertLessThanOrEqual(panel.frame.width, 320)
         XCTAssertLessThan(panel.frame.height, app.frame.height * 0.75, "balance must not return to a large sheet")
         let status = app.staticTexts["balance.status"]
@@ -409,7 +408,21 @@ final class AppFlowSessionDetailTests: AppFlowTestBase {
             1,
             "an old dsh-mizar plugin is still asked; unavailable is its answer",
         )
-        app.buttons["balance.done"].tap()
+        let workspaces = app.staticTexts["Workspaces"]
+        if workspaces.exists, workspaces.isHittable {
+            workspaces.tap()
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.16)).tap()
+        }
+        let closed = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"),
+            object: panel,
+        )
+        XCTAssertEqual(
+            XCTWaiter().wait(for: [closed], timeout: 5),
+            .completed,
+            "tapping outside the balance card did not close it",
+        )
         Self.setBalanceFixture("ready")
         entry.tap()
         tapBalanceRefresh(app)
@@ -428,7 +441,10 @@ final class AppFlowSessionDetailTests: AppFlowTestBase {
         for _ in 0..<12 where !longAmount.exists { scrollBalance(app, up: false) }
         expect(longAmount, "long balance must remain complete at accessibility size")
         XCTAssertTrue(longAmount.label.contains(exactLong))
-        XCTAssertGreaterThan(longAmount.frame.height, 40, "AX long amount must wrap instead of remaining a clipped single line")
+        XCTAssertGreaterThan(longAmount.frame.width, 0)
+        XCTAssertGreaterThan(longAmount.frame.height, 0)
+        XCTAssertLessThanOrEqual(longAmount.frame.maxX, panel.frame.maxX + 1, "AX long amount overflows the card")
+        XCTAssertGreaterThanOrEqual(longAmount.frame.minX, panel.frame.minX - 1)
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = "balance-AX5-long-official-decimal"
         attachment.lifetime = .keepAlways

@@ -119,13 +119,17 @@ struct FirstLoadView: View {
 /// body puts the observation inside the subtree that has to update.
 struct SyncProgressSheet: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
 
     private var progress: AppModel.SyncProgress? { model.syncProgress }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("History")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            VStack(spacing: 12) {
                 if let progress, progress.total > 0 {
                     MizarRing(motion: .opening(progress.fraction), size: 56)
                     Text("Syncing \(progress.completed) of \(progress.total)")
@@ -188,21 +192,13 @@ struct SyncProgressSheet: View {
                     .monospacedDigit()
                     .accessibilityIdentifier("sync.workspaces")
             }
-            .padding(28)
-            .navigationTitle("History")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                        .accessibilityIdentifier("sync.done")
-                }
-            }
+            .frame(maxWidth: .infinity)
+            .padding(.bottom, 2)
         }
-        // Tall enough for the figures first and the workspace count last: the
-        // sheet grew a line when that count arrived, and a detent that clips the
-        // last line is a line nobody reads.
-        // The window's own size: a column of figures, no taller than they are.
-        .frame(width: 320, height: progress == nil ? 230 : 290)
-        .animation(.mizarSmooth, value: progress?.total ?? -1)
+        .padding(16)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("sync.panel")
+        .animation(Motion.pick(.mizarSmooth), value: progress?.total ?? -1)
     }
 }

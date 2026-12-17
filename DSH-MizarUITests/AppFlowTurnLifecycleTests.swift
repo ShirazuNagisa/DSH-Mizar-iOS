@@ -860,8 +860,10 @@ final class AppFlowTurnLifecycleTests: AppFlowTestBase {
             .completed,
             "the refresh never finished",
         )
-        let done = app.buttons["sync.done"]
-        if done.exists { done.tap() }
+        let syncPanel = app.descendants(matching: .any)["sync.panel"]
+        if syncPanel.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72)).tap()
+        }
 
         // The app is still here, with its list. A crashed widget takes the
         // activity down rather than the app, so this alone would not catch it —

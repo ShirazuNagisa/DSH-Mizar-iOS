@@ -70,15 +70,14 @@ struct AgentCapsuleLabel: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
-            Text(online ? String(localized: "Online") : String(localized: "Offline"))
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(online ? AgentStatusStyle.onlineInk : AgentStatusStyle.offlineCapsuleInk)
-                .lineLimit(1)
-                .fixedSize()
+            Circle()
+                .fill(online ? AgentStatusStyle.onlineInk : AgentStatusStyle.offlineCapsuleInk)
+                .frame(width: 6, height: 6)
+                .accessibilityHidden(true)
         }
-        .padding(.leading, 9)
-        .padding(.trailing, 11)
-        .frame(height: 28)
+        .padding(.leading, 8)
+        .padding(.trailing, 10)
+        .frame(height: 30)
         .contentShape(.capsule)
     }
 }
@@ -94,45 +93,47 @@ struct AgentSwitcherOverlay: View {
     @Environment(AppModel.self) private var model
     /// The agent on screen.
     let target: AgentTarget
-    /// Where the row's copy of the capsule is, in global coordinates.
-    let capsuleFrame: CGRect
-    @Binding var isExpanded: Bool
+    let store: SidebarMorphStore
 
     @Namespace private var glass
+    @State private var cardRectBox = AgentCardRectBox()
 
     /// The one identity the capsule and the card share, so they morph.
     private static let glassID = "agent.switcher"
+    nonisolated private static let spaceName = "agent.switcher.space"
     /// The card's corner, concentric with the rows' highlight inside it.
-    private static let cardRadius: CGFloat = 22
+    private static let cardRadius: CGFloat = 28
     private static let cardInset: CGFloat = 6
 
     var body: some View {
+        let capsuleFrame = store.agentCapsuleFrame
+        let isExpanded = store.agentExpanded
         GeometryReader { proxy in
-            let origin = proxy.frame(in: .global).origin
-            ZStack(alignment: .topLeading) {
-                if isExpanded {
-                    // Any touch or drag outside the card puts it away right
-                    // away, matching how system popovers dismiss on tap, scroll
-                    // or swipe elsewhere rather than waiting for a clean tap.
-                    Color.clear
-                        .contentShape(.rect)
-                        .gesture(
-                            DragGesture(minimumDistance: 0)
-                                .onChanged { _ in collapse() },
-                        )
-                        .accessibilityHidden(true)
+            if capsuleFrame != .zero {
+                let origin = proxy.frame(in: .global).origin
+                ZStack(alignment: .topLeading) {
+                    GlassEffectContainer(spacing: 0) {
+                        if isExpanded {
+                            card
+                        } else {
+                            capsule
+                        }
+                    }
+                    .padding(.leading, capsuleFrame.minX - origin.x)
+                    .padding(.top, capsuleFrame.minY - origin.y)
                 }
-                GlassEffectContainer(spacing: 0) {
-                    if isExpanded {
-                        card
-                    } else {
-                        capsule
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .coordinateSpace(name: Self.spaceName)
+                .mizarFeedback(.impact(flexibility: .soft), trigger: store.agentExpanded)
+                .background {
+                    OutsideWindowTouchObserver(
+                        excludedLocalRectProvider: { [cardRectBox] in cardRectBox.rect },
+                        isActive: isExpanded,
+                    ) {
+                        collapse()
                     }
                 }
-                .padding(.leading, capsuleFrame.minX - origin.x)
-                .padding(.top, capsuleFrame.minY - origin.y)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .ignoresSafeArea()
     }
@@ -142,13 +143,14 @@ struct AgentSwitcherOverlay: View {
     private var capsule: some View {
         let online = model.isAgentAvailable(target)
         return Button {
-            withMizarAnimation(.mizarMorphIn) { isExpanded = true }
+            store.openAgentPicker()
         } label: {
             AgentCapsuleLabel(target: target, online: online)
         }
-        .buttonStyle(.pressable(scale: 0.96))
+        .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: .capsule)
         .glassEffectID(Self.glassID, in: glass)
+        .glassEffectTransition(.matchedGeometry)
         .accessibilityLabel(Text(target.shortTitle))
         .accessibilityValue(
             Text("\(target.experimentalTitle), \(online ? String(localized: "Online") : String(localized: "Offline"))"),
@@ -172,8 +174,11 @@ struct AgentSwitcherOverlay: View {
         .fixedSize()
         .glassEffect(.regular, in: .rect(cornerRadius: Self.cardRadius, style: .continuous))
         .glassEffectID(Self.glassID, in: glass)
-        .background {
-            OutsideWindowTouchObserver { collapse() }
+        .glassEffectTransition(.matchedGeometry)
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .named(Self.spaceName))
+        } action: { frame in
+            cardRectBox.rect = frame
         }
         .simultaneousGesture(
             DragGesture(minimumDistance: 14)
@@ -212,8 +217,11 @@ struct AgentSwitcherOverlay: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 if isCurrent {
-                    RoundedRectangle(cornerRadius: Self.cardRadius - Self.cardInset, style: .continuous)
-                        .fill(.fill.tertiary)
+                    RoundedRectangle(
+                        cornerRadius: Theme.concentric(Self.cardRadius, inset: Self.cardInset),
+                        style: .continuous,
+                    )
+                    .fill(.fill.tertiary)
                 }
             }
             .contentShape(.rect)
@@ -227,21 +235,21 @@ struct AgentSwitcherOverlay: View {
     }
 
     private func collapse() {
-        guard isExpanded else { return }
-        withMizarAnimation(.mizarMorphOut) { isExpanded = false }
+        store.collapseAgentPicker()
     }
 }
 
-/// "Experimental", as a small accent-filled capsule beside a target's name.
+/// "Experimental", as a quiet caption capsule. The agent's mark and name stay
+/// the loudest things in the row; the badge only says the target is early.
 struct ExperimentalBadge: View {
     var body: some View {
         Text("Experimental")
             .font(.caption2.weight(.semibold))
-            .foregroundStyle(Theme.onAccent)
+            .foregroundStyle(.secondary)
             .lineLimit(1)
-            .padding(.horizontal, 7)
-            .frame(height: 18)
-            .background(Color.accentColor, in: Capsule())
+            .padding(.horizontal, 6)
+            .frame(height: 16)
+            .background(.fill.tertiary, in: Capsule())
             .fixedSize()
     }
 }
@@ -265,23 +273,34 @@ struct AgentStatusBadge: View {
     }
 }
 
-/// Watches the hosting window while the agent card is expanded and collapses
+@MainActor
+private final class AgentCardRectBox {
+    var rect: CGRect = .zero
+}
+
+/// Watches the hosting window while an expanded card is on screen and collapses
 /// it as soon as a touch begins anywhere outside the card's bounds --
-/// including outside the sidebar (the pushed conversation card on iPhone, or
-/// the conversation pane on iPad) and before any scroll or swipe takes hold.
-private struct OutsideWindowTouchObserver: UIViewRepresentable {
+/// including outside the sidebar and without blocking or cancelling the scroll
+/// or swipe that touch starts.
+struct OutsideWindowTouchObserver: UIViewRepresentable {
+    var excludedLocalRectProvider: (() -> CGRect)? = nil
+    var isActive: Bool = true
     let onOutsideTouch: () -> Void
 
     func makeUIView(context: Context) -> ObserverView {
         let view = ObserverView()
         view.isUserInteractionEnabled = false
         view.backgroundColor = .clear
+        view.excludedLocalRectProvider = excludedLocalRectProvider
+        view.isObserverActive = isActive
         view.onOutsideTouch = onOutsideTouch
         return view
     }
 
     func updateUIView(_ uiView: ObserverView, context: Context) {
+        uiView.excludedLocalRectProvider = excludedLocalRectProvider
         uiView.onOutsideTouch = onOutsideTouch
+        uiView.isObserverActive = isActive
     }
 
     static func dismantleUIView(_ uiView: ObserverView, coordinator: ()) {
@@ -290,17 +309,20 @@ private struct OutsideWindowTouchObserver: UIViewRepresentable {
 
     @MainActor
     final class ObserverView: UIView, UIGestureRecognizerDelegate {
+        var excludedLocalRectProvider: (() -> CGRect)?
         var onOutsideTouch: (() -> Void)?
+        var isObserverActive = true {
+            didSet {
+                guard oldValue != isObserverActive else { return }
+                syncAttachment()
+            }
+        }
         private weak var attachedWindow: UIWindow?
         private var recognizer: OutsideTouchDismissRecognizer?
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if let window {
-                attach(to: window)
-            } else {
-                detach()
-            }
+            syncAttachment()
         }
 
         override func willMove(toWindow newWindow: UIWindow?) {
@@ -310,12 +332,22 @@ private struct OutsideWindowTouchObserver: UIViewRepresentable {
             }
         }
 
+        private func syncAttachment() {
+            if isObserverActive, let window {
+                attach(to: window)
+            } else {
+                detach()
+            }
+        }
+
         private func attach(to window: UIWindow) {
             if attachedWindow === window, recognizer != nil { return }
             detach()
             let gesture = OutsideTouchDismissRecognizer { [weak self] point, inWindow in
-                guard let self, self.window === inWindow else { return }
-                let cardRect = self.convert(self.bounds, to: inWindow)
+                guard let self, self.isObserverActive, self.window === inWindow else { return }
+                let localRect = self.excludedLocalRectProvider?() ?? self.bounds
+                guard !localRect.isEmpty else { return }
+                let cardRect = self.convert(localRect, to: inWindow)
                 guard !cardRect.isEmpty, !cardRect.contains(point) else { return }
                 self.onOutsideTouch?()
             }

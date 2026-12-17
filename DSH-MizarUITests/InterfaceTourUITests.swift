@@ -163,15 +163,23 @@ final class InterfaceTourUITests: AppFlowTestBase {
             app.buttons["sidebar.settings"].coordinate(
                 withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5),
             ).tap()
+            if app.buttons["sidebar.settings.open"].waitForExistence(timeout: 2) {
+                app.buttons["sidebar.settings.open"].tap()
+            }
             if app.buttons["settings.done"].waitForExistence(timeout: 4) { return }
 
-            let balanceDone = app.buttons["balance.done"]
-            if balanceDone.exists, balanceDone.isHittable {
+            let balancePanel = app.descendants(matching: .any)["balance.panel"]
+            if balancePanel.exists {
                 attachScreenshot(of: app, named: "interface-tour-settings-balance-misfire")
-                balanceDone.tap()
+                let workspaces = app.staticTexts["Workspaces"]
+                if workspaces.exists, workspaces.isHittable {
+                    workspaces.tap()
+                } else {
+                    app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.16)).tap()
+                }
                 let closed = XCTNSPredicateExpectation(
-                    predicate: NSPredicate(format: "exists == false OR hittable == false"),
-                    object: balanceDone,
+                    predicate: NSPredicate(format: "exists == false"),
+                    object: balancePanel,
                 )
                 if XCTWaiter().wait(for: [closed], timeout: 5) != .completed {
                     XCTFail("the accidental Balance panel did not close")

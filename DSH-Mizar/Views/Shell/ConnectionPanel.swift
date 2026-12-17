@@ -25,10 +25,11 @@ import MizarKit
 
 struct ConnectionPanel: View {
     @Environment(AppModel.self) private var model
+    var width: CGFloat? = 320
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 16) {
                 status(now: context.date)
                 latency
                 polling(now: context.date)
@@ -51,14 +52,16 @@ struct ConnectionPanel: View {
                         .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.glassProminent)
+                    .buttonBorderShape(.capsule)
                     .controlSize(.large)
                     .disabled(model.reconnecting)
                     .accessibilityIdentifier("connection.reconnect")
                     .transition(.rise)
                 }
             }
-            .padding(18)
-            .frame(width: 320)
+            .padding(16)
+            .frame(width: width)
+            .frame(maxWidth: width == nil ? .infinity : nil)
         }
         .animation(.mizarSmooth, value: model.isConnected)
         .task(id: model.isConnected) {
@@ -76,10 +79,8 @@ struct ConnectionPanel: View {
     // MARK: Status
 
     private func status(now: Date) -> some View {
-        HStack(spacing: 14) {
-            ConnectionDot(live: model.isConnected, size: 14)
-                .frame(width: 34, height: 34)
-                .background(.fill.tertiary, in: Circle())
+        HStack(alignment: .center, spacing: 10) {
+            ConnectionDot(live: model.isConnected, size: 10)
             VStack(alignment: .leading, spacing: 2) {
                 Text(statusTitle)
                     .font(.headline)
@@ -90,16 +91,14 @@ struct ConnectionPanel: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 8)
             if let since = model.connectedSince {
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text("Up for")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                    Text(TurnIndexFormat.spell(now.timeIntervalSince(since)))
-                        .font(.caption.monospacedDigit().weight(.semibold))
-                        .contentTransition(.numericText())
-                }
+                Text(TurnIndexFormat.spell(now.timeIntervalSince(since)))
+                    .font(.caption.monospacedDigit().weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .contentTransition(.numericText())
             }
         }
     }
@@ -158,46 +157,37 @@ struct ConnectionPanel: View {
     private var latency: some View {
         let samples = model.latencySamples
         let last = samples.last
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("Latency")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-                Spacer(minLength: 0)
+        let tint = last.map { quality($0).tint } ?? Color.secondary
+        return HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
                 // Always drawn, so the reading has one element to find it by:
                 // the verdict once there is a sample, "Measuring…" until then.
                 Text(last.map { quality($0).label } ?? String(localized: "Measuring…"))
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(last.map { quality($0).tint } ?? Color.secondary)
+                    .foregroundStyle(tint)
+                    .lineLimit(1)
                     .contentTransition(.opacity)
                     .accessibilityIdentifier("connection.latency")
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text(last.map { "\(Int($0.rounded()))" } ?? "—")
+                        .font(.system(size: 36, weight: .bold, design: .rounded).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                        .layoutPriority(1)
+                        .contentTransition(.numericText())
+                        .animation(Motion.pick(.mizarSnappy), value: last.map { Int($0) })
+                    Text("ms")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                }
             }
-            HStack(alignment: .lastTextBaseline, spacing: 3) {
-                // One line, whatever the reading is. Three digits plus the
-                // Chinese unit -- "毫秒" is twice the width of "ms" -- used to
-                // be squeezed onto two lines the moment a relay's latency
-                // crossed 100 ms: the number is a value, and a value split
-                // between two lines is a different number. The reading keeps
-                // its width (it is the answer); the unit gives way first.
-                Text(last.map { "\(Int($0.rounded()))" } ?? "—")
-                    .font(.system(size: 34, weight: .bold, design: .rounded).monospacedDigit())
-                    .lineLimit(1)
-                    .layoutPriority(1)
-                    .contentTransition(.numericText())
-                    .animation(.mizarSnappy, value: last.map { Int($0) })
-                Text("ms")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                Spacer(minLength: 8)
-                LatencyTrace(samples: samples, tint: last.map { quality($0).tint } ?? .secondary)
-                    .frame(width: 140, height: 38)
-            }
+            Spacer(minLength: 8)
+            LatencyTrace(samples: samples, tint: tint)
+                .frame(minWidth: 96, idealWidth: 128, maxWidth: 148)
+                .frame(height: 42)
         }
-        .padding(14)
-        .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
     }
 
     private func quality(_ milliseconds: Double) -> (label: String, tint: Color) {
@@ -213,69 +203,59 @@ struct ConnectionPanel: View {
 
     private func polling(now: Date) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Keeping current")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .textCase(.uppercase)
+            Rectangle()
+                .fill(.primary.opacity(0.12))
+                .frame(height: 0.5)
 
-            row {
-                if model.runningPollIsActive {
-                    PollDial(fraction: nextTickFraction(now: now))
-                } else {
-                    Image(systemName: "pause.circle")
-                        .foregroundStyle(.tertiary)
-                }
-            } title: {
-                Text(model.runningPollIsActive ? "Following the running turn" : "Running-turn poll is idle")
-            } detail: {
-                Text(pollDetail(now: now))
+            HStack(alignment: .center, spacing: 8) {
+                pollMark(now: now)
+                Text(pollSummary(now: now))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
                     .contentTransition(.numericText())
                     .accessibilityIdentifier("connection.poll")
-            }
-
-            row {
-                Image(systemName: model.listensForHostEvents ? "dot.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash")
-                    .foregroundStyle(model.listensForHostEvents ? Theme.accentText : Color.secondary)
-                    .symbolEffect(.variableColor.iterative, options: .repeat(.continuous), isActive: model.listensForHostEvents)
-            } title: {
-                Text(model.listensForHostEvents ? "Live updates from the computer" : "Not receiving live updates")
-            } detail: {
-                Text(String(format: String(localized: "Requests re-checked every %lld s as a fallback"), seconds(model.interactionFallbackInterval)))
+                Spacer(minLength: 0)
             }
 
             if model.runningPollFailures > 0 {
-                row {
+                HStack(alignment: .center, spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
                         .foregroundStyle(Theme.waiting)
-                } title: {
-                    Text(String(format: String(localized: "%lld reads in a row did not land"), model.runningPollFailures))
-                } detail: {
-                    Text("The socket is rebuilt after two.")
-                }
-                .transition(.rise)
-            }
-        }
-        .animation(.mizarSmooth, value: model.runningPollIsActive)
-        .animation(.mizarSmooth, value: model.runningPollFailures)
-    }
-
-    private func row<Icon: View, Title: View, Detail: View>(
-        @ViewBuilder icon: () -> Icon,
-        @ViewBuilder title: () -> Title,
-        @ViewBuilder detail: () -> Detail,
-    ) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            icon()
-                .font(.body)
-                .frame(width: 24, height: 24)
-            VStack(alignment: .leading, spacing: 2) {
-                title()
-                    .font(.subheadline.weight(.medium))
-                detail()
+                    Text(String(
+                        format: String(localized: "%lld reads in a row did not land"),
+                        model.runningPollFailures,
+                    ))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+                    Spacer(minLength: 0)
+                }
+                .transition(.opacity)
             }
-            Spacer(minLength: 0)
+        }
+        .animation(Motion.pick(.mizarSmooth), value: model.runningPollIsActive)
+        .animation(Motion.pick(.mizarSmooth), value: model.runningPollFailures)
+        .animation(Motion.pick(.mizarSmooth), value: model.listensForHostEvents)
+    }
+
+    @ViewBuilder
+    private func pollMark(now: Date) -> some View {
+        if model.runningPollIsActive {
+            PollDial(fraction: nextTickFraction(now: now), size: 16)
+        } else if model.listensForHostEvents {
+            Image(systemName: "dot.radiowaves.left.and.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 16, height: 16)
+        } else {
+            Image(systemName: "clock")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                .frame(width: 16, height: 16)
         }
     }
 
@@ -289,35 +269,41 @@ struct ConnectionPanel: View {
         return min(1, max(0, now.timeIntervalSince(last) / max(1, interval)))
     }
 
-    private func pollDetail(now: Date) -> String {
+    /// One line. The interval is always in it: a LAN link and a relay link are
+    /// told apart by that number, and a sentence that drops it hides the cadence.
+    private func pollSummary(now: Date) -> String {
         let interval = seconds(model.runningPollInterval)
-        guard model.runningPollIsActive else {
-            return String(format: String(localized: "Starts by itself when a turn runs, every %lld s"), interval)
+        if model.runningPollIsActive {
+            guard let last = model.lastPollTickAt else {
+                return String(format: String(localized: "Live sync · every %lld s"), interval)
+            }
+            let next = max(0, interval - Int(now.timeIntervalSince(last)))
+            return String(format: String(localized: "Live sync · every %lld s · next in %lld s"), interval, next)
         }
-        guard let last = model.lastPollTickAt else {
-            return String(format: String(localized: "Every %lld s · first read soon"), interval)
+        if model.listensForHostEvents {
+            return String(format: String(localized: "Live updates · every %lld s"), interval)
         }
-        let next = max(0, interval - Int(now.timeIntervalSince(last)))
-        return String(format: String(localized: "Every %lld s · next read in %lld s"), interval, next)
+        return String(format: String(localized: "While a turn runs · every %lld s"), interval)
     }
 }
 
 /// A dial that fills towards the poll's next read.
 private struct PollDial: View {
     let fraction: Double
+    var size: CGFloat = 16
 
     var body: some View {
         ZStack {
             Circle()
-                .stroke(.secondary.opacity(0.2), lineWidth: 2.5)
+                .stroke(.secondary.opacity(0.2), lineWidth: 1.5)
             Circle()
                 .trim(from: 0, to: fraction)
-                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .animation(.linear(duration: 1), value: fraction)
-            MizarRing(ink: 13, motion: .running)
+            MizarRing(ink: size * 0.62, motion: .running)
         }
-        .frame(width: 20, height: 20)
+        .frame(width: size, height: size)
     }
 }
 
@@ -353,7 +339,7 @@ private struct LatencyTrace: View {
                 startPoint: .zero,
                 endPoint: CGPoint(x: 0, y: size.height),
             ))
-            context.stroke(line, with: .color(tint), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+            context.stroke(line, with: .color(tint), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
             if let last = points.last {
                 context.fill(Path(ellipseIn: CGRect(x: last.x - 3, y: last.y - 3, width: 6, height: 6)), with: .color(tint))
             }

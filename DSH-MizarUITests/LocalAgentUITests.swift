@@ -159,6 +159,16 @@ final class LocalAgentUITests: AppFlowTestBase {
         // before the workspace button can be tapped.
         openSidebar(app)
 
+        let newSession = app.buttons["sessions.new"]
+        expect(newSession, "there is no way to create a session")
+        let sessionMatches = app.buttons.matching(identifier: "sessions.new")
+        var sessionTarget = newSession
+        for index in 0..<min(sessionMatches.count, 4) {
+            let candidate = sessionMatches.element(boundBy: index)
+            if candidate.isHittable { sessionTarget = candidate }
+        }
+        sessionTarget.tap()
+
         let newWorkspace = app.buttons["sessions.newWorkspace"]
         expect(newWorkspace, "there is no way to create a workspace")
         // The drawer's leading edge can leave the button's accessibility frame

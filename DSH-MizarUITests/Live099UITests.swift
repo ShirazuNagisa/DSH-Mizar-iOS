@@ -110,7 +110,12 @@ final class Live099UITests: XCTestCase {
         XCTAssertTrue(gear.waitForExistence(timeout: Self.patience), "the sidebar has no settings button")
         for _ in 0..<3 {
             if app.buttons["settings.done"].exists { break }
-            if gear.isHittable { gear.tap() }
+            if gear.isHittable {
+                gear.tap()
+                if app.buttons["sidebar.settings.open"].waitForExistence(timeout: 2) {
+                    app.buttons["sidebar.settings.open"].tap()
+                }
+            }
             _ = app.buttons["settings.done"].waitForExistence(timeout: 4)
         }
         XCTAssertTrue(app.buttons["settings.done"].exists, "the settings window did not open")

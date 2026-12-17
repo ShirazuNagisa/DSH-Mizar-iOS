@@ -4,8 +4,8 @@
 //
 //  The computer's sessions, grouped the way DSH groups them.
 //
-//  Top to bottom: the computer's name and a refresh, a search field, "New session",
-//  then one row per workspace. Workspaces start folded -- a list of five
+//  Top to bottom: the computer's name and a refresh, the agent, a search field
+//  with the new-session button, then one row per workspace. Workspaces start folded -- a list of five
 //  workspaces each holding a dozen sessions is not a list anybody can read --
 //  and open with a tap, their sessions rising into place one after another. The
 //  workspace holding the session on screen opens by itself, so the operator can
@@ -41,36 +41,50 @@ struct SidebarView: View {
     /// Which small window is out of which control. One at a time, as the
     /// system's own are.
     @State private var showingComputers = false
-    @State private var showingSync = false
-    /// Whether the "cannot reach the desktop" note is out.
-    @State private var showingUnreachable = false
-    @State private var showingNewSession = false
-    @State private var showingNewWorkspace = false
-    /// Whether the agent capsule has grown into its card of agents.
-    @State private var showingAgentPicker = false
-    /// Where the row's invisible copy of the agent capsule is, in global
-    /// coordinates: the overlay draws the real one there.
-    @State private var agentCapsuleFrame: CGRect = .zero
-    @State private var showingConnection = false
-    @State private var showingSettings = false
+    /// Isolated store driving both `SidebarMorphOverlay` and `AgentSwitcherOverlay`.
+    @State private var morph = SidebarMorphStore()
+    /// Presented settings or account sheet, opened from the settings morph menu
+    /// or a deep-link banner request.
+    @State private var settingsSheet: SidebarSheetDestination?
+    @State private var settingsAnimationToken = 0
+    @AppStorage(ComposerStyle.storageKey) private var storedDesignStyle: ComposerStyle = .appleDesign
+    @Environment(\.composerStyleOverride) private var composerStyleOverride
+    /// Tests inject ``composerStyleOverride``. Production reads the setting.
+    private var designStyle: ComposerStyle { composerStyleOverride ?? storedDesignStyle }
 
     private static let pageSize = 10
 
     var body: some View {
+        Group {
+            if designStyle == .classic {
+                ClassicSidebarView()
+            } else {
+                appleSidebar
+            }
+        }
+        // A card grown out of one drawing has no anchor in the other. Put every
+        // morph away in the same update that swaps the chrome.
+        .onChange(of: designStyle) { _, _ in
+            morph.collapseAll()
+        }
+    }
+
+    /// The 16pt Liquid Glass sidebar. Classic is ``ClassicSidebarView``.
+    private var appleSidebar: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                newSession
-                    .padding(.top, 6)
                 workspaces()
-                    .padding(.top, 22)
+                    .padding(.top, 16)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 16)
             .padding(.bottom, 24)
         }
         .scrollDismissesKeyboard(.immediately)
         .scrollIndicators(.hidden)
         .onScrollPhaseChange { _, phase in
-            if phase != .idle { collapseAgentPicker() }
+            if phase != .idle {
+                morph.collapseAll()
+            }
         }
         // A pull is the operator asking "is it still there", and the first half
         // of that answer is which way there is: the model scans the local network
@@ -83,45 +97,73 @@ struct SidebarView: View {
             pinned
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            SidebarFooter(showingConnection: $showingConnection, showingSettings: $showingSettings)
+            SidebarFooter(morph: morph)
         }
         .scrollEdgeEffectStyle(.soft, for: .vertical)
         .background(Theme.sidebarBackground)
-        // The agent capsule and the card it grows into float over everything
-        // else in the sidebar; see `AgentSwitcherOverlay`.
+        // The agent capsule and the sidebar's morph cards live in an isolated
+        // overlay host so `SidebarView.body` never re-evaluates on open/close.
         .overlay {
-            if let target = switchableAgent, agentCapsuleFrame != .zero {
-                AgentSwitcherOverlay(
-                    target: target,
-                    capsuleFrame: agentCapsuleFrame,
-                    isExpanded: $showingAgentPicker,
+            SidebarOverlaysHost(
+                morph: morph,
+                switchableAgent: switchableAgent,
+                refreshing: refreshing,
+                connectionStatus: SidebarConnectionCopy.status(for: model),
+                connectionRoute: SidebarConnectionCopy.route(for: model),
+                onTapRefresh: handleRefreshTap,
+                onOpenAccount: { morph.collapse { openAccountSheet() } },
+                onOpenSettings: { morph.collapse { openSettingsSheet(topic: nil) } },
+            )
+        }
+        .background {
+            SidebarMorphLifecycleBridge(
+                morph: morph,
+                shell: shell,
+                agentTarget: model.agentTarget,
+                switchableAgentGone: switchableAgent == nil,
+                searching: searching,
+                showingComputers: showingComputers,
+                settingsPresented: settingsSheet != nil,
+                scenePhase: scenePhase,
+            )
+        }
+        // Reported to the shell so the preview sheet does not try to come
+        // up on top of this one: two sheets from two hosting roots are two
+        // windows the system will not stack.
+        .onChange(of: settingsSheet != nil) { _, presented in
+            shell.settingsPresented = presented
+        }
+        .sheet(item: $settingsSheet) { destination in
+            switch destination {
+            case .account(let token):
+                NavigationStack {
+                    AccountScreen(onDone: { settingsSheet = nil })
+                }
+                .id(token)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+            case .settings(let token, let topic):
+                SettingsView(
+                    onDone: { settingsSheet = nil },
+                    animationToken: token,
+                    initialTopic: topic,
                 )
+                // One identity per request: a banner that asks for a page
+                // while the sheet is already open must land on that page,
+                // and a fresh stack is the smallest way to say so.
+                .id(token)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
             }
         }
-        // The card is about the agent on screen and the sidebar where it
-        // opened: any focus loss, scroll, drawer motion, competing window or
-        // app deactivation puts it away cleanly.
-        .onChange(of: model.agentTarget) { _, _ in collapseAgentPicker() }
-        .onChange(of: switchableAgent == nil) { _, gone in
-            if gone { collapseAgentPicker() }
-        }
-        .onChange(of: shell.isDragging) { _, dragging in
-            if dragging { collapseAgentPicker() }
-        }
-        .onChange(of: shell.settledOpen) { _, open in
-            if !open { collapseAgentPicker() }
-        }
-        .onChange(of: shell.pinnedVisible) { _, visible in
-            if !visible { collapseAgentPicker() }
-        }
-        .onChange(of: searching) { _, focused in
-            if focused { collapseAgentPicker() }
-        }
-        .onChange(of: otherSidebarSurfacePresented) { _, presented in
-            if presented { collapseAgentPicker() }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active { collapseAgentPicker() }
+        // The gear is not the only way in any more: a banner's button can
+        // ask for one page, and this is what turns that request into the
+        // sheet the operator sees.
+        .onChange(of: model.settingsRequest) { _, request in
+            guard let request else { return }
+            morph.collapseAll()
+            openSettingsSheet(topic: request.topic)
+            model.consumeSettingsRequest()
         }
         .onChange(of: model.selectedSessionId, initial: true) { _, selected in
             revealSelection(selected)
@@ -141,16 +183,14 @@ struct SidebarView: View {
 
     /// What stays at the top while the list moves.
     private var pinned: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 8) {
             header
-                .padding(.horizontal, 8)
-                .padding(.top, 6)
             agentRow
             search
-                .padding(.top, 12)
-                .padding(.bottom, 10)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
     }
 
     // MARK: - Header
@@ -159,29 +199,8 @@ struct SidebarView: View {
         HStack(alignment: .center, spacing: 12) {
             computerButton
             Spacer(minLength: 0)
-            Button {
-                // No socket, no pass: the note says so where the button is,
-                // rather than opening a window that would never fill.
-                guard model.isConnected else {
-                    showingUnreachable = true
-                    return
-                }
-                // The window first, whatever else happens. A pass already on the
-                // socket cannot be started a second time, and a tap on the button
-                // that started it is how the operator gets its window back after
-                // putting it away -- the one tap that used to do nothing at all.
-                showingSync = true
-                guard !model.isSyncing else { return }
-                Task {
-                    await model.syncAllConversations()
-                    // The same tap is a manual refresh for the command palette.
-                    // Forced, because a manual update is the operator saying
-                    // "now"; the first load has its own call and is not
-                    // duplicated here.
-                    await model.syncAgentSkills(force: true)
-                }
-            } label: {
-                GlassCircleLabel(size: 38) {
+            Button(action: handleRefreshTap) {
+                GlassCircleLabel(size: 40) {
                     RefreshGlyph.live(
                         running: refreshing,
                         // A manual pass has a count behind it; an automatic one
@@ -196,18 +215,11 @@ struct SidebarView: View {
             // is held down for as long as it runs: it says what is happening and
             // refuses a tap that could only be swallowed.
             .disabled(model.autoRefreshing && !model.isSyncing)
-            .accessibilityLabel(Text("Refresh"))
-            .accessibilityIdentifier("sessions.refresh")
-            .mizarPopover(isPresented: $showingSync) {
-                SyncProgressSheet()
-            }
-            // `.top`, not `.bottom`: the arrow edge names where the arrow sits,
-            // so `.bottom` puts the window *above* the button -- and this button
-            // is at the top of the screen, where the window is clipped by the
-            // safe area. That is what the note looked like: a sentence cut in
-            // half above the title bar.
-            .mizarPopover(isPresented: $showingUnreachable, arrowEdge: .top) {
-                RefreshUnreachableNote()
+            .modifier(PinnedMorphPlaceholder(store: morph, kind: .syncProgress))
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .global)
+            } action: { frame in
+                morph.updatePinnedFrame(.syncProgress, frame)
             }
         }
     }
@@ -235,8 +247,6 @@ struct SidebarView: View {
                 Spacer(minLength: 0)
                 LinkStatusBar(status: link)
             }
-            .padding(.horizontal, 8)
-            .padding(.top, 4)
         }
     }
 
@@ -260,7 +270,7 @@ struct SidebarView: View {
                     .onGeometryChange(for: CGRect.self) { proxy in
                         proxy.frame(in: .global)
                     } action: { frame in
-                        agentCapsuleFrame = frame
+                        morph.updateAgentCapsuleFrame(frame)
                     }
                     .interfaceTourAnchor(.agentSelector)
             } else {
@@ -277,15 +287,37 @@ struct SidebarView: View {
         }
     }
 
-    private func collapseAgentPicker() {
-        guard showingAgentPicker else { return }
-        withMizarAnimation(.mizarMorphOut) { showingAgentPicker = false }
+    private func handleRefreshTap() {
+        // No socket, no pass: the note says so where the button is,
+        // rather than opening a window that would never fill.
+        guard model.isConnected else {
+            morph.open(.refreshUnreachable)
+            return
+        }
+        // The window first, whatever else happens. A pass already on the
+        // socket cannot be started a second time, and a tap on the button
+        // that started it is how the operator gets its window back after
+        // putting it away -- the one tap that used to do nothing at all.
+        morph.open(.syncProgress)
+        guard !model.isSyncing else { return }
+        Task {
+            await model.syncAllConversations()
+            // The same tap is a manual refresh for the command palette.
+            // Forced, because a manual update is the operator saying
+            // "now"; the first load has its own call and is not
+            // duplicated here.
+            await model.syncAgentSkills(force: true)
+        }
     }
 
-    private var otherSidebarSurfacePresented: Bool {
-        showingComputers || showingSync || showingUnreachable
-            || showingNewSession || showingNewWorkspace
-            || showingConnection || showingSettings
+    private func openAccountSheet() {
+        settingsAnimationToken += 1
+        settingsSheet = .account(token: settingsAnimationToken)
+    }
+
+    private func openSettingsSheet(topic: SettingsTopic?) {
+        settingsAnimationToken += 1
+        settingsSheet = .settings(token: settingsAnimationToken, topic: topic)
     }
 
     /// The agent the capsule can switch away from: the same conditions under
@@ -323,17 +355,16 @@ struct SidebarView: View {
             HStack(spacing: 8) {
                 Text(headerTitle)
                     .font(.title2.weight(.bold))
+                    .tracking(-0.3)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                     .contentTransition(.opacity)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.caption.weight(.bold))
                     .foregroundStyle(.secondary)
                     .rotationEffect(.degrees(showingComputers ? 180 : 0))
-                    .frame(width: 22, height: 22)
-                    .background(.fill.tertiary, in: Circle())
-                    .animation(.mizarBouncy, value: showingComputers)
+                    .animation(Motion.pick(.mizarSnappy), value: showingComputers)
             }
             .contentShape(.rect)
         }
@@ -392,125 +423,53 @@ struct SidebarView: View {
 
     // MARK: - Search
 
+    /// Search, and the pinned + that grows into the create card. The two 40pt
+    /// circles — this one and the refresh above it — share a trailing edge.
     private var search: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.secondary)
-            TextField("Search sessions", text: $query)
-                .focused($searching)
-                .submitLabel(.search)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .accessibilityIdentifier("sidebar.search")
-            if !query.isEmpty {
-                Button {
-                    withMizarAnimation(.mizarSnappy) { query = "" }
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-                .transition(.pop)
-                .accessibilityLabel(Text("Clear search"))
-            }
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 42)
-        .liquidCapsule()
-        .animation(.mizarSnappy, value: query.isEmpty)
-    }
-
-    // MARK: - New session / new workspace
-
-    /// Two doors, side by side.
-    ///
-    /// Starting a session and starting a workspace used to be one button and a
-    /// menu, which read as one feature with a footnote: the workspace -- the
-    /// directory a project lives in -- is the thing an operator arrives with,
-    /// and a session is what they do inside it. Half the width each says they
-    /// are two decisions, and neither is buried behind a long press.
-    private var newSession: some View {
-        HStack(spacing: 8) {
-            newWorkButton
-            newSessionButton
-        }
-        .interfaceTourAnchor(.newControls)
-    }
-
-    /// Start a workspace: a directory on the computer, which DSH then lists.
-    private var newWorkButton: some View {
-        Button {
-            // Two different questions behind one button. A computer already has
-            // the directory and a session there is what makes it a workspace; the
-            // on-device agent owns its root, so here the workspace *is* the
-            // folder, and the sheet asks for a name rather than a path.
-            if model.isLocalAgentMode {
-                model.localWorkspacePresented = true
-            } else {
-                showingNewWorkspace = true
-            }
-        } label: {
             HStack(spacing: 8) {
-                Image(systemName: "folder.badge.plus")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.accentText)
-                Text("New workspace")
+                Image(systemName: "magnifyingglass")
                     .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
-            .frame(maxWidth: .infinity)
-            .frame(height: 48)
-            .contentShape(.rect)
-            .liquidSurface(in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous), interactive: true)
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("sessions.newWorkspace")
-        .accessibilityValue(model.localWorkspacePresented ? "presented" : "closed")
-        .mizarPopover(isPresented: $showingNewWorkspace) {
-            NewWorkspaceView()
-        }
-    }
-
-    /// Start a session, in any of the workspaces the computer has.
-    private var newSessionButton: some View {
-        Button { showingNewSession = true } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "square.and.pencil")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.accentText)
-                Text("New session")
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
-            .frame(maxWidth: .infinity)
-            .frame(height: 48)
-            .contentShape(.rect)
-            .liquidSurface(in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous), interactive: true)
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("sessions.new")
-        .mizarPopover(isPresented: $showingNewSession) {
-            NewSessionView()
-                .frame(width: PopoverSize.compact.width, height: 440)
-        }
-        // Long-press goes straight to a workspace, for the operator who already
-        // knows where the work is.
-        .contextMenu {
-            ForEach(model.workspaceChoices) { workspace in
-                Button {
-                    Task { await model.createSession(cwd: workspace.path) }
-                } label: {
-                    Label(workspace.title, systemImage: "folder")
+                    .foregroundStyle(.secondary)
+                TextField("Search sessions", text: $query)
+                    .focused($searching)
+                    .submitLabel(.search)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .accessibilityIdentifier("sidebar.search")
+                if !query.isEmpty {
+                    Button {
+                        withMizarAnimation(.mizarSnappy) { query = "" }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .transition(.pop)
+                    .accessibilityLabel(Text("Clear search"))
                 }
             }
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity)
+            .frame(height: 40)
+            .liquidCapsule()
+
+            SidebarNewSessionButtonChrome {
+                morph.open(.newSession)
+            } label: {
+                GlassCircleLabel(size: 40) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 17, weight: .semibold))
+                }
+            }
+            .modifier(PinnedMorphPlaceholder(store: morph, kind: .newSession))
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .global)
+            } action: { frame in
+                morph.updatePinnedFrame(.newSession, frame)
+            }
         }
+        .animation(Motion.pick(.mizarSnappy), value: query.isEmpty)
     }
 
     // MARK: - Workspaces
@@ -657,167 +616,28 @@ enum SessionTitle {
 
 // MARK: - Footer
 
-/// How the phone is reaching the computer, and the way to the settings.
-private struct SidebarFooter: View {
-    @Binding var showingConnection: Bool
-    @Binding var showingSettings: Bool
-    /// Bumped on every open so the header's icon starts a fresh load rather
-    /// than finishing behind the sheet presentation.
-    @State private var settingsAnimationToken = 0
-    /// The shelf a banner (or anything else outside the sheet) asked to open.
-    @State private var settingsInitialTopic: SettingsTopic?
-    @State private var showingBalance = false
-    @Environment(AppModel.self) private var model
-    /// Whether another window is out, reported to the shell.
-    @Environment(ShellState.self) private var shell
+private enum SidebarSheetDestination: Identifiable {
+    case settings(token: Int, topic: SettingsTopic?)
+    case account(token: Int)
 
-    var body: some View {
-        HStack(spacing: 8) {
-            Button {
-                showingConnection = true
-            } label: {
-                HStack(spacing: 7) {
-                    ConnectionDot(live: model.isConnected)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(status)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                            .contentTransition(.opacity)
-                        Text(route)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    .layoutPriority(1)
-                    Spacer(minLength: 4)
-                    if model.runningPollIsActive {
-                        // The poll is up: something is running and the phone is
-                        // following it.
-                        MizarRing(ink: 14, motion: .running)
-                            .transition(.pop)
-                    }
-                    Image(systemName: "chevron.up")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(showingConnection ? 180 : 0))
-                        .animation(.mizarBouncy, value: showingConnection)
-                }
-                .padding(.horizontal, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: 54)
-                .contentShape(.capsule)
-                .liquidCapsule(interactive: true)
-            }
-            .buttonStyle(.plain)
-            .frame(maxWidth: .infinity)
-            // One label for the whole capsule: a button is one accessibility
-            // element, so the route drawn under the status is not separately
-            // voiced and would otherwise be left out of it. The route goes into
-            // the catalogue's existing `Connection, %@` sentence rather than a
-            // second format argument -- both halves are already localised
-            // words, and a new key for the same sentence would be one more
-            // translation nobody needs.
-            .accessibilityLabel(Text(String(
-                format: String(localized: "Connection, %@"),
-                "\(status), \(route)",
-            )))
-            .accessibilityIdentifier("sidebar.connection")
-            .mizarPopover(isPresented: $showingConnection, arrowEdge: .bottom) {
-                ConnectionPanel()
-            }
-
-            // The balance is a DSH account fact. On Claude/Codex the capsule
-            // takes the space instead, so the footer is one full-width status
-            // control rather than a status plus an empty wallet button.
-            if model.agentTarget?.engine == .dsh {
-                Button {
-                    showingBalance = true
-                } label: {
-                    GlassCircleLabel(size: 54) {
-                        Text("¥")
-                            .font(.system(size: 23, weight: .medium))
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("balance.title"))
-                .accessibilityIdentifier("sidebar.balance")
-                .mizarPopover(isPresented: $showingBalance, arrowEdge: .bottom) {
-                    BalanceView()
-                }
-            }
-
-            Button {
-                settingsAnimationToken += 1
-                showingSettings = true
-            } label: {
-                // Signed in, the button is the account's avatar: who is signed
-                // in is the first thing settings answers, and the gear can say
-                // it without opening anything. Signed out, it stays a gear.
-                if model.account.isLoggedIn {
-                    AccountAvatarView(user: model.account.user, image: model.account.customAvatar, size: 54)
-                } else {
-                    GlassCircleLabel(size: 54) {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: 19, weight: .medium))
-                            .rotationEffect(.degrees(showingSettings ? 60 : 0))
-                            .animation(.mizarBouncy, value: showingSettings)
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("Settings"))
-            .accessibilityIdentifier("sidebar.settings")
-            .interfaceTourAnchor(.settings)
-            // The one window that is a sheet rather than a popover: settings is
-            // a place, not a note about the button, and the system's own pages
-            // of this kind pull up as a card that leaves the screen behind it
-            // visible along the top.
-            // Reported to the shell so the preview sheet does not try to come
-            // up on top of this one: two sheets from two hosting roots are two
-            // windows the system will not stack.
-            .onChange(of: showingSettings) { _, presented in
-                shell.settingsPresented = presented
-            }
-            .sheet(isPresented: $showingSettings) {
-                SettingsView(
-                    onDone: { showingSettings = false },
-                    animationToken: settingsAnimationToken,
-                    initialTopic: settingsInitialTopic,
-                )
-                    // One identity per request: a banner that asks for a page
-                    // while the sheet is already open must land on that page,
-                    // and a fresh stack is the smallest way to say so.
-                    .id(settingsAnimationToken)
-                    .presentationDetents([.large])
-                    .presentationDragIndicator(.visible)
-            }
-            // The gear is not the only way in any more: a banner's button can
-            // ask for one page, and this is what turns that request into the
-            // sheet the operator sees.
-            .onChange(of: model.settingsRequest) { _, request in
-                guard let request else { return }
-                settingsInitialTopic = request.topic
-                settingsAnimationToken += 1
-                showingSettings = true
-                model.consumeSettingsRequest()
-            }
+    var id: Int {
+        switch self {
+        case .settings(let token, _), .account(let token):
+            token
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
-        .padding(.bottom, 4)
-        .animation(.mizarSmooth, value: model.isConnected)
-        .animation(.mizarSmooth, value: model.runningPollIsActive)
     }
+}
 
-    private var status: String {
+enum SidebarConnectionCopy {
+    @MainActor
+    static func status(for model: AppModel) -> String {
         if model.isConnected { return String(localized: "Connected") }
         if model.reconnecting { return String(localized: "Connecting…") }
         return String(localized: "Offline")
     }
 
-    private var route: String {
+    @MainActor
+    static func route(for model: AppModel) -> String {
         guard model.isConnected else {
             return model.hasStoredIndex ? String(localized: "Showing saved history") : String(localized: "Not reachable")
         }
@@ -841,6 +661,223 @@ private struct SidebarFooter: View {
         case .p2p: return String(localized: "P2P direct connection")
         case nil: return model.host?.authority ?? ""
         }
+    }
+
+    /// The one line the footer capsule draws. Connected, that is the route in
+    /// a few words, with the latest latency beside it when a reading exists.
+    /// Disconnected, it is the status itself — there is no second line to spare.
+    @MainActor
+    static func headline(for model: AppModel) -> String {
+        guard model.isConnected else {
+            if model.reconnecting { return String(localized: "Connecting…") }
+            return String(localized: "Offline")
+        }
+        var line = shortRoute(for: model)
+        if let sample = model.latencySamples.last {
+            line += " · \(Int(sample.rounded())) ms"
+        }
+        return line
+    }
+
+    /// A short name for the live route. The longer sentence stays on the
+    /// connection card, and in the capsule's accessibility label.
+    @MainActor
+    static func shortRoute(for model: AppModel) -> String {
+        if model.isLocalAgentMode { return String(localized: "On this device") }
+        if model.isLocalCommunication { return String(localized: "LAN") }
+        switch model.activeEndpoint {
+        case .relay(let baseURL):
+            return RelayTier.isSelfHosted(baseURL)
+                ? String(localized: "Self-hosted")
+                : String(localized: "Relay")
+        case .direct:
+            return String(localized: "Direct")
+        case .p2p:
+            return String(localized: "P2P")
+        case nil:
+            return String(localized: "Connected")
+        }
+    }
+}
+
+/// Hides a pinned layout placeholder once `SidebarMorphOverlay` owns its live
+/// interactive Liquid Glass control in the persistent `GlassEffectContainer`.
+private struct PinnedMorphPlaceholder: ViewModifier {
+    let store: SidebarMorphStore
+    let kind: SidebarMorphKind
+
+    func body(content: Content) -> some View {
+        let handedOff = store.pinnedFrames[kind] != nil
+        content
+            .opacity(handedOff ? 0 : 1)
+            .allowsHitTesting(!handedOff)
+            .accessibilityHidden(handedOff)
+    }
+}
+
+/// How the phone is reaching the computer, and the way to the settings.
+///
+/// One 44pt rail: the connection capsule flexes, and the two circles stay
+/// 44×44 with 8pt between every control.
+private struct SidebarFooter: View {
+    let morph: SidebarMorphStore
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button {
+                morph.open(.connection)
+            } label: {
+                SidebarConnectionLabel(
+                    isConnected: model.isConnected,
+                    headline: SidebarConnectionCopy.headline(for: model),
+                    runningPollIsActive: model.runningPollIsActive,
+                    isExpanded: false,
+                )
+                .liquidCapsule(interactive: true)
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity)
+            .modifier(PinnedMorphPlaceholder(store: morph, kind: .connection))
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .global)
+            } action: { frame in
+                morph.updatePinnedFrame(.connection, frame)
+            }
+
+            // The balance is a DSH account fact. On Claude/Codex the capsule
+            // takes the space instead, so the footer is one full-width status
+            // control rather than a status plus an empty wallet button.
+            if model.agentTarget?.engine == .dsh {
+                Button {
+                    morph.open(.balance)
+                } label: {
+                    GlassCircleLabel(size: 44) {
+                        Image(systemName: "yensign")
+                            .font(.system(size: 17, weight: .medium))
+                    }
+                }
+                .buttonStyle(.plain)
+                .modifier(PinnedMorphPlaceholder(store: morph, kind: .balance))
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .global)
+                } action: { frame in
+                    morph.updatePinnedFrame(.balance, frame)
+                }
+            }
+
+            Button {
+                morph.open(.settingsMenu)
+            } label: {
+                // Signed in, the button is the account's avatar inside a 3pt
+                // Liquid Glass ring. Signed out, it stays a gear.
+                if model.account.isLoggedIn {
+                    GlassAvatarLabel(
+                        user: model.account.user,
+                        image: model.account.customAvatar,
+                        size: 44,
+                        ringInset: 3,
+                    )
+                } else {
+                    GlassCircleLabel(size: 44) {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 17, weight: .medium))
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .modifier(PinnedMorphPlaceholder(store: morph, kind: .settingsMenu))
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .global)
+            } action: { frame in
+                morph.updatePinnedFrame(.settingsMenu, frame)
+            }
+            .interfaceTourAnchor(.settings)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+        .animation(Motion.pick(.mizarSmooth), value: model.isConnected)
+        .animation(Motion.pick(.mizarSmooth), value: model.runningPollIsActive)
+    }
+}
+
+/// Isolates overlay `.zIndex` coordination from `SidebarView.body` so opening
+/// or closing any card never re-evaluates the sidebar's scrolling workspace tree.
+private struct SidebarOverlaysHost: View {
+    let morph: SidebarMorphStore
+    let switchableAgent: AgentTarget?
+    let refreshing: Bool
+    let connectionStatus: String
+    let connectionRoute: String
+    let onTapRefresh: () -> Void
+    let onOpenAccount: () -> Void
+    let onOpenSettings: () -> Void
+
+    var body: some View {
+        ZStack {
+            if let target = switchableAgent {
+                AgentSwitcherOverlay(target: target, store: morph)
+                    .zIndex(morph.agentExpanded ? 20 : 10)
+            }
+            SidebarMorphOverlay(
+                store: morph,
+                refreshing: refreshing,
+                connectionStatus: connectionStatus,
+                connectionRoute: connectionRoute,
+                onTapRefresh: onTapRefresh,
+                onOpenAccount: onOpenAccount,
+                onOpenSettings: onOpenSettings,
+            )
+            .zIndex(morph.expandedKind != nil ? 20 : 10)
+        }
+    }
+}
+
+/// Observes shell/focus/scene transitions in a zero-size leaf view so
+/// `SidebarView.body` never registers dependencies on `SidebarMorphStore`.
+private struct SidebarMorphLifecycleBridge: View {
+    let morph: SidebarMorphStore
+    let shell: ShellState
+    let agentTarget: AgentTarget?
+    let switchableAgentGone: Bool
+    let searching: Bool
+    let showingComputers: Bool
+    let settingsPresented: Bool
+    let scenePhase: ScenePhase
+
+    var body: some View {
+        Color.clear
+            .onChange(of: agentTarget) { _, target in
+                morph.collapseAgentPicker()
+                if morph.expandedKind == .balance, target?.engine != .dsh {
+                    morph.collapse()
+                }
+            }
+            .onChange(of: switchableAgentGone) { _, gone in
+                if gone { morph.collapseAgentPicker() }
+            }
+            .onChange(of: shell.isDragging) { _, dragging in
+                if dragging { morph.collapseAll() }
+            }
+            .onChange(of: shell.settledOpen) { _, open in
+                if !open { morph.collapseAll() }
+            }
+            .onChange(of: shell.pinnedVisible) { _, visible in
+                if !visible { morph.collapseAll() }
+            }
+            .onChange(of: searching) { _, focused in
+                if focused { morph.collapseAll() }
+            }
+            .onChange(of: showingComputers) { _, presented in
+                if presented { morph.collapseAll() }
+            }
+            .onChange(of: settingsPresented) { _, presented in
+                if presented { morph.collapseAll() }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { morph.collapseAll() }
+            }
     }
 }
 

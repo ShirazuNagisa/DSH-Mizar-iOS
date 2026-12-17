@@ -235,6 +235,9 @@ final class AppFlowLaunchTests: AppFlowTestBase {
         let settings = app.buttons["sidebar.settings"]
         waitForInteractiveButton(settings, failureMessage: "the settings control never became safe to tap")
         settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        if app.buttons["sidebar.settings.open"].waitForExistence(timeout: 2) {
+            app.buttons["sidebar.settings.open"].tap()
+        }
         XCTAssertTrue(
             app.buttons["settings.done"].waitForExistence(timeout: Self.patience),
             "the settings window did not open",
@@ -556,7 +559,7 @@ final class AppFlowLaunchTests: AppFlowTestBase {
         refresh.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 
         XCTAssertTrue(
-            app.buttons["sync.done"].waitForExistence(timeout: Self.patience),
+            app.descendants(matching: .any)["sync.panel"].waitForExistence(timeout: Self.patience),
             "tapping refresh did not show the progress window",
         )
         // The window is the point: it says how far along, and how much longer.
@@ -576,7 +579,7 @@ final class AppFlowLaunchTests: AppFlowTestBase {
                 "the progress window neither estimated the remaining download nor said the stored history was up to date",
             )
         }
-        app.buttons["sync.done"].tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72)).tap()
     }
 
     /// An unreachable computer does not take away what this phone already has.
@@ -739,8 +742,8 @@ final class AppFlowLaunchTests: AppFlowTestBase {
             unrelatedReadsBefore,
             "the catalog re-read a body whose content revision did not change",
         )
-        if catalogued.buttons["sync.done"].waitForExistence(timeout: 2) {
-            catalogued.buttons["sync.done"].tap()
+        if catalogued.descendants(matching: .any)["sync.panel"].exists {
+            catalogued.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72)).tap()
         }
 
         let cataloguedTarget = catalogued.buttons["session.live.\(targetId)"]
@@ -852,7 +855,7 @@ final class AppFlowLaunchTests: AppFlowTestBase {
             "tapping refresh against an unreachable computer said nothing",
         )
         XCTAssertFalse(
-            app.buttons["sync.done"].waitForExistence(timeout: 2),
+            app.descendants(matching: .any)["sync.panel"].waitForExistence(timeout: 2),
             "a refresh with no socket opened a progress window anyway",
         )
         // Anywhere else puts the note away: it is a sentence, not a decision.

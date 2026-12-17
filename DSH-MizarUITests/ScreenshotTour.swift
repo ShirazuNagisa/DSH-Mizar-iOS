@@ -187,6 +187,9 @@ final class ScreenshotTour: XCTestCase {
             for _ in 0..<3 {
                 settled(app.buttons["sidebar.settings"])
                 app.buttons["sidebar.settings"].tap()
+                if app.buttons["sidebar.settings.open"].waitForExistence(timeout: 2) {
+                    app.buttons["sidebar.settings.open"].tap()
+                }
                 if app.buttons["settings.done"].waitForExistence(timeout: 4) { break }
             }
             shoot("08-settings\(suffix)")
@@ -503,11 +506,29 @@ final class ScreenshotTour: XCTestCase {
     /// Put away whatever small window is out, the way a person would: a tap
     /// outside it.
     private func dismissWindow(_ app: XCUIApplication) {
+        if dismissMorphCard(in: app) {
+            Thread.sleep(forTimeInterval: 0.6)
+            return
+        }
         let region = app.otherElements["PopoverDismissRegion"]
         if region.waitForExistence(timeout: 2) {
             region.tap()
         }
         Thread.sleep(forTimeInterval: 0.6)
+    }
+
+    /// Morph cards have no popover dismiss region. A tap in the sidebar, on the
+    /// opposite side from the card, collapses them.
+    private func dismissMorphCard(in app: XCUIApplication) -> Bool {
+        let top = app.descendants(matching: .any)["sync.panel"].exists
+            || app.buttons["sessions.newWorkspace"].exists
+            || app.staticTexts["refresh.unreachable"].exists
+        let bottom = app.descendants(matching: .any)["connection.panel"].exists
+            || app.descendants(matching: .any)["balance.panel"].exists
+            || app.buttons["sidebar.settings.menu"].exists
+        guard top || bottom else { return false }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: top ? 0.78 : 0.16)).tap()
+        return true
     }
 
     /// Every small window, out of the control that opens it, and the turn index.
@@ -529,6 +550,9 @@ final class ScreenshotTour: XCTestCase {
         shoot("w04-refresh", settle: 2)
         dismissWindow(app)
         app.buttons["sidebar.settings"].tap()
+        if app.buttons["sidebar.settings.open"].waitForExistence(timeout: 2) {
+            app.buttons["sidebar.settings.open"].tap()
+        }
         shoot("w05-settings")
         dismissWindow(app)
         app.terminate()

@@ -15,11 +15,11 @@ import SwiftUI
 ///     older plugin) -- the honest answer, and the one the layout has room for.
 struct BalanceView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private let controllerOverride: DeepSeekBalanceController?
     private let refreshOverride: (@MainActor () async -> Void)?
+    private let width: CGFloat?
     /// The last balance that did arrive, for its currency layout only.
     ///
     /// The controller drops a balance the moment a new query starts -- an amount
@@ -31,10 +31,12 @@ struct BalanceView: View {
     /// Internal offline-hosting seam. Default construction uses the live model unchanged.
     init(
         controller: DeepSeekBalanceController? = nil,
-        refresh: (@MainActor () async -> Void)? = nil
+        refresh: (@MainActor () async -> Void)? = nil,
+        width: CGFloat? = PopoverSize.compact.width,
     ) {
         controllerOverride = controller
         refreshOverride = refresh
+        self.width = width
     }
 
     private var controller: DeepSeekBalanceController { controllerOverride ?? model.deepSeekBalance }
@@ -48,20 +50,22 @@ struct BalanceView: View {
     }
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             header
             if dynamicTypeSize.isAccessibilitySize {
-                // Keep the window compact without clipping enlarged text or the
-                // top-up action. The header and its controls stay in place.
+                // Enlarged type and a 20-digit figure need room to scroll
+                // inside the card, not a second sheet.
                 ScrollView { detail }
+                    .scrollIndicators(.hidden)
                     .scrollBounceBehavior(.basedOnSize)
-                    .frame(height: 260)
+                    .frame(maxHeight: 520)
             } else {
                 detail
             }
         }
-        .padding(18)
-        .frame(width: PopoverSize.compact.width)
+        .padding(16)
+        .frame(width: width)
+        .frame(maxWidth: width == nil ? .infinity : nil)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("balance.panel")
         .task(id: model.balanceConnectionTag) { await refresh() }
@@ -72,57 +76,52 @@ struct BalanceView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .center, spacing: 8) {
             Text("balance.title")
-                .font(.headline)
-                .lineLimit(2)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
                 .minimumScaleFactor(0.75)
             Spacer(minLength: 0)
             Button {
+                guard !refreshDisabled else { return }
                 Task { await refresh() }
             } label: {
                 Image(systemName: "arrow.clockwise")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(width: 34, height: 34)
+                    .font(.system(size: 13, weight: .semibold))
+                    .symbolEffect(.rotate, options: .repeating, isActive: controller.state == .loading)
+                    .frame(width: 28, height: 28)
                     .background(.fill.tertiary, in: Circle())
                     .frame(width: 44, height: 44)
-                    .contentShape(.rect)
+                    .contentShape(.circle)
             }
             .buttonStyle(.plain)
             .disabled(refreshDisabled)
             .accessibilityLabel(Text("balance.refresh"))
             .accessibilityIdentifier("balance.refresh")
-
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 34, height: 34)
-                    .background(.fill.tertiary, in: Circle())
-                    .frame(width: 44, height: 44)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("Done"))
-            .accessibilityIdentifier("balance.done")
         }
     }
 
     private var detail: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("balance.explanation")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        let rows = walletRows
+        return VStack(alignment: .leading, spacing: 14) {
+            if let hero = rows.paid.first {
+                heroAmount(hero)
+            }
 
-            // Both cards, whatever the state: the finished page's shape is the
-            // page. Only the amount column changes.
-            let rows = walletRows
-            walletSection("balance.paid", rows: rows.paid)
-            if !rows.bonus.isEmpty {
-                walletSection("balance.bonus", rows: rows.bonus)
+            let extras = Array(rows.paid.dropFirst())
+            if !extras.isEmpty || !rows.bonus.isEmpty {
+                Rectangle()
+                    .fill(.primary.opacity(0.12))
+                    .frame(height: 0.5)
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(extras.enumerated()), id: \.element.currency) { _, row in
+                        compactRow(row, bonus: false)
+                    }
+                    ForEach(Array(rows.bonus.enumerated()), id: \.element.currency) { _, row in
+                        compactRow(row, bonus: true)
+                    }
+                }
             }
 
             // Said only when there is something to act on -- an old plugin, a
@@ -134,14 +133,11 @@ struct BalanceView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .transition(.rise)
+                    .transition(.opacity)
                     .accessibilityIdentifier("balance.status")
             }
 
-            // Always offered, and always in the same place: a top-up is a trip
-            // to DeepSeek's own page, which needs no balance to be read first.
             Button {
-                // Only this explicit user action opens the fixed official page.
                 openURL(DeepSeekBalance.topUpURL)
             } label: {
                 Label("balance.top-up", systemImage: "arrow.up.right.square")
@@ -149,64 +145,78 @@ struct BalanceView: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.glassProminent)
+            .buttonBorderShape(.capsule)
             .controlSize(.large)
             .accessibilityIdentifier("balance.topUp")
         }
     }
 
-    /// One wallet card: its title, then one row per currency.
-    ///
-    /// - Parameters:
-    ///   - title: the card's heading.
-    ///   - rows: the currencies to draw, with what each amount may say.
-    private func walletSection(_ title: LocalizedStringKey, rows: [WalletSlot]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
+    /// The first paid wallet, large enough to be the card.
+    private func heroAmount(_ row: WalletSlot) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(row.currency)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            VStack(spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.element.currency) { index, row in
-                    if index > 0 {
-                        Divider()
-                            .padding(.leading, 14)
-                    }
-                    LabeledContent(row.currency) {
-                        amount(row)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                }
-            }
-            .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+                .lineLimit(1)
+            amount(row, hero: true)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// What one row says about its amount.
+    /// A second currency, or a bonus wallet, in one quiet line.
+    private func compactRow(_ row: WalletSlot, bonus: Bool) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(row.currency)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                if bonus {
+                    Text("balance.bonus")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            amount(row, hero: false)
+        }
+        .padding(.vertical, 4)
+    }
+
+    /// What one wallet says about its amount.
     ///
-    /// The three shapes share one column, so the card does not re-lay out when
+    /// The three shapes share one height, so the card does not re-lay out when
     /// a figure arrives: a figure, a placeholder of the same height, or 未知.
-    ///
-    /// - Parameter row: the currency and its state.
-    /// - Returns: the trailing half of the row.
     @ViewBuilder
-    private func amount(_ row: WalletSlot) -> some View {
+    private func amount(_ row: WalletSlot, hero: Bool) -> some View {
         switch row.amount {
         case .value(let value):
             Text(Self.displayAmount(value))
-                .font(.body.weight(.semibold))
-                .monospacedDigit()
-                .multilineTextAlignment(.trailing)
+                .font(hero
+                    ? .system(size: 34, weight: .bold, design: .rounded).monospacedDigit()
+                    : .body.weight(.semibold).monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(hero ? 0.5 : 0.6)
+                .frame(maxWidth: hero ? .infinity : nil, alignment: hero ? .leading : .trailing)
+                .frame(minHeight: hero ? 44 : nil)
                 .textSelection(.enabled)
                 .contentTransition(.numericText())
                 .accessibilityIdentifier("balance.amount.\(row.currency)")
         case .loading:
-            AmountSkeleton()
+            AmountSkeleton(width: hero ? 168 : 64, height: hero ? 34 : 14)
+                .frame(maxWidth: hero ? .infinity : nil, alignment: .leading)
+                .frame(minHeight: hero ? 44 : nil, alignment: .leading)
                 .accessibilityLabel(Text("balance.loading"))
                 .accessibilityIdentifier("balance.loading.\(row.currency)")
         case .unknown:
             Text("Unknown")
-                .font(.body.weight(.semibold))
+                .font(hero
+                    ? .system(size: 34, weight: .bold, design: .rounded)
+                    : .body.weight(.semibold))
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .frame(minHeight: hero ? 44 : nil, alignment: .leading)
                 .accessibilityIdentifier("balance.unknown.\(row.currency)")
         }
     }
@@ -297,12 +307,14 @@ struct BalanceView: View {
 /// does not. Under Reduce Motion it holds still rather than pulsing -- the shape
 /// is the message, and the breath is only the reassurance.
 private struct AmountSkeleton: View {
+    var width: CGFloat = 64
+    var height: CGFloat = 14
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Capsule()
             .fill(.fill.secondary)
-            .frame(width: 64, height: 14)
+            .frame(width: width, height: height)
             .opacity(reduceMotion ? 0.7 : 1)
             .phaseAnimator([false, true], content: { bar, dim in
                 bar.opacity(dim && !reduceMotion ? 0.45 : 0.9)

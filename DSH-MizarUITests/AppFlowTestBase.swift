@@ -925,6 +925,9 @@ class AppFlowTestBase: XCTestCase {
             }
             guard gear.isHittable else { continue }
             gear.tap()
+            if app.buttons["sidebar.settings.open"].waitForExistence(timeout: 2) {
+                app.buttons["sidebar.settings.open"].tap()
+            }
             if app.buttons["settings.done"].waitForExistence(timeout: 4) { return }
         }
         let shot = XCTAttachment(screenshot: app.screenshot())

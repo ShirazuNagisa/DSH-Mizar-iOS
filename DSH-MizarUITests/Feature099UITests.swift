@@ -257,7 +257,12 @@ final class Feature099UITests: XCTestCase {
                 let opened = app.buttons["shell.sidebarToggle"]
                 if opened.exists, opened.isHittable { opened.tap() }
             }
-            if gear.isHittable { gear.tap() }
+            if gear.isHittable {
+                gear.tap()
+                if app.buttons["sidebar.settings.open"].waitForExistence(timeout: 2) {
+                    app.buttons["sidebar.settings.open"].tap()
+                }
+            }
             _ = app.buttons["settings.done"].waitForExistence(timeout: 4)
         }
         XCTAssertTrue(app.buttons["settings.done"].exists, "the settings window did not open")

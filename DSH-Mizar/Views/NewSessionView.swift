@@ -2,92 +2,140 @@
 //  NewSessionView.swift
 //  DSH-Mizar
 //
-//  Choosing where to work.
+//  The sidebar's create card: pick a workspace, or turn the same glass into
+//  the path field that makes a new one.
 //
-//  The list is the host's **workspaces**, not the directories its sessions have
-//  used. Those are different lists, and the difference is the whole report this
-//  file answers: deleting a workspace removes the host's registry entry and
-//  leaves the session log on disk, so a picker built out of working directories
-//  kept offering every workspace the operator had ever deleted — "手机app中有许多
-//  电脑端dsh已经删除的工作区".
-//
-//  A text field is kept alongside it for anywhere new: a picker that cannot
-//  reach a path is worse than no picker at all.
+//  One card, grown out of the pinned + button. A second window for "new
+//  workspace" would be the old modal again, so the path field replaces the
+//  list in place. The on-device agent still owns its folders, and that row
+//  hands off to its own sheet rather than asking for a remote path.
 //
 
+import MizarKit
 import SwiftUI
 
-struct NewSessionView: View {
+/// Workspace quick-pick, and the switch into ``NewWorkspaceView``.
+struct SidebarCreateCard: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    var maxCardHeight: CGFloat = 440
+    var onDismiss: () -> Void
 
-    @State private var path = ""
+    @State private var composing = false
     @State private var creating = false
 
+    private static let outerRadius: CGFloat = 28
+    private static let inset: CGFloat = 6
+    private var rowRadius: CGFloat { Theme.concentric(Self.outerRadius, inset: Self.inset) }
+
     var body: some View {
-        NavigationStack {
-            Form {
-                if !model.workspaceChoices.isEmpty {
-                    // "Workspaces", not "Recent": these are DSH's workspaces, not
-                    // a recency-ordered history of anything, and a heading that
-                    // says otherwise makes the operator wonder what happened to
-                    // the ones they deleted.
-                    Section("Workspaces") {
-                        ForEach(model.workspaceChoices) { workspace in
-                            Button {
-                                Task { await create(workspace.path) }
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(workspace.title)
-                                        .foregroundStyle(.primary)
-                                    Text(workspace.path)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.head)
-                                }
-                            }
-                            // On the row, not on a container: an identifier on a
-                            // container does not reach the accessibility tree,
-                            // so a test looking for it would report the screen
-                            // as empty while it is full.
-                            .accessibilityIdentifier("workspace.choice.\(workspace.path)")
-                        }
-                    }
-                }
-
-                // The on-device agent manages its own sandbox: `session.create`
-                // answers REMOTE_ERROR for any `cwd` but its workspace root, so
-                // the free-form field would be a field that cannot be used. The
-                // kernel's own workspace is the row above.
-                if !model.isLocalAgentMode {
-                    Section("Anywhere else") {
-                        TextField("/Users/you/projects/thing", text: $path)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .font(.body.monospaced())
-                    }
-
-                    Section {
-                        Button("Start session") {
-                            Task { await create(path.trimmingCharacters(in: .whitespacesAndNewlines)) }
-                        }
-                        .tint(Theme.accentText)
-                        .disabled(path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || creating)
-                    } footer: {
-                        Text("The host opens this directory and starts a session in it.")
-                    }
-                }
+        Group {
+            if composing {
+                NewWorkspaceView(
+                    onBack: { withMizarAnimation(.mizarSnappy) { composing = false } },
+                    onCreated: onDismiss,
+                )
+                .transition(.opacity)
+            } else {
+                picker
+                    .transition(.opacity)
             }
-            .navigationTitle("New session")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-            }
-            .disabled(creating)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .mizarFeedback(.impact(flexibility: .soft), trigger: composing)
+        .disabled(creating)
+    }
+
+    private var picker: some View {
+        let choices = model.workspaceChoices
+        let needsScroll = dynamicTypeSize.isAccessibilitySize || choices.count > 5
+        return VStack(spacing: 0) {
+            Group {
+                if needsScroll {
+                    ScrollView { rows(choices) }
+                        .scrollIndicators(.hidden)
+                        .scrollBounceBehavior(.basedOnSize)
+                        .frame(maxHeight: max(120, min(280, maxCardHeight - 64)))
+                } else {
+                    rows(choices)
+                }
+            }
+            .padding(Self.inset)
+
+            Rectangle()
+                .fill(.primary.opacity(0.12))
+                .frame(height: 0.5)
+                .padding(.horizontal, 12)
+
+            newWorkspaceRow
+                .padding(.horizontal, Self.inset)
+                .padding(.top, 2)
+                .padding(.bottom, Self.inset)
+        }
+    }
+
+    private func rows(_ choices: [WorkspaceChoice]) -> some View {
+        VStack(spacing: 2) {
+            ForEach(choices) { workspace in
+                Button {
+                    Task { await create(workspace.path) }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "folder")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(workspace.title)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(workspace.path)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(RoundedRectangle(cornerRadius: rowRadius, style: .continuous))
+                }
+                .buttonStyle(.pressable(scale: 0.98))
+                .accessibilityIdentifier("workspace.choice.\(workspace.path)")
+            }
+        }
+    }
+
+    private var newWorkspaceRow: some View {
+        Button {
+            if model.isLocalAgentMode {
+                onDismiss()
+                model.localWorkspacePresented = true
+            } else {
+                withMizarAnimation(.mizarSnappy) { composing = true }
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "folder.badge.plus")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(Theme.accentText)
+                    .frame(width: 22)
+                Text("New workspace")
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 40)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: rowRadius, style: .continuous))
+        }
+        .buttonStyle(.pressable(scale: 0.98))
+        .accessibilityIdentifier("sessions.newWorkspace")
+        .accessibilityValue(model.localWorkspacePresented ? "presented" : "closed")
     }
 
     private func create(_ cwd: String) async {
@@ -95,6 +143,6 @@ struct NewSessionView: View {
         creating = true
         _ = await model.createSession(cwd: cwd)
         creating = false
-        dismiss()
+        onDismiss()
     }
 }

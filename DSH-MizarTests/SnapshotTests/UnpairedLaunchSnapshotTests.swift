@@ -41,7 +41,12 @@ struct UnpairedLaunchSnapshotTests {
         )
         try AppSourceContract.expectIdentifiers(
             ["sessions.new"],
+            in: "DSH-Mizar/Views/Shell/SidebarMorphOverlay.swift",
+        )
+        try AppSourceContract.expectFragments(
+            ["SidebarNewSessionButtonChrome"],
             in: "DSH-Mizar/Views/Shell/Sidebar.swift",
+            describing: "pinned new-session control",
         )
 
         let snapshot = try SnapshotHarness.assertSnapshot(

@@ -431,6 +431,9 @@ final class AccountUITests: XCTestCase {
         let gear = app.buttons["sidebar.settings"]
         expect(gear, "there is no way to the settings")
         gear.tap()
+        if app.buttons["sidebar.settings.open"].waitForExistence(timeout: 2) {
+            app.buttons["sidebar.settings.open"].tap()
+        }
         expect(element("settings.account", in: app), "the settings screen has no account row")
     }
 
