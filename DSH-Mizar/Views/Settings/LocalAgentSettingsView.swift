@@ -28,10 +28,14 @@ struct LocalAgentSettingsView: View {
     /// redrawn whenever a switch above it moves.
     @State private var localAgentBytes: Int64?
     @State private var clearFailure: String?
+    @AppStorage(ComposerStyle.storageKey) private var designStyle: ComposerStyle = .appleDesign
 
     var body: some View {
         SettingsPage(title: "On-Device Agent (Experimental)", onDone: onDone) {
             List {
+                if designStyle == .appleDesign {
+                    SettingsFeatureHeader(topic: .localAgent)
+                }
                 Section {
                     NavigationLink {
                         LocalAgentModelsView(agent: model.localAgent) {
@@ -59,9 +63,13 @@ struct LocalAgentSettingsView: View {
                 } header: {
                     SettingsSectionHeader("On-Device Agent (Experimental)")
                 } footer: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("The on-device agent works only while this app is in the foreground. Leaving the app or locking the screen stops a running turn. It does not use the relay and does not consume account credits.")
-                        Text("Its workspaces are folders in this app's Documents directory: open the Files app, choose On My iPhone, then DSH-Mizar.")
+                    if designStyle == .appleDesign {
+                        Text("It runs only while the app is open, does not use the relay, and does not spend account credits.")
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("The on-device agent works only while this app is in the foreground. Leaving the app or locking the screen stops a running turn. It does not use the relay and does not consume account credits.")
+                            Text("Its workspaces are folders in this app's Documents directory: open the Files app, choose On My iPhone, then DSH-Mizar.")
+                        }
                     }
                 }
 

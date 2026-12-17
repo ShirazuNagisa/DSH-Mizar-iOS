@@ -32,10 +32,14 @@ struct FilesSettingsView: View {
     @State private var mizarSuccess = false
     /// Whether the safe rebuild confirmation is up.
     @State private var confirmingSessionRebuild = false
+    @AppStorage(ComposerStyle.storageKey) private var designStyle: ComposerStyle = .appleDesign
 
     var body: some View {
         SettingsPage(title: "Files & Cache", onDone: onDone) {
             List {
+                if designStyle == .appleDesign {
+                    SettingsFeatureHeader(topic: .files)
+                }
                 filesSection
                 sessionDataSection
             }
@@ -69,8 +73,9 @@ struct FilesSettingsView: View {
         } header: {
             SettingsSectionHeader("Files")
         } footer: {
-            Text(
-                String(
+            SettingsFootnote(
+                apple: "Cached files stay on this phone so a second look is local. Clearing them frees space.",
+                classic: String(
                     localized: "Files the model delivered, and pictures shown in answers, are kept on this phone so a second look does not send them again — and so they survive losing the computer. Clearing them frees the space; the next look reads them from the computer.",
                 ),
             )
@@ -141,8 +146,9 @@ struct FilesSettingsView: View {
         } header: {
             SettingsSectionHeader("Session data")
         } footer: {
-            Text(
-                String(
+            SettingsFootnote(
+                apple: "Current copies stay readable. A page is replaced only after it succeeds. Nothing on your computer changes.",
+                classic: String(
                     localized: "Current conversation copies stay readable while rebuilding. Successful pages replace their saved copy only after completion; failed pages keep their existing copy. Nothing on your computer changes.",
                 ),
             )

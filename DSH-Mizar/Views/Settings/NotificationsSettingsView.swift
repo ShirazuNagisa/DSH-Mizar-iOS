@@ -28,10 +28,14 @@ struct NotificationsSettingsView: View {
     @State private var permission: NotificationPermission?
     /// The one switch every haptic in the app answers to.
     @AppStorage(Haptics.storageKey) private var hapticsEnabled = true
+    @AppStorage(ComposerStyle.storageKey) private var designStyle: ComposerStyle = .appleDesign
 
     var body: some View {
         SettingsPage(title: "Notifications & Live Activity", onDone: onDone) {
             List {
+                if designStyle == .appleDesign {
+                    SettingsFeatureHeader(topic: .notifications)
+                }
                 notificationKindsSection
                 liveActivitySection
                 feelSection
@@ -69,9 +73,11 @@ struct NotificationsSettingsView: View {
             // in one piece: `Text` given a concatenation of literals resolves to
             // the `StringProtocol` overload, which is not localized -- and a
             // Chinese screen with an English paragraph in the middle of it is
-            // exactly what that looks like.
-            Text(
-                String(
+            // exactly what that looks like. Apple Design keeps the rule and
+            // drops the essay.
+            SettingsFootnote(
+                apple: "A switched-off kind is dropped when it arrives. If iOS notifications are off, these switches cannot turn them back on.",
+                classic: String(
                     localized: "A notification whose kind is switched off is dropped when it arrives, whatever iOS is set to. The line above is the system permission: if it says notifications are off, no switch here can bring them back.",
                 ),
             )
@@ -154,8 +160,9 @@ struct NotificationsSettingsView: View {
         } header: {
             SettingsSectionHeader("Live Activity")
         } footer: {
-            Text(
-                String(
+            SettingsFootnote(
+                apple: "Shows a running turn on the Lock Screen. Turning it off removes the one that is up.",
+                classic: String(
                     localized: "Shows a running turn on the Lock Screen. Switching it off takes an activity that is up down with it and stops a new one from starting; it does not touch the conversation.",
                 ),
             )

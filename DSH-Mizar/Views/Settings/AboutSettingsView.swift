@@ -20,6 +20,8 @@ struct AboutSettingsView: View {
     @Environment(InterfaceTourCoordinator.self) private var interfaceTour: InterfaceTourCoordinator?
     /// Closes the settings sheet this page was pushed in.
     var onDone: (() -> Void)?
+    /// Restarts the hero's one-shot assembly when the sheet opens again.
+    var animationToken: Int = 0
     /// The system's browser opener, for the source link.
     @Environment(\.openURL) private var openURL
 
@@ -31,10 +33,14 @@ struct AboutSettingsView: View {
     @State private var developerMode = DeveloperRelay.isEnabled()
     /// The warning between the tap and the change.
     @State private var showingDeveloperModeWarning = false
+    @AppStorage(ComposerStyle.storageKey) private var designStyle: ComposerStyle = .appleDesign
 
     var body: some View {
         SettingsPage(title: "About & More", onDone: onDone) {
             List {
+                if designStyle == .appleDesign {
+                    brandHero
+                }
                 aboutSection
                 surveysSection
                 creditsSection
@@ -63,6 +69,34 @@ struct AboutSettingsView: View {
     }
 
     // MARK: - 关于
+
+    /// The mark that used to head the directory. Apple Design keeps the
+    /// directory for accounts and shelves, and puts the brand here.
+    private var brandHero: some View {
+        Section {
+            VStack(spacing: 8) {
+                MizarIconTile(size: 72, motion: .assembling, animationToken: animationToken)
+                Text(verbatim: "DSH-Mizar")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.primary)
+                Text(AppModel.versionLine)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                Text(SettingsPairingLine.text(
+                    isLocalAgent: model.isLocalAgentMode,
+                    hostName: model.host?.displayName,
+                ))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+        }
+    }
 
     private var aboutSection: some View {
         Section {
@@ -197,14 +231,14 @@ struct AboutSettingsView: View {
             Toggle(isOn: developerModeBinding) {
                 SettingsRowLabel("Developer Mode", systemImage: "hammer")
             }
-            .tint(Theme.accentText)
+            .settingsAccentTint(enabled: designStyle == .classic)
             .accessibilityIdentifier("settings.about.developerMode")
             .accessibilityValue(developerMode ? Text("On") : Text("Off"))
             if AppModel.showsManualPairing {
                 Button("Pair a computer") {
                     showingPairing = true
                 }
-                .tint(Theme.accentText)
+                .settingsAccentTint(enabled: designStyle == .classic)
                 .accessibilityIdentifier("settings.pair")
             }
         } header: {
@@ -258,24 +292,34 @@ struct ContributorRow: View {
     /// Built as `Text`, not `String`: the row has to follow the environment's
     /// language (the snapshot suite renders both), while `String(localized:)`
     /// follows the process locale and returned Chinese inside an English view.
+    ///
+    /// Pieces are interpolated rather than added. `Text` + `Text` is deprecated
+    /// on iOS 26, and interpolation keeps each piece's own catalogue key.
     private var detailText: Text {
-        var parts: [Text] = []
-        if contributor.commits > 0 {
-            parts.append(
-                contributor.commits == 1
-                    ? Text("1 commit")
-                    : Text("\(contributor.commits) commits"),
-            )
+        let commits: Text? = if contributor.commits > 0 {
+            contributor.commits == 1
+                ? Text("1 commit")
+                : Text("\(contributor.commits) commits")
+        } else {
+            nil
         }
-        if contributor.coAuthored > 0 {
-            parts.append(
-                contributor.coAuthored == 1
-                    ? Text("1 co-authored")
-                    : Text("\(contributor.coAuthored) co-authored"),
-            )
+        let coauthored: Text? = if contributor.coAuthored > 0 {
+            contributor.coAuthored == 1
+                ? Text("1 co-authored")
+                : Text("\(contributor.coAuthored) co-authored")
+        } else {
+            nil
         }
-        guard let first = parts.first else { return Text("Contributor") }
-        return parts.dropFirst().reduce(first) { $0 + Text(" · ") + $1 }
+        switch (commits, coauthored) {
+        case let (commits?, coauthored?):
+            return Text("\(commits) · \(coauthored)")
+        case let (commits?, nil):
+            return commits
+        case let (nil, coauthored?):
+            return coauthored
+        case (nil, nil):
+            return Text("Contributor")
+        }
     }
 
     var body: some View {
@@ -290,7 +334,7 @@ struct ContributorRow: View {
                     .lineLimit(1)
                 (contributor.name == nil
                     ? detailText
-                    : Text(verbatim: "@\(contributor.login) · ") + detailText)
+                    : Text("\(Text(verbatim: "@\(contributor.login)")) · \(detailText)"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

@@ -37,14 +37,15 @@ struct SettingsDirectoryTests {
         try AppSourceContract.expectFragments(
             [
                 """
+                    case appearance
                     case notifications
                     case sending
                     case server
                     case transfer
                     case localAgent
                     case files
-                    case community
                     case logs
+                    case community
                     case about
                 """,
             ],

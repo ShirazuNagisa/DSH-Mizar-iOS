@@ -192,6 +192,10 @@ struct AccountScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openURL) private var openURL
 
+    /// Apple Design centres the profile and keeps primary type. Classic keeps
+    /// the accent column this screen shipped with.
+    @AppStorage(ComposerStyle.storageKey) private var designStyle: ComposerStyle = .appleDesign
+
     /// Closes the settings sheet that pushed this screen.
     ///
     /// The settings popover's Done button lives on the navigation stack's root;
@@ -474,49 +478,40 @@ struct AccountScreen: View {
         // main-actor-isolated property is crossing into it.
         let accountUser = model.account.user
         let accountAvatar = model.account.customAvatar
+        let plan = model.account.isPaid ? String(localized: "Paid account") : String(localized: "Free account")
         return Section {
-            HStack(spacing: 16) {
-                PhotosPicker(selection: $avatarItem, matching: .images) {
-                    AccountAvatarView(
-                        user: accountUser,
-                        image: accountAvatar,
-                        size: 58,
-                    )
-                    .overlay(alignment: .bottomTrailing) {
-                        Image(systemName: "camera.fill")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Theme.onAccent)
-                            .padding(5)
-                            .background(Circle().fill(Color.accentColor))
-                            .overlay(Circle().strokeBorder(.white, lineWidth: 2))
-                            .offset(x: 2, y: 2)
+            if designStyle == .appleDesign {
+                VStack(spacing: 10) {
+                    avatarPicker(user: accountUser, image: accountAvatar, size: 72)
+                    VStack(spacing: 3) {
+                        Text(model.account.displayName)
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .multilineTextAlignment(.center)
+                            .accessibilityIdentifier("account.username")
+                        Text(plan)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("account.plan")
                     }
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("account.avatar.picker")
-                .accessibilityLabel("Change profile photo")
-                .accessibilityHint("Choose a photo from your library.")
-                .onChange(of: avatarItem) { _, item in
-                    guard let item else { return }
-                    Task {
-                        if let data = try? await item.loadTransferable(type: Data.self),
-                           let image = UIImage(data: data) {
-                            model.account.setCustomAvatar(image)
-                        }
-                        avatarItem = nil
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+            } else {
+                HStack(spacing: 16) {
+                    avatarPicker(user: accountUser, image: accountAvatar, size: 58)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(model.account.displayName)
+                            .font(.title3.weight(.semibold))
+                            .accessibilityIdentifier("account.username")
+                        Text(plan)
+                            .font(.subheadline)
+                            .foregroundStyle(model.account.isPaid ? Theme.accentText : Color.secondary)
+                            .accessibilityIdentifier("account.plan")
                     }
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(model.account.displayName)
-                        .font(.title3.weight(.semibold))
-                        .accessibilityIdentifier("account.username")
-                    Text(model.account.isPaid ? String(localized: "Paid account") : String(localized: "Free account"))
-                        .font(.subheadline)
-                        .foregroundStyle(model.account.isPaid ? Theme.accentText : Color.secondary)
-                        .accessibilityIdentifier("account.plan")
-                }
+                .padding(.vertical, 4)
             }
-            .padding(.vertical, 4)
 
             if let user = model.account.user {
                 if let email = user.email {
@@ -556,6 +551,36 @@ struct AccountScreen: View {
             }
         } header: {
             Text("Account")
+        }
+    }
+
+    /// The photo control both profile layouts share.
+    private func avatarPicker(user: AccountUser?, image: UIImage?, size: CGFloat) -> some View {
+        PhotosPicker(selection: $avatarItem, matching: .images) {
+            AccountAvatarView(user: user, image: image, size: size)
+                .overlay(alignment: .bottomTrailing) {
+                    Image(systemName: "camera.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.onAccent)
+                        .padding(5)
+                        .background(Circle().fill(Color.accentColor))
+                        .overlay(Circle().strokeBorder(.white, lineWidth: 2))
+                        .offset(x: 2, y: 2)
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("account.avatar.picker")
+        .accessibilityLabel("Change profile photo")
+        .accessibilityHint("Choose a photo from your library.")
+        .onChange(of: avatarItem) { _, item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self),
+                   let image = UIImage(data: data) {
+                    model.account.setCustomAvatar(image)
+                }
+                avatarItem = nil
+            }
         }
     }
 
@@ -783,7 +808,7 @@ struct AccountScreen: View {
                     showingResetForm = true
                 }
                 .font(.footnote.weight(.medium))
-                .tint(Theme.accentText)
+                .settingsAccentTint(enabled: designStyle == .classic)
                 .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
                 .accessibilityIdentifier("account.forgot")
             }
@@ -896,7 +921,7 @@ struct AccountScreen: View {
             LabeledContent {
                 Text("Details")
                     .font(.footnote.weight(.medium))
-                    .foregroundStyle(Theme.accentText)
+                    .foregroundStyle(designStyle == .appleDesign ? Color.secondary : Theme.accentText)
             } label: {
                 label()
             }
@@ -1098,7 +1123,7 @@ struct AccountScreen: View {
             } else if device.current {
                 Text("Current")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(Theme.accentText)
+                    .foregroundStyle(designStyle == .appleDesign ? Color.primary : Theme.accentText)
             }
         }
         .accessibilityIdentifier("account.device.\(device.id)")
@@ -1132,7 +1157,11 @@ struct AccountScreen: View {
                         Text(desktop.name)
                         Text(desktop.online ? String(localized: "Online") : String(localized: "Offline"))
                             .font(.caption)
-                            .foregroundStyle(desktop.online ? Theme.accentText : .secondary)
+                            .foregroundStyle(
+                                desktop.online
+                                    ? (designStyle == .appleDesign ? Color.primary : Theme.accentText)
+                                    : Color.secondary,
+                            )
                     }
                     Spacer(minLength: 8)
                     if removingDeviceId == desktop.deviceId {
@@ -1146,7 +1175,7 @@ struct AccountScreen: View {
                                 connect(to: desktop)
                             }
                             .buttonStyle(.borderless)
-                            .tint(Theme.accentText)
+                            .settingsAccentTint(enabled: designStyle == .classic)
                             .accessibilityIdentifier("account.computer.connect.\(desktop.deviceId)")
                         }
                     }
@@ -1295,7 +1324,7 @@ struct AccountScreen: View {
                 }
             } icon: {
                 Image(systemName: "server.rack")
-                    .foregroundStyle(Theme.accentText)
+                    .foregroundStyle(designStyle == .appleDesign ? Color.primary : Theme.accentText)
             }
             .accessibilityIdentifier("account.selfHosted")
         } header: {

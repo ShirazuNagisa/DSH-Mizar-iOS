@@ -80,10 +80,15 @@ struct AnnouncementCenterTests {
     /// The banner's button must be able to reach each shelf by the server's own
     /// name, so the relay's target list and the settings directory cannot drift
     /// apart without a test saying so.
+    ///
+    /// Appearance is the exception: it is a choice this phone keeps, and the
+    /// relay has no name for it. Adding it to `AnnouncementTarget` would change
+    /// the wire vocabulary the survey test pins.
     @Test("every settings shelf has a banner target with the same name")
     func shelvesAreAddressable() {
         let targets = Set(AnnouncementTarget.allRawValues)
-        for topic in SettingsTopic.allCases {
+        #expect(!targets.contains(SettingsTopic.appearance.rawValue))
+        for topic in SettingsTopic.allCases where topic != .appearance {
             #expect(targets.contains(topic.rawValue), "no announcement target for \(topic.rawValue)")
         }
     }

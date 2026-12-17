@@ -36,6 +36,7 @@ struct ServerSettingsView: View {
     @State private var checkTask: Task<Void, Never>?
     /// What the last save said, until the page is left.
     @State private var notice: String?
+    @AppStorage(ComposerStyle.storageKey) private var designStyle: ComposerStyle = .appleDesign
 
     private enum ServerCheck: Equatable {
         case idle
@@ -47,6 +48,9 @@ struct ServerSettingsView: View {
     var body: some View {
         SettingsPage(title: "Server", onDone: onDone) {
             List {
+                if designStyle == .appleDesign {
+                    SettingsFeatureHeader(topic: .server)
+                }
                 currentSection
                 modeSection
                 if mode == .selfHosted {
@@ -67,7 +71,7 @@ struct ServerSettingsView: View {
                 Text(verbatim: model.isSelfHosted
                     ? (model.selfHostedOrigin ?? String(localized: "Self-hosted server"))
                     : String(localized: "Official server"))
-                    .foregroundStyle(Theme.accentText)
+                    .foregroundStyle(designStyle == .appleDesign ? Color.secondary : Theme.accentText)
             }
             .accessibilityIdentifier("settings.server.current")
 
@@ -98,8 +102,9 @@ struct ServerSettingsView: View {
         } header: {
             SettingsSectionHeader("Server type")
         } footer: {
-            Text(
-                String(
+            SettingsFootnote(
+                apple: "Switching keeps your account and pairings. Plans and push exist only on the official server.",
+                classic: String(
                     localized: "Switching keeps your account and your pairings, but changes what is available: an official account, its plan and background push exist only on the official server.",
                 ),
             )
