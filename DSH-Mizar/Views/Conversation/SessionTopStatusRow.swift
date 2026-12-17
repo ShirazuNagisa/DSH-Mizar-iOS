@@ -69,6 +69,9 @@ struct SessionTopStatusRow: View {
 private struct GoalChip: View {
     let goal: SessionGoal
     let isOpen: Bool
+    /// When false, the morph slot pours the glass. A second capsule under it
+    /// would be a slab the glass could not grow out of.
+    var suppliesOwnGlass = true
     let onTap: () -> Void
 
     var body: some View {
@@ -96,7 +99,7 @@ private struct GoalChip: View {
             }
             .font(.subheadline.weight(.semibold))
             .lineLimit(1)
-            .modifier(TopChipSurface(selected: isOpen))
+            .modifier(TopChipSurface(selected: isOpen, suppliesOwnGlass: suppliesOwnGlass))
         }
         .buttonStyle(.plain)
         .animation(Motion.pick(.mizarSnappy), value: isOpen)
@@ -138,6 +141,8 @@ private struct GoalChip: View {
 private struct PlanChip: View {
     let plan: SessionPlan
     let isOpen: Bool
+    /// See ``GoalChip/suppliesOwnGlass``.
+    var suppliesOwnGlass = true
     let onTap: () -> Void
 
     var body: some View {
@@ -151,7 +156,7 @@ private struct PlanChip: View {
             }
             .font(.subheadline.weight(.semibold))
             .lineLimit(1)
-            .modifier(TopChipSurface(selected: isOpen))
+            .modifier(TopChipSurface(selected: isOpen, suppliesOwnGlass: suppliesOwnGlass))
         }
         .buttonStyle(.plain)
         .animation(Motion.pick(.mizarSnappy), value: isOpen)
@@ -171,12 +176,22 @@ private struct PlanChip: View {
 }
 
 /// Glass while closed; the solid inverse while its card is open.
+///
+/// `suppliesOwnGlass` false is the morph slot: padding only, because the
+/// shared `GlassEffectContainer` is what turns the capsule into the card.
 private struct TopChipSurface: ViewModifier {
     let selected: Bool
+    var suppliesOwnGlass = true
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if selected {
+        if !suppliesOwnGlass {
+            content
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .frame(minHeight: 38)
+                .contentShape(.capsule)
+        } else if selected {
             content
                 .padding(.horizontal, 16)
                 .padding(.vertical, 9)
@@ -205,5 +220,127 @@ enum SessionGoalDuration {
             .units(allowed: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2)
                 .locale(locale),
         )
+    }
+}
+
+// MARK: - Apple Design morph
+
+/// Goal and plan as one Liquid Glass control each.
+///
+/// A closed chip and its open card share a `glassEffectID` inside one
+/// container, so the capsule grows into the card instead of being replaced by
+/// a solid slab. Classic keeps ``SessionTopStatusRow`` and ``liquidCard``.
+struct SessionGoalPlanChrome<GoalCard: View, PlanCard: View>: View {
+    let goal: SessionGoal?
+    let plan: SessionPlan?
+    let openCard: SessionTopCard?
+    let onToggle: (SessionTopCard) -> Void
+    let onDismiss: () -> Void
+    @ViewBuilder var goalCard: () -> GoalCard
+    @ViewBuilder var planCard: () -> PlanCard
+
+    @Namespace private var goalGlass
+    @Namespace private var planGlass
+    @State private var containerWidth: CGFloat = 0
+    @State private var goalSize: CGSize = .zero
+    @State private var planSize: CGSize = .zero
+
+    private var goalID: String { "session.goal.morph" }
+    private var planID: String { "session.plan.morph" }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            canvas
+        }
+        .scrollDisabled(openCard != nil)
+        .scrollClipDisabled(openCard != nil)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { width in
+            containerWidth = width
+        }
+        .animation(Motion.pick(openCard == nil ? .mizarMorphOut : .mizarMorphIn), value: openCard)
+        .mizarFeedback(.impact(flexibility: .soft), trigger: openCard)
+        .background {
+            OutsideWindowTouchObserver(isActive: openCard != nil, onOutsideTouch: onDismiss)
+        }
+        .accessibilityAction(.escape) { onDismiss() }
+        .accessibilityIdentifier("session.topRow")
+    }
+
+    private var canvas: some View {
+        let gap: CGFloat = (goal != nil && plan != nil) ? 8 : 0
+        let planX = openCard == nil ? goalSize.width + (goalSize.width > 0 ? gap : 0) : 0
+        let planY = openCard == nil ? 0 : goalSize.height + gap
+        let width = openCard == nil
+            ? goalSize.width + (goalSize.width > 0 ? gap : 0) + planSize.width
+            : max(containerWidth, 1)
+        let height = openCard == nil
+            ? max(goalSize.height, planSize.height)
+            : goalSize.height + (plan != nil && goal != nil ? gap : 0) + (plan != nil ? planSize.height : 0)
+        return ZStack(alignment: .topLeading) {
+            if let goal {
+                goalSlot(goal)
+                    .fixedSize(horizontal: openCard != .goal, vertical: true)
+                    .frame(width: openCard == .goal ? max(containerWidth, 1) : nil, alignment: .leading)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { goalSize = $0 }
+            }
+            if let plan {
+                planSlot(plan)
+                    .fixedSize(horizontal: openCard != .plan, vertical: true)
+                    .frame(width: openCard == .plan ? max(containerWidth, 1) : nil, alignment: .leading)
+                    .offset(x: planX, y: planY)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { planSize = $0 }
+            }
+        }
+        .frame(minWidth: max(width, 1), minHeight: max(height, 1), alignment: .topLeading)
+        .padding(.vertical, 4)
+    }
+
+    private func goalSlot(_ goal: SessionGoal) -> some View {
+        GlassEffectContainer(spacing: 0) {
+            if openCard == .goal {
+                goalCard()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .glassEffect(
+                        .regular,
+                        in: .rect(cornerRadius: ConversationAppleMetrics.goalCardRadius, style: .continuous),
+                    )
+                    .glassEffectID(goalID, in: goalGlass)
+                    .glassEffectTransition(.matchedGeometry)
+                    .accessibilityIdentifier("session.goalChip")
+            } else {
+                GoalChip(goal: goal, isOpen: false, suppliesOwnGlass: false) {
+                    onToggle(.goal)
+                }
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .glassEffectID(goalID, in: goalGlass)
+                .glassEffectTransition(.matchedGeometry)
+            }
+        }
+    }
+
+    private func planSlot(_ plan: SessionPlan) -> some View {
+        GlassEffectContainer(spacing: 0) {
+            if openCard == .plan {
+                planCard()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .glassEffect(
+                        .regular,
+                        in: .rect(cornerRadius: ConversationAppleMetrics.goalCardRadius, style: .continuous),
+                    )
+                    .glassEffectID(planID, in: planGlass)
+                    .glassEffectTransition(.matchedGeometry)
+                    .accessibilityIdentifier("session.planChip")
+            } else {
+                PlanChip(plan: plan, isOpen: false, suppliesOwnGlass: false) {
+                    onToggle(.plan)
+                }
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .glassEffectID(planID, in: planGlass)
+                .glassEffectTransition(.matchedGeometry)
+            }
+        }
     }
 }

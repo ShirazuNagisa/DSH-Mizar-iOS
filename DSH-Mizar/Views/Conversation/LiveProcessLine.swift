@@ -151,6 +151,7 @@ enum ProcessWording {
 /// answer is going to land -- a strip above the composer would be a second
 /// place to look during the one moment the operator is watching.
 struct LiveTurnBlock: View {
+    private var design = ConversationDesign()
     /// The action happening right now, while the turn is still working.
     let running: ProcessCategory?
     /// Everything this segment did, for the frozen heading.
@@ -172,6 +173,16 @@ struct LiveTurnBlock: View {
     }
 
     var body: some View {
+        if design.isApple {
+            appleBody
+        } else {
+            classicBody
+        }
+    }
+
+    /// The line the app shipped with. Kept whole so a Classic snapshot still
+    /// matches the recorded pixels.
+    private var classicBody: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: headlineCategory.symbol)
@@ -200,6 +211,42 @@ struct LiveTurnBlock: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 8)
+    }
+
+    /// A quiet line while the turn is working, and a rail once an answer has
+    /// started so the process sits behind the words. No repeating mask on the
+    /// settled line: this view can be asked to draw inside a lazy row.
+    private var appleBody: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if text.isEmpty {
+                runningLine
+                    .modifier(LiveShimmer(active: true))
+            } else {
+                ProcessTrack {
+                    runningLine
+                        .foregroundStyle(.secondary)
+                }
+                Text(text)
+                    .font(.body)
+                    .lineSpacing(ConversationAppleMetrics.bodyLineSpacing)
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 8)
+    }
+
+    private var runningLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: headlineCategory.symbol)
+                .font(.subheadline.weight(.semibold))
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] }
+            Text(headline)
+                .font(.subheadline.weight(.medium))
+        }
+        .foregroundStyle(text.isEmpty ? Theme.accentText : Color.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

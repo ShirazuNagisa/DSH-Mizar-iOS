@@ -131,13 +131,10 @@ struct MarkdownBlocksView: View {
     /// colour as body text there. An underline is the only thing left that says
     /// "this is a file that opens".
     @Environment(\.colorScheme) private var colorScheme
+    private var design = ConversationDesign()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.sm + 2) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                blockView(block)
-            }
-        }
+        stack
         .frame(maxWidth: .infinity, alignment: .leading)
         // One place decides what a link does, and it decides for every link in
         // the message. A model writes file references as Markdown links --
@@ -165,28 +162,62 @@ struct MarkdownBlocksView: View {
 
     // MARK: - Blocks
 
+    /// Classic keeps one even gap. Apple Design opens room above a heading
+    /// and closes it again underneath, so a title belongs to the paragraph
+    /// it introduces.
+    @ViewBuilder
+    private var stack: some View {
+        if design.isApple {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                    blockView(block)
+                        .padding(.top, appleGap(before: index))
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: Theme.Space.sm + 2) {
+                ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                    blockView(block)
+                }
+            }
+        }
+    }
+
+    private func appleGap(before index: Int) -> CGFloat {
+        guard index > 0 else { return 0 }
+        switch blocks[index] {
+        case .heading(let level, _):
+            return level <= 2 ? ConversationAppleMetrics.headingTop : ConversationAppleMetrics.headingTopMinor
+        default:
+            if case .heading = blocks[index - 1] {
+                return ConversationAppleMetrics.headingBottom
+            }
+            return ConversationAppleMetrics.blockGap
+        }
+    }
+
     @ViewBuilder
     private func blockView(_ block: MarkdownBlock) -> some View {
         switch block {
         case .paragraph(let text):
-            inline(text)
+            prose(text)
                 .fixedSize(horizontal: false, vertical: true)
 
         case .heading(let level, let text):
             inline(text)
                 .font(headingFont(level))
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, level <= 2 ? 4 : 2)
+                .padding(.top, design.isApple ? 0 : (level <= 2 ? 4 : 2))
 
         case .list(let items):
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: design.isApple ? 4 : 5) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(item.marker)
                             .font(.body)
                             .foregroundStyle(.secondary)
                             .frame(minWidth: 18, alignment: .trailing)
-                        inline(item.text)
+                        prose(item.text)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     // Nested items keep their own indent; the marker column is
@@ -200,7 +231,7 @@ struct MarkdownBlocksView: View {
             // HStack: a shape has no height of its own, so as a sibling it
             // stretches to whatever the row is offered -- measured, a quote
             // drew a full-screen vertical line.
-            inline(text)
+            prose(text)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 13)
@@ -211,7 +242,11 @@ struct MarkdownBlocksView: View {
                 }
 
         case .code(let language, let text):
-            codeBlock(language: language, text: text)
+            if design.isApple {
+                MarkdownCodeBlock(language: language, text: text)
+            } else {
+                classicCodeBlock(language: language, text: text)
+            }
 
         case .table(let table):
             tableView(table)
@@ -246,6 +281,18 @@ struct MarkdownBlocksView: View {
         .equatable()
     }
 
+    /// Body copy. Apple Design lifts the line spacing a little; Classic leaves
+    /// it to the answer row, which already applies the old 4pt measure. A
+    /// zero here would replace that 4pt, so Classic applies nothing.
+    @ViewBuilder
+    private func prose(_ string: String) -> some View {
+        if design.isApple {
+            inline(string).lineSpacing(ConversationAppleMetrics.bodyLineSpacing)
+        } else {
+            inline(string)
+        }
+    }
+
     private func headingFont(_ level: Int) -> Font {
         switch level {
         case 1, 2: .title3.weight(.semibold)
@@ -254,7 +301,7 @@ struct MarkdownBlocksView: View {
         }
     }
 
-    private func codeBlock(language: String?, text: String) -> some View {
+    private func classicCodeBlock(language: String?, text: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if let language, !language.isEmpty {
                 Text(language.uppercased())
@@ -301,6 +348,70 @@ struct MarkdownBlocksView: View {
         // itself takes the height it is offered, which in a conversation row is
         // the rest of the screen.
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// An Apple Design code block: an 18pt continuous card, a quiet language
+/// mark, and a copy control that turns into a tick.
+private struct MarkdownCodeBlock: View {
+    let language: String?
+    let text: String
+
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                if let language, !language.isEmpty {
+                    Text(language.uppercased())
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Button {
+                    UIPasteboard.general.string = text
+                    copied = true
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(copied ? Theme.running : Color.secondary)
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 28, height: 28)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(copied ? Text("Code copied") : Text("Copy code"))
+                .mizarFeedback(.selection, trigger: copied) { _, isCopied in isCopied }
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 4)
+            .padding(.top, 4)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(text.isEmpty ? " " : text)
+                    .font(.system(.callout, design: .monospaced))
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 12)
+                    .padding(.top, 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .background(
+            Color.primary.opacity(0.045),
+            in: RoundedRectangle(cornerRadius: ConversationAppleMetrics.codeRadius, style: .continuous),
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: ConversationAppleMetrics.codeRadius, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5),
+        )
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(1.4))
+            guard !Task.isCancelled else { return }
+            copied = false
+        }
     }
 }
 

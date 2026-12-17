@@ -10,6 +10,7 @@ import MizarKit
 
 /// "DeepSeeking for 2 min 14 s", "Completed in 2 min 14 s", or why it did not.
 struct TurnSummary: View {
+    private var design = ConversationDesign()
     let turn: ConversationTurn
     /// Whether the row offers the paid detail, so a chevron shows that there is
     /// more behind it. Off for free accounts and for turns with no detail.
@@ -18,7 +19,7 @@ struct TurnSummary: View {
     var expanded = false
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(alignment: .center, spacing: design.isApple ? 6 : 7) {
             // The state, as a glyph that changes rather than appears: the mark
             // turning while it works, settling into a tick when it is done.
             ZStack {
@@ -30,13 +31,13 @@ struct TurnSummary: View {
                     // said how. A hollow tick rather than a filled one: the row
                     // may not claim a completion the host did not report.
                     Image(systemName: "checkmark.circle")
-                        .font(.footnote)
+                        .font(design.isApple ? .caption.weight(.semibold) : .footnote)
                         .foregroundStyle(.secondary)
                         .symbolRenderingMode(.hierarchical)
                         .transition(.pop)
                 } else {
                     Image(systemName: turn.failed ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                        .font(.footnote)
+                        .font(design.isApple ? .caption.weight(.semibold) : .footnote)
                         .foregroundStyle(turn.failed ? Theme.waiting : Theme.running)
                         .symbolRenderingMode(.hierarchical)
                         .transition(.pop)
@@ -102,13 +103,13 @@ struct TurnSummary: View {
                 // failure class as the shimmer removed above, only at 1 Hz.
                 // Monospaced digits keep the width from stepping.
                 Text(String(format: String(localized: "DeepSeeking for %@"), Self.spell(running)))
-                    .font(.caption.weight(.medium))
+                    .font(.caption.weight(design.isApple ? .semibold : .medium))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
         } else {
             Text(staticHeadline)
-                .font(.caption.weight(.medium))
+                .font(.caption.weight(design.isApple ? .semibold : .medium))
                 .foregroundStyle(.secondary)
                 .contentTransition(.interpolate)
         }

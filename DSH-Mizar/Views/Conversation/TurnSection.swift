@@ -75,6 +75,7 @@ struct TurnSection: View {
     @Environment(TurnIndex.self) private var index
     @Environment(PreviewCenter.self) private var preview
     @Environment(ShellState.self) private var shell
+    private var design = ConversationDesign()
 
     /// A status-less group of notices: a settlement that woke an idle parent,
     /// or an orphan notice at the end of a page. It gets its lines, not a
@@ -121,7 +122,7 @@ struct TurnSection: View {
         // The last one is the summary the turn is read by, and it stays.
         let process = ConversationProcess.items(in: visible)
 
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: design.isApple ? 8 : 10) {
             ForEach(Array(visible.enumerated()), id: \.element.id) { index, item in
                 if showsSummary, index == summaryIndex {
                     TurnActivitySummary(
@@ -143,6 +144,7 @@ struct TurnSection: View {
                             typing: false,
                             onTypingStarted: { onAnswerTypingStarted(item.id) },
                         )
+                        .modifier(ProcessRowChrome(enabled: design.isApple))
                         .transition(.rise(distance: 6, blur: 0))
                     }
                 } else {
@@ -195,7 +197,7 @@ struct TurnSection: View {
                 }
             }
         }
-        // A link in the prose that names a file on the computer opens the same
+        .padding(.bottom, design.isApple ? ConversationAppleMetrics.turnGapExtra : 0)
         // A link in the prose that names a file on the computer opens the same
         // preview a card does. Set here, around the whole turn, because the
         // links are drawn deep inside the typewriter and the handler needs this
@@ -236,6 +238,52 @@ struct TurnSection: View {
             reportRealized(false)
             Task { @MainActor in index.setVisible(turn.id, false, for: sessionId) }
         }
+    }
+}
+
+/// The left rail an expanded process wears in Apple Design.
+///
+/// One rounded stroke per row. Each stroke runs a few points into the gap, so
+/// neighbouring rows read as one continuous line. Nothing here animates: the
+/// row lives in the conversation's lazy stack.
+private struct ProcessRowChrome: ViewModifier {
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .foregroundStyle(.secondary)
+                .padding(.leading, ConversationAppleMetrics.processInset + ConversationAppleMetrics.processRail + 10)
+                .overlay(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.14))
+                        .frame(width: ConversationAppleMetrics.processRail)
+                        .padding(.leading, ConversationAppleMetrics.processInset)
+                        .padding(.vertical, -4)
+                }
+        } else {
+            content
+        }
+    }
+}
+
+/// One rail around a whole block of process, for the live stream's unfold.
+struct ProcessTrack<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        // The rail is an overlay, not a flexible sibling. A `Capsule` in the
+        // row would take the whole proposed height and stretch one process
+        // block to the bottom of a tall measurement.
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, ConversationAppleMetrics.processInset + ConversationAppleMetrics.processRail + 10)
+            .overlay(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.14))
+                    .frame(width: ConversationAppleMetrics.processRail)
+                    .padding(.leading, ConversationAppleMetrics.processInset)
+            }
     }
 }
 

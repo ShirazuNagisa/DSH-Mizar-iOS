@@ -19,8 +19,11 @@ struct FailureCard: View {
     /// scrolled back into view is news nobody needs announced twice.
     let at: Date
     @State private var shakes = 0
+    private var design = ConversationDesign()
 
     var body: some View {
+        let radius = design.isApple ? ConversationAppleMetrics.failureRadius : Theme.Radius.md
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         VStack(alignment: .leading, spacing: 6) {
             Label("The turn ended without a response", systemImage: "exclamationmark.triangle.fill")
                 .font(.subheadline.weight(.semibold))
@@ -35,10 +38,15 @@ struct FailureCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(Theme.failed.opacity(0.09), in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+        .background(
+            Theme.failed.opacity(design.isApple ? 0.08 : 0.09),
+            in: shape,
+        )
         .overlay {
-            RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
-                .strokeBorder(Theme.failed.opacity(0.28), lineWidth: 1)
+            shape.strokeBorder(
+                Theme.failed.opacity(design.isApple ? 0.35 : 0.28),
+                lineWidth: design.isApple ? 0.5 : 1,
+            )
         }
         // A small shake when it first comes on screen: two swings of four points,
         // the "no" of a head being shaken. Still under Reduce Motion.

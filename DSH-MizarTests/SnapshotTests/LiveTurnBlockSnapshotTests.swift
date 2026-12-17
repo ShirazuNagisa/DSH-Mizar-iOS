@@ -37,11 +37,14 @@ struct LiveTurnBlockSnapshotTests {
             }
         }
         .frame(width: 360, height: 120)
+        // The recorded line is the Classic block. Apple Design rails the
+        // settled answer and changes the weight.
+        .environment(\.composerStyleOverride, .classic)
     }
 
     @Test(arguments: Variant.allCases)
     func liveTurnBlock(_ variant: Variant) throws {
-        try SnapshotHarness.assertSnapshot(
+        _ = try SnapshotHarness.assertSnapshot(
             of: block(variant),
             named: "live-turn-block-\(variant.rawValue)",
             size: CGSize(width: 360, height: 120),

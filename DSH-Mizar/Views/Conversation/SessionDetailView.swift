@@ -92,6 +92,11 @@ private struct SessionIndexChevron: View {
     }
 }
 
+/// GeometryProxy is not Sendable. The height closure is, and it only reads the proxy.
+private struct SessionGeometryProxy: @unchecked Sendable {
+    let proxy: GeometryProxy
+}
+
 struct SessionDetailView: View {
     let sessionId: String
     /// Internal hosted-test observation seam, nil in production. Delivers the
@@ -112,6 +117,12 @@ struct SessionDetailView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.spreadWindow) private var isSpreadPane
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(ComposerStyle.storageKey) private var storedComposerStyle: ComposerStyle = .appleDesign
+    @Environment(\.composerStyleOverride) private var composerStyleOverride
+    /// Tests inject ``composerStyleOverride``. Production reads the setting.
+    private var composerStyle: ComposerStyle { composerStyleOverride ?? storedComposerStyle }
+    /// The next reserve write after a live style switch animates. Keystrokes do not.
+    @State private var animateComposerReserve = false
     @State private var stats: SessionStatsFrame?
     /// The live stream of the turn this screen is watching.
     ///
@@ -175,6 +186,10 @@ struct SessionDetailView: View {
     /// The rewrite and the microphone, owned by the screen so a task survives
     /// the rebuids a scrolling conversation causes.
     @State private var composerOnDevice = ComposerOnDeviceInput()
+    /// The Apple Design composer's morph store. Owned here so the overlay lives
+    /// in this session's own view tree and follows the conversation card while
+    /// the drawers move.
+    @State private var appleBridge = AppleComposerBridge()
     @State private var showingPermissionPicker = false
     @State private var items: [ConversationItem] = []
     /// The session `items` and `turns` belong to, for the same reason as
@@ -562,21 +577,46 @@ struct SessionDetailView: View {
                 // under the model drawer like the rest.
                 .overlay(alignment: .top) {
                     if topRowVisible {
-                        VStack(spacing: 8) {
-                            SessionTopStatusRow(
+                        if composerStyle == .appleDesign {
+                            SessionGoalPlanChrome(
                                 goal: topGoal,
                                 plan: topPlan,
                                 openCard: openTopCard,
                                 onToggle: { toggleTopCard($0) },
-                            )
-                            if let openTopCard {
-                                topCard(openTopCard)
-                                    .padding(.horizontal, 16)
-                                    .transition(.rise(distance: -8, blur: 6))
+                                onDismiss: { dismissTopCard() },
+                            ) {
+                                if let goal = topGoal {
+                                    goalCard(goal)
+                                }
+                            } planCard: {
+                                if let plan = topPlan {
+                                    SessionPlanCard(plan: plan, onCollapse: { dismissTopCard() })
+                                }
                             }
+                            .padding(.top, 6)
+                            .padding(.horizontal, 16)
+                        } else {
+                            VStack(spacing: 8) {
+                                SessionTopStatusRow(
+                                    goal: topGoal,
+                                    plan: topPlan,
+                                    openCard: openTopCard,
+                                    onToggle: { toggleTopCard($0) },
+                                )
+                                if let openTopCard {
+                                    topCard(openTopCard)
+                                        .padding(.horizontal, 16)
+                                        .transition(.rise(distance: -8, blur: 6))
+                                }
+                            }
+                            .padding(.top, 6)
+                            .animation(Motion.pick(.mizarSmooth), value: openTopCard)
                         }
-                        .padding(.top, 6)
-                        .animation(Motion.pick(.mizarSmooth), value: openTopCard)
+                    }
+                }
+                .overlay {
+                    if composerStyle == .appleDesign {
+                        AppleComposerOverlay(bridge: appleBridge)
                     }
                 }
                 // The model drawer sits above the conversation and the composer
@@ -608,6 +648,12 @@ struct SessionDetailView: View {
                 ))
         }
         .coordinateSpace(.named(Self.space))
+        .onChange(of: shell.isDragging) { _, dragging in
+            guard dragging else { return }
+            withMizarAnimation(.mizarMorphOut) {
+                appleBridge.onDismiss()
+            }
+        }
         .onAppear { onComposerBindingAvailable?($composerExpanded) }
         .onChange(of: placement, initial: true) { _, value in onPlacementChanged?(value) }
         .navigationTitle(shownStats?.title ?? String(localized: "Session"))
@@ -788,6 +834,13 @@ struct SessionDetailView: View {
             // one without a tap.
             Task { await refreshConversationForRunningPoll() }
         }
+        .onChange(of: model.runningPollIsActive) { _, active in
+            guard !isHistoricalSession, !active else { return }
+            // The poll sleeps before its first tick. A turn that finishes
+            // inside that gap used to leave the page on the empty read it
+            // took when the session opened.
+            Task { await refreshConversationForRunningPoll() }
+        }
         .onChange(of: model.deliveredPrompts[sessionId]) { _, delivered in
             // A message that was held for the end of a turn has gone. Draw it
             // the way a send from the field is drawn, and follow it down: the
@@ -819,6 +872,9 @@ struct SessionDetailView: View {
                     continue
                 }
                 showAnswerReceipt(receipt.receipt.text)
+                // The receipt names the turn. It does not carry the reply.
+                // Read the page now: the running poll may already have stopped.
+                Task { await refreshConversationForRunningPoll() }
             }
         }
         .onChange(of: scenePhase) { _, phase in
@@ -913,8 +969,8 @@ struct SessionDetailView: View {
         Color.clear
             .frame(height: isHistoricalSession ? 72 : (composerReservedHeight ?? composerHeight) + 16)
             .id(Self.endAnchor)
-            .onGeometryChange(for: CGFloat.self) { geometry in
-                geometry.frame(in: .named(Self.space)).minY
+            .onGeometryChange(for: CGFloat.self) { [space = Self.space] geometry in
+                geometry.frame(in: .named(space)).minY
             } action: { bottom in
                 onConversationContentBottomChanged?(bottom)
             }
@@ -939,7 +995,9 @@ struct SessionDetailView: View {
                 // the proof the message arrived -- this is only the promise.
                 ForEach(outgoing) { message in
                     PendingBubble(text: message.text, visible: message.landed)
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { frame in
+                        .onGeometryChange(for: CGRect.self) { [space = Self.space] proxy in
+                            proxy.frame(in: .named(space))
+                        } action: { frame in
                             land(message.id, at: frame)
                         }
                         .padding(.top, 14)
@@ -987,7 +1045,9 @@ struct SessionDetailView: View {
             }
             .padding(.horizontal, 18)
             .padding(.top, topRowVisible ? 58 : 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         // A conversation is read from the bottom, and it stays pinned there
         // as the composer and the dock change height.
         //
@@ -1402,6 +1462,38 @@ struct SessionDetailView: View {
         openTopCard = openTopCard == card ? nil : card
     }
 
+    /// A tap outside the glass, or a second tap on the title, puts the card away.
+    private func dismissTopCard() {
+        guard openTopCard != nil else { return }
+        goalNotice = nil
+        openTopCard = nil
+    }
+
+    private func goalCard(_ goal: SessionGoal) -> some View {
+        SessionGoalCard(
+            goal: goal,
+            now: .now,
+            notice: goalNotice,
+            onEdit: { beginGoalEdit(goal) },
+            onPause: {
+                runGoalAction {
+                    try await goalPlan.actions.pause(sessionId: sessionId, goalId: goal.id)
+                }
+            },
+            onResume: {
+                runGoalAction {
+                    try await goalPlan.actions.resume(sessionId: sessionId, goalId: goal.id)
+                }
+            },
+            onDelete: {
+                runGoalAction {
+                    try await goalPlan.actions.delete(sessionId: sessionId, goalId: goal.id)
+                }
+            },
+            onCollapse: { dismissTopCard() },
+        )
+    }
+
     /// The card behind the open capsule, drawn from the store's current value.
     @ViewBuilder
     private func topCard(_ card: SessionTopCard) -> some View {
@@ -1543,10 +1635,11 @@ struct SessionDetailView: View {
             if isHistoricalSession {
                 historicalStatsFooter
             } else {
-            // While the thinking strip is out the field is blurred and out
-            // of reach; a tap anywhere else puts the strip away, so the
-            // composer is a surface with an exit rather than a mode.
-            if showingModelPicker {
+            // Classic blurs the field under the thinking strip and needs a
+            // full-screen tap to put it away. Apple Design morphs that strip
+            // into a card and dismisses from the window observer, so this
+            // catcher would steal the conversation's scroll.
+            if classicModelStrip {
                 Color.clear
                     .contentShape(.rect)
                     .ignoresSafeArea()
@@ -1653,7 +1746,10 @@ struct SessionDetailView: View {
                                 // drawer rises from the bottom edge. The beat
                                 // between them is the point: two surfaces
                                 // arriving at once read as one jump.
-                                withMizarAnimation(.mizarMorphOut) { showingModelPicker = false }
+                                withMizarAnimation(.mizarMorphOut) {
+                                    showingModelPicker = false
+                                    appleBridge.showingModel = false
+                                }
                                 composerFocused = false
                                 Task {
                                     try? await Task.sleep(for: .milliseconds(90))
@@ -1662,6 +1758,7 @@ struct SessionDetailView: View {
                             },
                             onPermissionApplied: { await refreshStatsFromCache() },
                             onDevice: composerOnDevice,
+                            appleBridge: appleBridge,
                             onWillSend: { text in launch(text) },
                             onSent: { sent in
                                 // The edit is over the moment its text leaves;
@@ -1673,7 +1770,7 @@ struct SessionDetailView: View {
                             onCollapsedHeightChanged: { height in
                                 collapsedComposerHeight = height
                                 if let extra = collapsedComposerExtra {
-                                    composerReservedHeight = height + extra
+                                    assignComposerReserve(height + extra)
                                 }
                             },
                             onContextChanged: {
@@ -1722,9 +1819,13 @@ struct SessionDetailView: View {
                     .animation(Motion.pick(.mizarSmooth), value: composerStatusItems.isEmpty)
                     .overlayPreferenceValue(ComposerShellBoundsKey.self) { shellBounds in
                         GeometryReader { stack in
+                            let measuredStack = SessionGeometryProxy(proxy: stack)
+                            let expandedNow = composerExpanded
+                            let animatingNow = composerAnimating
                             Color.clear
                                 .onGeometryChange(for: CGFloat?.self) { _ in
-                                    guard !composerExpanded, !composerAnimating,
+                                    let stack = measuredStack.proxy
+                                    guard !expandedNow, !animatingNow,
                                           let shell = shellBounds.shell,
                                           let chrome = shellBounds.chrome,
                                           let fieldHeight = shellBounds.fieldHeight,
@@ -1739,7 +1840,7 @@ struct SessionDetailView: View {
                                     guard !composerExpanded, !composerAnimating, let extra else { return }
                                     collapsedComposerExtra = extra
                                     if let height = collapsedComposerHeight {
-                                        composerReservedHeight = height + extra
+                                        assignComposerReserve(height + extra)
                                     }
                                 }
                         }
@@ -1748,12 +1849,12 @@ struct SessionDetailView: View {
                     }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                         if !composerExpanded && !composerAnimating && collapsedComposerHeight == nil {
-                            composerReservedHeight = height
+                            assignComposerReserve(height)
                         }
                         composerHeight = height
                     }
-                    .onGeometryChange(for: CGRect.self) { geometry in
-                        geometry.frame(in: .named(Self.space))
+                    .onGeometryChange(for: CGRect.self) { [space = Self.space] geometry in
+                        geometry.frame(in: .named(space))
                     } action: { frame in
                         onComposerFrameChanged?(frame)
                     }
@@ -1762,9 +1863,30 @@ struct SessionDetailView: View {
         }
         // Hug the controls. Accepting the overlay's full height left an
         // invisible layer over the conversation, and a drag there never
-        // scrolled the page. The thinking strip is the exception: its dim
-        // has to cover the screen so a tap outside it can put it away.
-        .fixedSize(horizontal: false, vertical: !showingModelPicker && !composerExpanded)
+        // scrolled the page. The classic thinking strip is the exception: its
+        // dim has to cover the screen so a tap outside it can put it away.
+        .fixedSize(horizontal: false, vertical: !classicModelStrip && !composerExpanded)
+        .onChange(of: composerStyle) { _, _ in
+            animateComposerReserve = true
+        }
+    }
+
+    /// Classic owns the full-screen model dim. Apple Design does not.
+    private var classicModelStrip: Bool {
+        showingModelPicker && composerStyle == .classic
+    }
+
+    /// Write the scroll reserve. A style switch animates the next value; a
+    /// keystroke writes it directly so the spacer tracks the field.
+    private func assignComposerReserve(_ height: CGFloat) {
+        let changed = composerReservedHeight.map { abs($0 - height) > 0.5 } ?? true
+        guard changed else { return }
+        if animateComposerReserve {
+            animateComposerReserve = false
+            withMizarAnimation(.mizarSmooth) { composerReservedHeight = height }
+        } else {
+            composerReservedHeight = height
+        }
     }
 
     /// The only bottom chrome a historical page gets: its saved figures.

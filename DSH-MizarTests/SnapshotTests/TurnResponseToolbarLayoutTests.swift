@@ -13,8 +13,8 @@ import MizarKit
 @Suite(.serialized)
 @MainActor
 struct TurnResponseToolbarLayoutTests {
-    @Test(arguments: [DynamicTypeSize.large, .accessibility5])
-    func narrowToolbarHasFiniteHostedExtent(_ size: DynamicTypeSize) async throws {
+    @Test(arguments: [ComposerStyle.classic, .appleDesign], [DynamicTypeSize.large, .accessibility5])
+    func narrowToolbarHasFiniteHostedExtent(_ style: ComposerStyle, _ size: DynamicTypeSize) async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let calendar = Calendar.current
         let now = Date.now
@@ -31,13 +31,24 @@ struct TurnResponseToolbarLayoutTests {
                 TurnResponseToolbar(turn: turn, sessionId: "layout-only", text: "The full original response", at: date)
                     .environment(model)
                     .environment(\.dynamicTypeSize, size)
+                    .environment(\.composerStyleOverride, style)
                     .padding(.horizontal, 16)
             )
+            controller.traitOverrides.preferredContentSizeCategory = size == .accessibility5
+                ? .accessibilityExtraExtraExtraLarge
+                : .large
             let proposed = CGSize(width: 320, height: 10_000)
             let fitting = controller.sizeThatFits(in: proposed)
             #expect(fitting.width.isFinite && fitting.height.isFinite)
             #expect(fitting.width > 0 && fitting.width <= 320)
-            #expect(fitting.height >= 44, "A root smaller than its mandatory action height is not a valid toolbar extent")
+            if style == .classic {
+                #expect(fitting.height >= 44, "Classic keeps the 44pt action row")
+            } else if size == .large {
+                #expect(fitting.height >= 28, "Apple Design still draws the icons, got \(fitting.height)")
+                #expect(fitting.height < 44, "Apple Design must not leave a 44pt hole at the default size, got \(fitting.height)")
+            } else {
+                #expect(fitting.height >= 44, "Accessibility XXXL must grow the 30pt row past 44pt, got \(fitting.height)")
+            }
             #expect(fitting.height < proposed.height, "A finite toolbar must not consume the unbounded measurement proposal")
             let window = UIWindow(windowScene: scene)
             window.frame = CGRect(x: 0, y: 0, width: 320, height: max(200, fitting.height + 100))
@@ -53,7 +64,7 @@ struct TurnResponseToolbarLayoutTests {
             }
             #expect(image.size.width == 320)
             #expect(image.size.height >= fitting.height)
-            XCTContext.runActivity(named: "Supplementary production toolbar 320pt \(size) \(date.timeIntervalSince1970)") { activity in
+            XCTContext.runActivity(named: "Supplementary production toolbar 320pt \(style.rawValue) \(size) \(date.timeIntervalSince1970)") { activity in
                 let attachment = XCTAttachment(image: image)
                 attachment.lifetime = .keepAlways
                 activity.add(attachment)

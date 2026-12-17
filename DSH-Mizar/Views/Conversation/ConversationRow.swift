@@ -9,6 +9,47 @@ import SwiftUI
 import UIKit
 import MizarKit
 
+/// Which conversation chrome this screen draws.
+///
+/// Production reads ``ComposerStyle`` from `AppStorage`. A test injects
+/// ``composerStyleOverride`` so a simulator that already stored Classic cannot
+/// flip a measurement, and so a snapshot can pin the look it recorded.
+struct ConversationDesign: DynamicProperty {
+    @AppStorage(ComposerStyle.storageKey) private var stored: ComposerStyle = .appleDesign
+    @Environment(\.composerStyleOverride) private var overrideStyle
+
+    var isApple: Bool { (overrideStyle ?? stored) == .appleDesign }
+}
+
+/// The Apple Design conversation's fixed sizes.
+///
+/// Classic does not read these. A layout test can name the same numbers the
+/// views draw, so a radius or a toolbar height cannot drift quietly.
+enum ConversationAppleMetrics {
+    static let bubbleRadius: CGFloat = 20
+    static let bubblePaddingH: CGFloat = 14
+    static let bubblePaddingV: CGFloat = 10
+    /// Deep star blue for a dark-mode user bubble. Light mode keeps the accent.
+    static let nightBubble = Color(red: 28 / 255, green: 92 / 255, blue: 158 / 255)
+    static let bodyLineSpacing: CGFloat = 3.5
+    static let headingTop: CGFloat = 18
+    static let headingTopMinor: CGFloat = 16
+    static let headingBottom: CGFloat = 6
+    static let blockGap: CGFloat = 10
+    static let codeRadius: CGFloat = 18
+    /// Extra under a turn. The list already leaves 14; 12 more is a 26pt breath.
+    static let turnGapExtra: CGFloat = 12
+    static let processRail: CGFloat = 1.5
+    static let processInset: CGFloat = 12
+    static let fileRadius: CGFloat = 18
+    static let fileGroupRadius: CGFloat = 22
+    static let fileGroupInset: CGFloat = 5
+    static let failureRadius: CGFloat = 20
+    static let toolbarHeight: CGFloat = 30
+    static let toolbarIcon: CGFloat = 14
+    static let goalCardRadius: CGFloat = 28
+}
+
 /// One item, drawn by kind.
 struct ConversationRow: View {
     let item: ConversationItem
@@ -117,6 +158,8 @@ private struct MessageText: View {
 /// The operator's words.
 private struct UserBubble: View {
     @Environment(\.messageActions) private var actions
+    @Environment(\.colorScheme) private var colorScheme
+    private var design = ConversationDesign()
 
     let text: String
     /// What this phone sent with the prompt, above the words.
@@ -133,17 +176,7 @@ private struct UserBubble: View {
                 if !attachments.isEmpty {
                     HStack(spacing: 6) {
                         ForEach(attachments) { attachment in
-                            HStack(spacing: 4) {
-                                Image(systemName: attachment.isImage ? "photo" : "doc")
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text(attachment.label)
-                                    .font(.caption2)
-                                    .lineLimit(1)
-                            }
-                            .foregroundStyle(Theme.onAccent.opacity(0.85))
-                            .padding(.horizontal, 8)
-                            .frame(height: 22)
-                            .background(Theme.onAccent.opacity(0.12), in: Capsule())
+                            attachmentMark(attachment)
                         }
                     }
                     .accessibilityIdentifier("message.attachments")
@@ -188,6 +221,41 @@ private struct UserBubble: View {
         actions.didCopy()
     }
 
+    /// A file that went with the prompt, above the bubble.
+    ///
+    /// Classic keeps the old on-accent chip. Apple Design draws its own
+    /// capsule: the bubble's ink is white, and painting that ink onto a chip
+    /// that sits on the page made a white label on a white ground.
+    @ViewBuilder
+    private func attachmentMark(_ attachment: DeliveredAttachment) -> some View {
+        let icon = Image(systemName: attachment.isImage ? "photo" : "doc")
+            .font(.system(size: 10, weight: .semibold))
+        let name = Text(attachment.label)
+            .font(.caption2)
+            .lineLimit(1)
+        if design.isApple {
+            HStack(spacing: 4) {
+                icon.foregroundStyle(.secondary)
+                name.foregroundStyle(.primary)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(.fill.tertiary, in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.5)
+            }
+        } else {
+            HStack(spacing: 4) {
+                icon
+                name
+            }
+            .foregroundStyle(Theme.onAccent.opacity(0.85))
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(Theme.onAccent.opacity(0.12), in: Capsule())
+        }
+    }
+
     /// The bubble's look: the words, padded, on the accent colour.
     private var bubbleBody: some View {
         HStack(spacing: 0) {
@@ -198,14 +266,44 @@ private struct UserBubble: View {
                 // belongs to the bubble's own words and only those, so
                 // identifier plus label names one element.
                 .accessibilityIdentifier("conversation.userMessage")
-                .foregroundStyle(Theme.onAccent)
-                .tint(Theme.onAccent)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background {
-                    RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
-                        .fill(Color.accentColor.gradient)
-                }
+                .foregroundStyle(design.isApple ? AnyShapeStyle(.white) : AnyShapeStyle(Theme.onAccent))
+                .tint(design.isApple ? Color.white : Theme.onAccent)
+                .padding(.horizontal, design.isApple ? ConversationAppleMetrics.bubblePaddingH : 14)
+                .padding(.vertical, design.isApple ? ConversationAppleMetrics.bubblePaddingV : 9)
+                .background { bubbleFill }
+                .overlay { bubbleHighlight }
+        }
+    }
+
+    private var bubbleFill: some View {
+        let radius = design.isApple ? ConversationAppleMetrics.bubbleRadius : Theme.Radius.lg
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return shape.fill(bubbleColor)
+    }
+
+    /// Light mode keeps the star-blue accent. Dark mode leaves the pure white
+    /// slab behind: a lifted deep blue, with white words on it.
+    private var bubbleColor: AnyShapeStyle {
+        if design.isApple {
+            let fill = colorScheme == .dark ? ConversationAppleMetrics.nightBubble : Color.accentColor
+            return AnyShapeStyle(fill)
+        }
+        return AnyShapeStyle(Color.accentColor.gradient)
+    }
+
+    /// A hairline of light along the top edge of the dark bubble.
+    @ViewBuilder
+    private var bubbleHighlight: some View {
+        if design.isApple, colorScheme == .dark {
+            RoundedRectangle(cornerRadius: ConversationAppleMetrics.bubbleRadius, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.42), Color.white.opacity(0)],
+                        startPoint: .top,
+                        endPoint: .center,
+                    ),
+                    lineWidth: 0.5,
+                )
         }
     }
 
@@ -220,6 +318,7 @@ private struct UserBubble: View {
 private struct AgentText: View {
     /// The gate that holds a reveal while a drawer moves.
     @Environment(\.drawerGate) private var drawerGate
+    private var design = ConversationDesign()
     let text: String
     /// Whether this answer is being typed onto the page as it arrives.
     var typing: Bool = false
@@ -229,7 +328,7 @@ private struct AgentText: View {
     var body: some View {
         TypewriterMessage(text: text, typing: typing, gate: drawerGate, onStarted: onTypingStarted)
             .font(.body)
-            .lineSpacing(4)
+            .modifier(ClassicBodySpacing(enabled: !design.isApple))
             .foregroundStyle(.primary)
             // A readable measure on a wide screen; edge to edge on a phone.
             .frame(maxWidth: 680, alignment: .leading)
@@ -256,5 +355,19 @@ private struct SystemNote: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+    }
+}
+
+/// The old answer measure. Apple Design sets the 3.5pt spacing on each block
+/// instead, so the two do not add.
+private struct ClassicBodySpacing: ViewModifier {
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.lineSpacing(4)
+        } else {
+            content
+        }
     }
 }

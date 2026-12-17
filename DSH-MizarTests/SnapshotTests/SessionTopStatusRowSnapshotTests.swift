@@ -115,7 +115,7 @@ struct SessionTopStatusRowSnapshotTests {
         )
 
         let snapshot = try SnapshotHarness.assertSnapshot(
-            of: card,
+            of: card.environment(\.composerStyleOverride, .classic),
             named: "SessionGoalCard-active",
             size: CGSize(width: 370, height: 220),
         )
@@ -136,7 +136,7 @@ struct SessionTopStatusRowSnapshotTests {
         )
 
         let snapshot = try SnapshotHarness.assertSnapshot(
-            of: card,
+            of: card.environment(\.composerStyleOverride, .classic),
             named: "SessionGoalCard-paused",
             size: CGSize(width: 370, height: 220),
         )

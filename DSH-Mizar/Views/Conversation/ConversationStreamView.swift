@@ -35,6 +35,7 @@ import MizarKit
 struct ConversationStreamView: View {
     /// The gate that holds a reveal while a drawer moves.
     @Environment(\.drawerGate) private var drawerGate
+    private var design = ConversationDesign()
     let sessionId: String
     /// The blocks, oldest first.
     let stream: TurnStream
@@ -210,8 +211,16 @@ struct ConversationStreamView: View {
                     .padding(.bottom, 12)
             }
             if fold.showsProcess, !fold.process.isEmpty {
-                blockList(fold.process, foldable: true)
-                    .transition(.rise(distance: 6, blur: 0))
+                Group {
+                    if design.isApple {
+                        ProcessTrack {
+                            blockList(fold.process, foldable: true, quiet: true)
+                        }
+                    } else {
+                        blockList(fold.process, foldable: true)
+                    }
+                }
+                .transition(.rise(distance: 6, blur: 0))
             }
             if let summary = fold.summary {
                 body(summary, latestBodyId: latestBodyId)
@@ -259,7 +268,7 @@ struct ConversationStreamView: View {
             Button {
                 withMizarAnimation(.mizarSmooth) { showsProcess.toggle() }
             } label: {
-                header.label(expanded: showsProcess, expandable: true)
+                header.label(expanded: showsProcess, expandable: true, apple: design.isApple)
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("conversation.stream.header")
@@ -268,7 +277,7 @@ struct ConversationStreamView: View {
                 ? String(localized: "Hide the process")
                 : String(localized: "Show the process")))
         } else {
-            header.label(expanded: false, expandable: false)
+            header.label(expanded: false, expandable: false, apple: design.isApple)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("conversation.stream.header")
         }
@@ -318,7 +327,7 @@ struct ConversationStreamView: View {
     ///
     /// The same drawing for the running stream and for the unfolded process,
     /// so the process that comes back is the process that was there.
-    @ViewBuilder private func blockList(_ blocks: [StreamBlock], foldable: Bool) -> some View {
+    @ViewBuilder private func blockList(_ blocks: [StreamBlock], foldable: Bool, quiet: Bool = false) -> some View {
         let lastId = stream.blocks.last?.id
         let latestBody = latestBodyId
         VStack(alignment: .leading, spacing: 10) {
@@ -345,7 +354,7 @@ struct ConversationStreamView: View {
                         current: isLive ? stream.current : nil,
                     )
                 case .body:
-                    body(block, latestBodyId: latestBody)
+                    body(block, latestBodyId: latestBody, quiet: quiet)
                 }
             }
         }
@@ -372,7 +381,7 @@ struct ConversationStreamView: View {
         stream.blocks.last(where: { $0.kind == .body })?.id
     }
 
-    @ViewBuilder private func body(_ block: StreamBlock, latestBodyId: Int?) -> some View {
+    @ViewBuilder private func body(_ block: StreamBlock, latestBodyId: Int?, quiet: Bool = false) -> some View {
         if block.text.isEmpty {
             EmptyView()
         } else {
@@ -392,7 +401,7 @@ struct ConversationStreamView: View {
                 onStopped: onTypingStopped,
             )
             .font(.body)
-            .foregroundStyle(.primary)
+            .foregroundStyle(quiet ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
             .accessibilityIdentifier(block.isFinal ? "conversation.stream.answer" : "conversation.stream.narration")
         }
     }
@@ -514,15 +523,15 @@ private struct StreamHeader {
 
     /// The line, with a disclosure mark when a process is folded behind it.
     @MainActor
-    func label(expanded: Bool, expandable: Bool) -> some View {
-        HStack(spacing: 7) {
+    func label(expanded: Bool, expandable: Bool, apple: Bool = false) -> some View {
+        HStack(alignment: .center, spacing: apple ? 6 : 7) {
             Image(systemName: interrupted ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .font(.footnote)
+                .font(apple ? .caption.weight(.semibold) : .footnote)
                 .foregroundStyle(interrupted ? Theme.waiting : Theme.running)
                 .symbolRenderingMode(.hierarchical)
                 .frame(width: 20, height: 20)
             Text(title)
-                .font(.subheadline.weight(.medium))
+                .font(apple ? .caption.weight(.semibold) : .subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
                 .contentTransition(.numericText())
             if expandable {

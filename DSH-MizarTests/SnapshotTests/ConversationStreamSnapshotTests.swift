@@ -81,6 +81,9 @@ struct ConversationStreamSnapshotTests {
             .padding(18)
         }
         .frame(width: 360, height: height(variant))
+        // Apple Design changes the process rail and the type. These goldens
+        // are the Classic stream.
+        .environment(\.composerStyleOverride, .classic)
     }
 
     private func height(_ variant: Variant) -> CGFloat {
@@ -97,7 +100,7 @@ struct ConversationStreamSnapshotTests {
 
     @Test(arguments: Variant.allCases)
     func conversationStream(_ variant: Variant) throws {
-        try SnapshotHarness.assertSnapshot(
+        _ = try SnapshotHarness.assertSnapshot(
             of: view(variant),
             named: "conversation-stream-\(variant.rawValue)",
             size: CGSize(width: 360, height: height(variant)),

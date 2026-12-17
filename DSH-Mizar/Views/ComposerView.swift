@@ -69,6 +69,11 @@ struct ComposerView: View {
     /// The two on-device entries' state, owned by the screen so a task survives
     /// the rebuids a scrolling conversation causes.
     let onDevice: ComposerOnDeviceInput
+    /// The Apple Design morph overlay's store. The screen owns it so the
+    /// overlay can live in the session's own view tree and travel with the
+    /// conversation card. Tests that host `ComposerView` alone get a private
+    /// one.
+    var appleBridge: AppleComposerBridge? = nil
     /// Called the moment a send is tapped, with what is being sent: the screen
     /// puts it in flight towards the conversation before the host has answered.
     var onWillSend: (String) -> Void = { _ in }
@@ -139,8 +144,22 @@ struct ComposerView: View {
     /// rest is 98 points tall: 13 above, this, 6 below, 42 of controls.
     @ScaledMetric(relativeTo: .body) private var restingFieldFloor: CGFloat = 37
 
+    @AppStorage(ComposerStyle.storageKey) private var storedComposerStyle: ComposerStyle = .appleDesign
+    @Environment(\.composerStyleOverride) private var composerStyleOverride
+    /// Tests inject ``composerStyleOverride``. Production reads the setting.
+    private var composerStyle: ComposerStyle { composerStyleOverride ?? storedComposerStyle }
+    @State private var ownedAppleBridge = AppleComposerBridge()
+
+    private var bridge: AppleComposerBridge { appleBridge ?? ownedAppleBridge }
+
     /// The height the resting field is laid out at.
-    private var restingFieldHeight: CGFloat { max(fieldHeight, restingFieldFloor) }
+    ///
+    /// Classic keeps its 37pt floor. Apple Design's capsule is the 44pt island,
+    /// so one line is centered inside that instead of shrinking the rail.
+    private var restingFieldHeight: CGFloat {
+        let floor = composerStyle == .classic ? restingFieldFloor : AppleComposerMetrics.island
+        return max(fieldHeight, floor)
+    }
 
     // MARK: Attachments
 
@@ -173,39 +192,7 @@ struct ComposerView: View {
             // view, and focus does not survive the swap -- the keyboard dropped
             // on every expand and collapse until this was one view. See
             // ``ComposerTextInput``.
-            ComposerTextInput(
-                text: $text,
-                expanded: expanded,
-                wantsFocus: focused,
-                knownTokenNames: knownTokenNames,
-                insertion: insertion,
-                onInsertionApplied: onInsertionApplied,
-                edit: pendingEdit,
-                onEditFinished: { outcome in
-                    pendingEdit = nil
-                    _ = outcome
-                },
-                onSelectionChanged: { range in composerSelection = range },
-                onCompositionChanged: { composing in
-                    isComposing = composing
-                    // A composition starting mid-rewrite means the operator is
-                    // editing: the answer is already stale and nobody is
-                    // waiting for it.
-                    if composing, onDevice.isEnhancing { onDevice.cancelEnhancement() }
-                },
-                onDictationPress: beginDictation,
-                onDictationRelease: {
-                    dictationCancelling = false
-                    onDevice.endHold()
-                },
-                onDictationCancel: {
-                    dictationCancelling = true
-                    onDevice.cancelHold()
-                },
-                onSlashTokenChanged: onSlashTokenChanged,
-                onFocusChanged: { value in focused = value },
-                onMeasuredHeight: { height in fieldHeight = height },
-            )
+            composerField(centersShortContent: false)
             .frame(maxWidth: .infinity, maxHeight: expanded ? .infinity : nil, alignment: .topLeading)
             // Resting, the field is as tall as its own text -- one line to
             // eight, measured at the width it actually has -- and scrolls
@@ -221,7 +208,9 @@ struct ComposerView: View {
             .padding(.bottom, 6)
             .accessibilityIdentifier("composer.field")
             .interfaceTourAnchor(.composerField)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(SessionDetailView.space)) } action: { frame in
+            .onGeometryChange(for: CGRect.self) { [space = SessionDetailView.space] proxy in
+                proxy.frame(in: .named(space))
+            } action: { frame in
                 ComposerGeometry.shared.field = frame
             }
 
@@ -317,7 +306,11 @@ struct ComposerView: View {
         }
     }
 
-    var body: some View {
+    var body: some View { styledShell }
+
+    /// The classic slab, unchanged: one glass surface, the old popovers, the
+    /// keyboard chevron. Apple Design is a different tree.
+    private var classicShell: some View {
         content
         // The strip replaces the field while it is out: the field is still
         // behind it, and what is left of it is a blurred surface rather than a
@@ -356,8 +349,13 @@ struct ComposerView: View {
         }
         .overlayPreferenceValue(ComposerRestingBoundsKey.self) { bounds in
             GeometryReader { shell in
+                let measuredShell = ComposerShellProxy(proxy: shell)
+                let expandedNow = expanded
+                let restingNow = restingFieldHeight
+                let insetsNow = restingInsets
                 Color.clear
                     .onGeometryChange(for: ComposerRestingMeasurement?.self) { _ in
+                        let shell = measuredShell.proxy
                         guard let editor = bounds.editor, let chrome = bounds.chrome else { return nil }
                         let editorHeight = shell[editor].height
                         let chromeHeight = shell[chrome].height
@@ -365,13 +363,13 @@ struct ComposerView: View {
                               chromeHeight.isFinite, chromeHeight >= 0 else { return nil }
                         // Never subtract an animated expanded editor to infer a target.
                         // Refresh padding only when the actual editor is resting.
-                        var insets = restingInsets
-                        if !expanded, abs(editorHeight - restingFieldHeight) <= 0.5 {
+                        var insets = insetsNow
+                        if !expandedNow, abs(editorHeight - restingNow) <= 0.5 {
                             let measured = shell.size.height - editorHeight - chromeHeight
                             if measured.isFinite, measured >= 0 { insets = measured }
                         }
                         guard let insets else { return nil }
-                        let target = restingFieldHeight + chromeHeight + insets
+                        let target = restingNow + chromeHeight + insets
                         guard target.isFinite, target > 0 else { return nil }
                         return ComposerRestingMeasurement(insets: insets, height: target)
                     } action: { measurement in
@@ -382,6 +380,85 @@ struct ComposerView: View {
             }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+        }
+    }
+
+    private var appleShell: some View {
+        let quiet = AppleComposerMetrics.quietMark(
+            contextPercent: stats?.context?.percent,
+            permission: applePermissionPreset,
+        )
+        let isDictating = onDevice.dictation.phase != .idle
+        return AppleComposerChrome(
+            expanded: expanded,
+            showsRail: (focused || expanded) && !isDictating,
+            commandsOpen: showingCommands,
+            restingFieldHeight: restingFieldHeight,
+            sendMode: appleSendMode,
+            sendBusy: sending || uploading,
+            sends: sends,
+            blankDraft: blankDraft,
+            modelLabel: appleModelLabel,
+            contextPercent: stats?.context?.percent,
+            showsQuietContext: quiet == .context,
+            showsQuietPermission: quiet == .permission,
+            permissionPreset: applePermissionPreset,
+            permissionTitle: PermissionAppearance.label(for: applePermissionPreset, catalog: model.permissionCatalog),
+            canUseAgentControls: engineAvailability != .unsupported,
+            enhancing: onDevice.isEnhancing,
+            bridge: bridge,
+            dictation: onDevice.dictation.phase == .idle ? nil : onDevice.dictation,
+            dictationCancelling: dictationCancelling,
+            onOpenDictationSettings: openSettings,
+            onDismissDictation: { onDevice.resetDictation() },
+            showQueue: !model.isLocalAgentMode && !model.queuedComposerOperations.isEmpty,
+            queue: model.queuedComposerOperations,
+            onCancelQueue: cancelQueuedMessage,
+            onReviewPermission: { presentApple(.permission) },
+            onReviewModel: { presentApple(.model) },
+            attachments: attachments,
+            uploadProgress: uploadProgress,
+            onRemoveAttachment: remove,
+            attachmentError: attachmentError,
+            onPresent: presentApple,
+            onExpand: toggleAppleExpanded,
+            onSend: { Task { await primary() } },
+        ) {
+            composerField(centersShortContent: true)
+                .onGeometryChange(for: CGRect.self) { [space = SessionDetailView.space] proxy in
+                    proxy.frame(in: .named(space))
+                } action: { frame in
+                    ComposerGeometry.shared.field = frame
+                }
+        }
+        .padding(.horizontal, AppleComposerMetrics.horizontalMargin)
+        .padding(.bottom, AppleComposerMetrics.bottomPadding)
+        .composerMeasuredShell(
+            expanded: expanded,
+            restingFieldHeight: restingFieldHeight,
+            restingInsets: $restingInsets,
+            onCollapsedHeightChanged: onCollapsedHeightChanged,
+        )
+    }
+
+    private var styledShell: some View {
+        Group {
+            if composerStyle == .classic {
+                classicShell
+            } else {
+                appleShell
+            }
+        }
+        .animation(Motion.pick(.mizarSmooth), value: composerStyle)
+        .onChange(of: composerStyle) { _, _ in
+            setApplePanels(
+                commands: false,
+                model: false,
+                context: false,
+                permission: false,
+                enhance: false,
+                animation: .mizarMorphOut,
+            )
         }
         .mizarFeedback(.impact(weight: .light), trigger: sends)
         // A picker bound to this view rather than to a button: it has to survive
@@ -435,12 +512,25 @@ struct ComposerView: View {
         // same route here: the chevron, a tap on the conversation, a toolbar
         // page under the title, the sidebar's key.
         .onChange(of: focused) { _, isFocused in
+            if !isFocused, composerStyle != .classic {
+                setApplePanels(
+                    model: false,
+                    context: false,
+                    permission: false,
+                    enhance: false,
+                    animation: .mizarMorphOut,
+                )
+            }
             guard !isFocused, expanded else { return }
             withMizarAnimation(.mizarSmooth) { expanded = false }
         }
         .onAppear {
             configureDesktopEnhancement()
             onDevice.refreshAvailability()
+            syncAppleBridge()
+        }
+        .onChange(of: appleOverlayInput) { _, _ in
+            syncAppleBridge()
         }
         .onChange(of: scenePhase) { _, phase in
             // A rewrite nobody is waiting for and a microphone left running are
@@ -596,6 +686,213 @@ struct ComposerView: View {
         text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// The one editor, used by both styles. Focus and expand change its height,
+    /// not which view it is: a second `ComposerTextInput` would drop the keyboard.
+    private func composerField(centersShortContent: Bool) -> some View {
+        ComposerTextInput(
+            text: $text,
+            expanded: expanded,
+            wantsFocus: focused,
+            knownTokenNames: knownTokenNames,
+            insertion: insertion,
+            onInsertionApplied: onInsertionApplied,
+            edit: pendingEdit,
+            onEditFinished: { outcome in
+                pendingEdit = nil
+                _ = outcome
+            },
+            onSelectionChanged: { range in composerSelection = range },
+            onCompositionChanged: { composing in
+                isComposing = composing
+                // A composition starting mid-rewrite means the operator is
+                // editing: the answer is already stale and nobody is
+                // waiting for it.
+                if composing, onDevice.isEnhancing { onDevice.cancelEnhancement() }
+            },
+            onDictationPress: beginDictation,
+            onDictationRelease: {
+                dictationCancelling = false
+                onDevice.endHold()
+            },
+            onDictationCancel: {
+                dictationCancelling = true
+                onDevice.cancelHold()
+            },
+            onSlashTokenChanged: onSlashTokenChanged,
+            onFocusChanged: { value in focused = value },
+            onMeasuredHeight: { height in fieldHeight = height },
+            centersShortContent: centersShortContent,
+        )
+    }
+
+    private var appleSendMode: AppleComposerSendMode {
+        switch mode {
+        case .idle: .idle
+        case .send: .send
+        case .stop: .stop
+        }
+    }
+
+    private var applePermissionPreset: String? {
+        model.permissionPreset(for: sessionId, reported: stats?.permissionPreset)
+    }
+
+    private var appleModelLabel: String {
+        guard let selection = agreedModelSelection(
+            chosen: model.chosenModelSelection(for: sessionId),
+            reported: stats?.model,
+            fallback: model.modelCatalog?.defaultSelection,
+        ) else {
+            return String(localized: "Model")
+        }
+        return modelPillLabel(model: selection.model, effort: selection.reasoningEffort)
+    }
+
+    private var attachmentAvailability: ComposerAttachmentAvailability {
+        .resolve(
+            isLocalAgent: model.isLocalAgentMode,
+            engine: engineAvailability,
+            agentSupportsAttachments: model.agentSupportsAttachments(for: sessionId),
+            queueCapability: model.sessionQueueCapability,
+            advancedFeaturesUnlocked: model.advancedFeaturesUnlocked,
+        )
+    }
+
+    private var appleOverlayInput: AppleComposerOverlayInput {
+        let isDictating = onDevice.dictation.phase != .idle
+        return AppleComposerOverlayInput(
+            sessionId: sessionId,
+            stats: stats,
+            showingCommands: showingCommands,
+            showingModel: showingModel,
+            showingContext: showingContext,
+            showingPermission: showingPermission,
+            showingEnhance: showingEnhance,
+            showsRail: (focused || expanded) && !isDictating,
+            blankDraft: blankDraft,
+            modelLabel: appleModelLabel,
+            contextPercent: stats?.context?.percent,
+            permissionPreset: applePermissionPreset,
+            permissionTitle: PermissionAppearance.label(for: applePermissionPreset, catalog: model.permissionCatalog),
+            canUseAgentControls: engineAvailability != .unsupported,
+            attachment: attachmentAvailability,
+            enhanceAvailability: onDevice.enhancementAvailability,
+        )
+    }
+
+    /// Push the current screen state and closures into the observable bridge
+    /// the session's morph overlay reads. Values that are not panel state may
+    /// land here; panel open/close is written synchronously inside
+    /// ``setApplePanels`` so it stays in the same animation transaction.
+    private func syncAppleBridge() {
+        let target = bridge
+        target.onPresent = { card in presentApple(card) }
+        target.onDismiss = { dismissAppleCards() }
+        target.onOpenDrawer = { onOpenModelDrawer() }
+        target.onBrowse = {
+            setApplePanels(commands: false, animation: .mizarMorphOut)
+            onBrowseCommands()
+        }
+        target.onAttachment = { kind in attachFromApple(kind) }
+        target.onLocked = { showingPaywall = true }
+        target.onApplied = onPermissionApplied
+        target.onContextChanged = onContextChanged
+        target.onEnhance = { intent in
+            setApplePanels(enhance: false, animation: .mizarMorphOut)
+            onDevice.enhance(draft: text, intent: intent, revision: draftRevision)
+        }
+        target.onOpenSettings = openSettings
+        target.apply(appleOverlayInput)
+    }
+
+    /// The one writer for the five Apple Design panels. The screen's bindings
+    /// and the bridge the overlay observes change together inside one
+    /// `withMizarAnimation` transaction, so the glass morph is never a hard
+    /// jump between two updates.
+    private func setApplePanels(
+        commands: Bool? = nil,
+        model: Bool? = nil,
+        context: Bool? = nil,
+        permission: Bool? = nil,
+        enhance: Bool? = nil,
+        focusIfNeeded: Bool = false,
+        animation: Animation,
+    ) {
+        withMizarAnimation(animation) {
+            if focusIfNeeded { focused = true }
+            let nextCommands = commands ?? showingCommands
+            let nextModel = model ?? showingModel
+            let nextContext = context ?? showingContext
+            let nextPermission = permission ?? showingPermission
+            let nextEnhance = enhance ?? showingEnhance
+            showingCommands = nextCommands
+            showingModel = nextModel
+            showingContext = nextContext
+            showingPermission = nextPermission
+            showingEnhance = nextEnhance
+            let target = bridge
+            target.showingCommands = nextCommands
+            target.showingModel = nextModel
+            target.showingContext = nextContext
+            target.showingPermission = nextPermission
+            target.showingEnhance = nextEnhance
+        }
+    }
+
+    /// One card at a time. Opening a rail card also raises the keyboard, because
+    /// those buttons live on the rail that only exists while the field is up.
+    private func presentApple(_ card: AppleComposerCard) {
+        let opening: Bool
+        switch card {
+        case .commands: opening = !showingCommands
+        case .model: opening = !showingModel
+        case .context: opening = !showingContext
+        case .permission: opening = !showingPermission
+        case .enhance: opening = !showingEnhance
+        }
+        setApplePanels(
+            commands: opening && card == .commands,
+            model: opening && card == .model,
+            context: opening && card == .context,
+            permission: opening && card == .permission,
+            enhance: opening && card == .enhance,
+            focusIfNeeded: opening && card.livesOnRail,
+            animation: opening ? .mizarMorphIn : .mizarMorphOut,
+        )
+    }
+
+    private func dismissAppleCards() {
+        setApplePanels(
+            commands: false,
+            model: false,
+            context: false,
+            permission: false,
+            enhance: false,
+            animation: .mizarMorphOut,
+        )
+    }
+
+    private func toggleAppleExpanded() {
+        withMizarAnimation(.mizarSmooth) {
+            expanded.toggle()
+            if expanded { focused = true }
+        }
+    }
+
+    /// The `+` card's photo and file buttons. A locked paid attachment opens
+    /// the account screen; every other refusal just closes the card.
+    private func attachFromApple(_ kind: AttachmentPickerKind) {
+        setApplePanels(commands: false, animation: .mizarMorphOut)
+        guard attachmentAvailability.canAttach else {
+            if attachmentAvailability == .paidAccountRequired { showingPaywall = true }
+            return
+        }
+        switch kind {
+        case .photo: showingPhotoPicker = true
+        case .file: showingFileImporter = true
+        }
+    }
+
     /// Open the intent window, closing the other panels first.
     private func showEnhancePanel() {
         guard !blankDraft, !isComposing else { return }
@@ -603,12 +900,13 @@ struct ComposerView: View {
         // session can stay open while it moves.
         configureDesktopEnhancement()
         onDevice.refreshAvailability()
-        withMizarAnimation(.mizarSnappy) {
-            showingModel = false
-            showingContext = false
-            showingCommands = false
-            showingEnhance = true
-        }
+        setApplePanels(
+            commands: false,
+            model: false,
+            context: false,
+            enhance: true,
+            animation: .mizarMorphIn,
+        )
     }
 
     /// Tell the controller how to reach the desktop model.
@@ -639,12 +937,14 @@ struct ComposerView: View {
     private func beginDictation() {
         guard !onDevice.isEnhancing else { return }
         dictationCancelling = false
-        withMizarAnimation(.mizarSnappy) {
-            showingModel = false
-            showingContext = false
-            showingCommands = false
-            showingEnhance = false
-        }
+        setApplePanels(
+            commands: false,
+            model: false,
+            context: false,
+            permission: composerStyle != .classic ? false : nil,
+            enhance: false,
+            animation: .mizarSnappy,
+        )
         let range = focused
             ? composerSelection
             : NSRange(location: (text as NSString).length, length: 0)
@@ -810,11 +1110,16 @@ struct ComposerView: View {
                 mode: runningWhenSent && guided ? .steer : .queue,
             )
             if queued != nil {
+                // Same follow-up as a direct send. A queued message is not on
+                // the page until a later read, and the running poll's first
+                // tick is ten seconds away.
+                onWillSend(display)
                 withMizarAnimation(.mizarSmooth) {
                     text = ""
                     attachments = []
                 }
                 uploadProgress.clear()
+                await onSent(display)
             } else {
                 attachmentError = model.problem
                     ?? conversationSettingsCopy("The message could not be queued durably.")
@@ -1121,12 +1426,12 @@ struct ComposerShellBoundsKey: PreferenceKey {
     }
 }
 
-private struct ComposerRestingBounds {
-    var editor: Anchor<CGRect>?
-    var chrome: Anchor<CGRect>?
+struct ComposerRestingBounds {
+    var editor: Anchor<CGRect>? = nil
+    var chrome: Anchor<CGRect>? = nil
 }
 
-private struct ComposerRestingBoundsKey: PreferenceKey {
+struct ComposerRestingBoundsKey: PreferenceKey {
     static var defaultValue: ComposerRestingBounds { ComposerRestingBounds() }
 
     static func reduce(value: inout ComposerRestingBounds, nextValue: () -> ComposerRestingBounds) {
@@ -1139,6 +1444,61 @@ private struct ComposerRestingBoundsKey: PreferenceKey {
 private struct ComposerRestingMeasurement: Equatable {
     var insets: CGFloat
     var height: CGFloat
+}
+
+/// GeometryProxy is not Sendable. The height closure is, and it only reads the proxy.
+private struct ComposerShellProxy: @unchecked Sendable {
+    let proxy: GeometryProxy
+}
+
+private extension View {
+    /// The shell-height equation both styles report: resting field + chrome +
+    /// insets. Expanded layout does not rewrite the compact target.
+    func composerMeasuredShell(
+        expanded: Bool,
+        restingFieldHeight: CGFloat,
+        restingInsets: Binding<CGFloat?>,
+        onCollapsedHeightChanged: ((CGFloat) -> Void)?,
+    ) -> some View {
+        self
+            .transformAnchorPreference(key: ComposerShellBoundsKey.self, value: .bounds) { measurement, shell in
+                measurement.shell = shell
+                measurement.fieldHeight = restingFieldHeight
+                measurement.insets = restingInsets.wrappedValue
+            }
+            .overlayPreferenceValue(ComposerRestingBoundsKey.self) { bounds in
+                GeometryReader { shell in
+                    let measuredShell = ComposerShellProxy(proxy: shell)
+                    let expandedNow = expanded
+                    let restingNow = restingFieldHeight
+                    let insetsNow = restingInsets.wrappedValue
+                    Color.clear
+                        .onGeometryChange(for: ComposerRestingMeasurement?.self) { _ in
+                            let shell = measuredShell.proxy
+                            guard let editor = bounds.editor, let chrome = bounds.chrome else { return nil }
+                            let editorHeight = shell[editor].height
+                            let chromeHeight = shell[chrome].height
+                            guard editorHeight.isFinite, editorHeight > 0,
+                                  chromeHeight.isFinite, chromeHeight >= 0 else { return nil }
+                            var insets = insetsNow
+                            if !expandedNow, abs(editorHeight - restingNow) <= 0.5 {
+                                let measured = shell.size.height - editorHeight - chromeHeight
+                                if measured.isFinite, measured >= 0 { insets = measured }
+                            }
+                            guard let insets else { return nil }
+                            let target = restingNow + chromeHeight + insets
+                            guard target.isFinite, target > 0 else { return nil }
+                            return ComposerRestingMeasurement(insets: insets, height: target)
+                        } action: { measurement in
+                            guard let measurement else { return }
+                            restingInsets.wrappedValue = measurement.insets
+                            onCollapsedHeightChanged?(measurement.height)
+                        }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+    }
 }
 
 /// Where the field is, for the send's flight to start from.
@@ -1207,6 +1567,9 @@ struct ComposerTextInput: UIViewRepresentable {
     /// through eight lines even while expanded. Expansion ignores this height
     /// for layout but keeps it ready for the next collapse.
     var onMeasuredHeight: (CGFloat) -> Void
+    /// Apple Design centers a short draft in the 44pt capsule. Classic stays
+    /// top-aligned, which is the measurement the resting shell was built on.
+    var centersShortContent = false
 
     func makeCoordinator() -> ComposerTextInputCoordinator {
         ComposerTextInputCoordinator(text: $text, onFocusChanged: onFocusChanged, onMeasuredHeight: onMeasuredHeight)
@@ -1317,15 +1680,17 @@ struct ComposerTextInput: UIViewRepresentable {
         placeholder.font = editor.font
         placeholder.text = String(localized: "Ask your agent…")
         placeholder.textColor = UIColor.placeholderText
-        placeholder.numberOfLines = 0
+        configurePlaceholder(placeholder, for: editor.centersShortContent)
         placeholder.isUserInteractionEnabled = false
         placeholder.accessibilityElementsHidden = true
         editor.addSubview(placeholder)
+        let placeholderTop = placeholder.topAnchor.constraint(equalTo: editor.frameLayoutGuide.topAnchor)
         NSLayoutConstraint.activate([
             placeholder.leadingAnchor.constraint(equalTo: editor.frameLayoutGuide.leadingAnchor),
             placeholder.trailingAnchor.constraint(equalTo: editor.frameLayoutGuide.trailingAnchor),
-            placeholder.topAnchor.constraint(equalTo: editor.frameLayoutGuide.topAnchor),
+            placeholderTop,
         ])
+        editor.placeholderTopConstraint = placeholderTop
         editor.placeholderLabel = placeholder
         // The draft the screen already holds -- a restored one, or one a
         // command just wrote -- is in the field from the first layout.
@@ -1333,6 +1698,25 @@ struct ComposerTextInput: UIViewRepresentable {
         context.coordinator.lastSeenDraft = text
         editor.refreshTokenRendering(force: true)
         return editor
+    }
+
+    /// Apple Design's 44pt capsule keeps the placeholder on one line: it
+    /// shrinks slightly on narrow widths instead of wrapping into a second line
+    /// that would push the capsule taller. Classic keeps the wrapping label it
+    /// has always had.
+    private func configurePlaceholder(_ placeholder: UILabel, for singleLine: Bool) {
+        placeholder.font = UIFont.preferredFont(forTextStyle: .body)
+        if singleLine {
+            placeholder.numberOfLines = 1
+            placeholder.lineBreakMode = .byTruncatingTail
+            placeholder.adjustsFontSizeToFitWidth = true
+            placeholder.minimumScaleFactor = 0.78
+        } else {
+            placeholder.numberOfLines = 0
+            placeholder.lineBreakMode = .byWordWrapping
+            placeholder.adjustsFontSizeToFitWidth = false
+            placeholder.minimumScaleFactor = 1
+        }
     }
 
     func updateUIView(_ editor: ComposerEditorView, context: Context) {
@@ -1424,6 +1808,13 @@ struct ComposerTextInput: UIViewRepresentable {
         // One editor, two heights: expanded fills the room it is given and
         // scrolls its content; resting is the text's own measured height, and
         // scrolls only once the draft is past eight lines.
+        if editor.centersShortContent != centersShortContent {
+            editor.centersShortContent = centersShortContent
+            if let placeholder = editor.placeholderLabel {
+                configurePlaceholder(placeholder, for: centersShortContent)
+            }
+            editor.setNeedsLayout()
+        }
         editor.isExpanded = expanded
         // The placeholder goes when the first character arrives, exactly as
         // the SwiftUI field's did.
@@ -1448,6 +1839,10 @@ struct ComposerTextInput: UIViewRepresentable {
 final class ComposerEditorView: UITextView {
     /// The placeholder label, shown while the field is empty.
     var placeholderLabel: UILabel?
+    /// Top of the placeholder. Apple Design moves it with the centering inset.
+    var placeholderTopConstraint: NSLayoutConstraint?
+    /// Center one short line in a capsule that is taller than the text.
+    var centersShortContent = false
 
     /// Whether the composer is expanded. Its viewport fills the available
     /// room, but height reports always describe the resting viewport.
@@ -1502,6 +1897,7 @@ final class ComposerEditorView: UITextView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        centerShortContentIfNeeded()
         measureAndReportNaturalHeight()
         // The pill's truncation is a question about the width. A rotation or a
         // split changes it without a text change; the refresh is deferred one
@@ -1519,9 +1915,42 @@ final class ComposerEditorView: UITextView {
     /// wraps to is a question about the width, and only the layout engine can
     /// answer it. The guard on the last reported value is what stops the
     /// report from re-driving the layout that produced it.
+    /// A one-line draft in the 44pt capsule is centered with `contentInset`.
+    /// The inset is not part of the reported height: measuring `sizeThatFits`
+    /// while it is set would feed the capsule height back into itself.
+    private func centerShortContentIfNeeded() {
+        guard bounds.width > 0 else { return }
+        let top: CGFloat
+        if !centersShortContent || isExpanded {
+            top = 0
+        } else {
+            let extra = bounds.height - unpaddedTextHeight()
+            top = extra > 1 ? (extra / 2).rounded() : 0
+        }
+        if abs(contentInset.top - top) > 0.5 || abs(contentInset.bottom - top) > 0.5 {
+            contentInset = UIEdgeInsets(top: top, left: 0, bottom: top, right: 0)
+        }
+        if let placeholderTopConstraint, abs(placeholderTopConstraint.constant - top) > 0.5 {
+            placeholderTopConstraint.constant = top
+        }
+    }
+
+    /// Text height without the centering inset. Empty text is one line.
+    private func unpaddedTextHeight() -> CGFloat {
+        let line = font?.lineHeight ?? 20
+        guard textStorage.length > 0 else { return line }
+        layoutManager.ensureLayout(for: textContainer)
+        return max(line, ceil(layoutManager.usedRect(for: textContainer).height))
+    }
+
     func measureAndReportNaturalHeight() {
         guard bounds.width > 0 else { return }
-        let natural = sizeThatFits(CGSize(width: bounds.width, height: .infinity)).height
+        let natural: CGFloat
+        if contentInset.top > 0.5 || contentInset.bottom > 0.5 {
+            natural = unpaddedTextHeight()
+        } else {
+            natural = sizeThatFits(CGSize(width: bounds.width, height: .infinity)).height
+        }
         // Keep the collapse target ready while expanded. Reporting the full
         // document height here made collapse first use that oversized target,
         // then relayout again when the deferred resting measurement arrived.

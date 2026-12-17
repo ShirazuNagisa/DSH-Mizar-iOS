@@ -784,6 +784,10 @@ struct TurnRail: View {
 
     private static let tickHeight: CGFloat = 4
     private static let spacing: CGFloat = 5
+    /// The rail itself is only as wide as its tick capsule; the callout draws
+    /// to its left. A wide transparent frame would cover the conversation and
+    /// read as a locator parked in the middle of the page.
+    static let railWidth: CGFloat = 44
 
     var body: some View {
         let turns = index.turns
@@ -793,14 +797,14 @@ struct TurnRail: View {
                 ZStack(alignment: .trailing) {
                     if let hovered, turns.indices.contains(hovered) {
                         callout(for: turns[hovered], number: turns[hovered].turn ?? hovered + 1)
-                            .offset(x: -30, y: tickY(hovered, count: turns.count, height: height) - height / 2)
+                            .offset(x: -40, y: tickY(hovered, count: turns.count, height: height) - height / 2)
                             .transition(.pop)
                     }
                     ticks(turns, height: height)
                 }
                 .frame(width: geometry.size.width, height: geometry.size.height, alignment: .trailing)
             }
-            .frame(width: 280)
+            .frame(width: Self.railWidth, alignment: .trailing)
             .animation(.mizarSnappy, value: hovered)
         }
     }

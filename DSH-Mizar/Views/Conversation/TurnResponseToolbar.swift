@@ -10,6 +10,21 @@ struct TurnResponseToolbar: View {
     let at: Date
 
     @Environment(AppModel.self) private var model
+    private var design = ConversationDesign()
+    /// The resting row is 30pt. Accessibility sizes step to a 44pt target,
+    /// which is what the AX5 hit-test requires, and stop there so two actions
+    /// plus the tally still fit a 320pt column.
+    @ScaledMetric(relativeTo: .body) private var appleSideMetric = ConversationAppleMetrics.toolbarHeight
+    @ScaledMetric(relativeTo: .body) private var appleIconMetric = ConversationAppleMetrics.toolbarIcon
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var appleSide: CGFloat {
+        dynamicTypeSize.isAccessibilitySize ? 44 : appleSideMetric
+    }
+
+    private var appleIcon: CGFloat {
+        dynamicTypeSize.isAccessibilitySize ? 18 : appleIconMetric
+    }
     @State private var copied = false
     @State private var branching = false
     @State private var failure: String?
@@ -26,86 +41,154 @@ struct TurnResponseToolbar: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .center, spacing: 4) {
-                Button {
-                    UIPasteboard.general.string = text
-                    copied = true
-                } label: {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel(copied ? Text("Response copied") : Text("Copy response"))
-                .accessibilityIdentifier("\(prefix).copy")
-                .task(id: copied) {
-                    guard copied else { return }
-                    try? await Task.sleep(for: .seconds(1.5))
-                    guard !Task.isCancelled else { return }
-                    copied = false
-                }
-
-                // Forking is a host feature the kernel does not implement: it
-                // has the records but not the machinery to branch a session at a
-                // turn. Hidden rather than disabled, like the attachments.
-                if !model.isLocalAgentMode {
-                    Button {
-                        guard !branching, let seq = turn.endSeq, unavailableReason == nil else { return }
-                        branching = true
-                        failure = nil
-                        Task { @MainActor in
-                            defer { branching = false }
-                            do {
-                                try await model.forkSession(sessionId: sessionId, atSeq: seq)
-                            } catch let error as MizarError {
-                                failure = PublicErrorPresenter.message(
-                                    for: error,
-                                    preferred: AppModel.displayMessage(for: error),
-                                    fallback: String(localized: "The conversation was not branched. Try again."),
-                                    context: .branch,
-                                )
-                            } catch {
-                                failure = PublicErrorPresenter.message(
-                                    for: error,
-                                    fallback: String(localized: "The conversation was not branched. Try again."),
-                                    context: .branch,
-                                )
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "arrow.triangle.branch")
-                            .opacity(branching ? 0.4 : 1)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .disabled(branching || unavailableReason != nil)
-                    .accessibilityLabel(Text("Branch in a new conversation"))
-                    .accessibilityHint(Text(unavailableReason ?? (branching ? String(localized: "Branching…") : "")))
-                    .help(unavailableReason ?? String(localized: "Branch in a new conversation"))
-                    .accessibilityIdentifier("\(prefix).branch")
-
-                }
-                // Metadata may wrap on a narrow phone or at accessibility sizes;
-                // the action hit targets never shrink and the reading order stays fixed.
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { usage; clock }
-                    VStack(alignment: .leading, spacing: 2) { usage; clock }
-                }
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: design.isApple ? .trailing : .leading, spacing: 4) {
+            if design.isApple {
+                appleActions
+            } else {
+                classicActions
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("\(prefix).toolbar")
-
             if let failure {
                 Text(failure.isEmpty ? String(localized: "The conversation was not branched. Try again.") : failure)
                     .font(.caption)
                     .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("\(prefix).branch.error")
             }
+        }
+    }
+
+    /// The resting row: 30 points of ink, actions on the left, the tally on the right.
+    private var appleActions: some View {
+        HStack(alignment: .center, spacing: 2) {
+            copyButton(side: appleSide, icon: appleIcon, apple: true)
+            if !model.isLocalAgentMode {
+                branchButton(side: appleSide, icon: appleIcon, apple: true)
+            }
+            Spacer(minLength: 8)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) {
+                    usage
+                    Text(" · ")
+                    clock
+                }
+                VStack(alignment: .trailing, spacing: 1) {
+                    usage
+                    clock
+                }
+            }
+            .font(.system(.caption2, design: .monospaced))
+            .foregroundStyle(.tertiary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .buttonStyle(AppleToolbarButtonStyle(side: appleSide))
+        .frame(maxWidth: .infinity, minHeight: appleSide, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("\(prefix).toolbar")
+    }
+
+    /// The row the app shipped with: 44pt targets, metadata on the left.
+    private var classicActions: some View {
+        HStack(alignment: .center, spacing: 4) {
+            copyButton(side: 44, icon: 17, apple: false)
+            if !model.isLocalAgentMode {
+                branchButton(side: 44, icon: 17, apple: false)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { usage; clock }
+                VStack(alignment: .leading, spacing: 2) { usage; clock }
+            }
+            .font(.caption2)
+            .foregroundStyle(.tertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("\(prefix).toolbar")
+    }
+
+    private func copyButton(side: CGFloat, icon: CGFloat, apple: Bool) -> some View {
+        Button {
+            UIPasteboard.general.string = text
+            copied = true
+        } label: {
+            copyGlyph(icon: icon, apple: apple)
+                .frame(width: side, height: side)
+                .contentShape(Circle().inset(by: apple ? -7 : 0))
+        }
+        .accessibilityLabel(copied ? Text("Response copied") : Text("Copy response"))
+        .accessibilityIdentifier("\(prefix).copy")
+        .mizarFeedback(.selection, trigger: copied) { _, isCopied in apple && isCopied }
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            copied = false
+        }
+    }
+
+    @ViewBuilder
+    private func copyGlyph(icon: CGFloat, apple: Bool) -> some View {
+        let mark = Image(systemName: copied ? "checkmark" : "doc.on.doc")
+            .foregroundStyle(copied && apple ? Theme.running : Color.secondary)
+        if apple {
+            mark
+                .font(.system(size: icon, weight: .semibold))
+                .contentTransition(.symbolEffect(.replace))
+        } else {
+            mark
+        }
+    }
+
+    /// Forking is a host feature the kernel does not implement: it has the
+    /// records but not the machinery to branch a session at a turn. Hidden
+    /// rather than disabled, like the attachments.
+    private func branchButton(side: CGFloat, icon: CGFloat, apple: Bool) -> some View {
+        Button {
+            guard !branching, let seq = turn.endSeq, unavailableReason == nil else { return }
+            branching = true
+            failure = nil
+            Task { @MainActor in
+                defer { branching = false }
+                do {
+                    try await model.forkSession(sessionId: sessionId, atSeq: seq)
+                } catch let error as MizarError {
+                    failure = PublicErrorPresenter.message(
+                        for: error,
+                        preferred: AppModel.displayMessage(for: error),
+                        fallback: String(localized: "The conversation was not branched. Try again."),
+                        context: .branch,
+                    )
+                } catch {
+                    failure = PublicErrorPresenter.message(
+                        for: error,
+                        fallback: String(localized: "The conversation was not branched. Try again."),
+                        context: .branch,
+                    )
+                }
+            }
+        } label: {
+            branchGlyph(icon: icon, apple: apple)
+                .frame(width: side, height: side)
+                .contentShape(Circle().inset(by: apple ? -7 : 0))
+        }
+        .disabled(branching || unavailableReason != nil)
+        .accessibilityLabel(Text("Branch in a new conversation"))
+        .accessibilityHint(Text(unavailableReason ?? (branching ? String(localized: "Branching…") : "")))
+        .help(unavailableReason ?? String(localized: "Branch in a new conversation"))
+        .accessibilityIdentifier("\(prefix).branch")
+    }
+
+    @ViewBuilder
+    private func branchGlyph(icon: CGFloat, apple: Bool) -> some View {
+        let mark = Image(systemName: "arrow.triangle.branch")
+            .opacity(branching ? 0.4 : 1)
+        if apple {
+            mark.font(.system(size: icon, weight: .semibold))
+        } else {
+            mark
         }
     }
 
@@ -117,6 +200,8 @@ struct TurnResponseToolbar: View {
                 Text("Token usage unavailable")
             }
         }
+        .lineLimit(1)
+        .minimumScaleFactor(0.5)
         .accessibilityIdentifier("\(prefix).usage")
     }
 
@@ -150,6 +235,24 @@ struct TurnResponseToolbar: View {
                 Text("Time unavailable")
             }
         }
+        .lineLimit(1)
+        .minimumScaleFactor(0.5)
         .accessibilityIdentifier("\(prefix).time")
+    }
+}
+
+/// A 30pt ink circle that lights under the finger. The hit shape is wider
+/// than the ink so the row does not have to be 44 points tall.
+private struct AppleToolbarButtonStyle: ButtonStyle {
+    var side: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                configuration.isPressed ? Color.primary.opacity(0.08) : Color.clear,
+                in: Circle(),
+            )
+            .frame(width: side, height: side)
+            .contentShape(Circle().inset(by: -7))
     }
 }

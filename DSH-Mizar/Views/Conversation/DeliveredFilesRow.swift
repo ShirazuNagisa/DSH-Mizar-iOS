@@ -25,6 +25,7 @@ struct DeliveredFilesRow: View {
 
     @Environment(AppModel.self) private var model
     @Environment(PreviewCenter.self) private var preview
+    private var design = ConversationDesign()
     /// Counts opens, so the tap has something to play the haptic *on*: the
     /// app's haptics are all `sensoryFeedback` attached to a value change.
     @State private var opens = 0
@@ -41,16 +42,16 @@ struct DeliveredFilesRow: View {
 
     var body: some View {
         if !files.isEmpty {
-            VStack(spacing: 6) {
-                ForEach(Array(shown.enumerated()), id: \.element.id) { index, file in
-                    card(file, index: index)
-                }
-                if hidden > 0 {
-                    Text(String(format: String(localized: "%lld more"), hidden))
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.leading, 4)
+            Group {
+                if design.isApple, shown.count > 1 {
+                    grouped
+                } else {
+                    VStack(spacing: 6) {
+                        ForEach(Array(shown.enumerated()), id: \.element.id) { index, file in
+                            card(file, index: index, grouped: false)
+                        }
+                        overflow
+                    }
                 }
             }
             .accessibilityElement(children: .contain)
@@ -59,9 +60,49 @@ struct DeliveredFilesRow: View {
         }
     }
 
-    /// One file, as a card.
-    private func card(_ file: DeliveredFile, index: Int) -> some View {
-        Button {
+    /// Several files share one card, the way Home groups recent sessions.
+    private var grouped: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(shown.enumerated()), id: \.element.id) { index, file in
+                if index > 0 {
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.12))
+                        .frame(height: 0.5)
+                        .padding(.leading, 54)
+                }
+                card(file, index: index, grouped: true)
+            }
+            overflow
+        }
+        .padding(ConversationAppleMetrics.fileGroupInset)
+        .background(
+            Color.primary.opacity(0.045),
+            in: RoundedRectangle(cornerRadius: ConversationAppleMetrics.fileGroupRadius, style: .continuous),
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: ConversationAppleMetrics.fileGroupRadius, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5),
+        )
+    }
+
+    @ViewBuilder
+    private var overflow: some View {
+        if hidden > 0 {
+            Text(String(format: String(localized: "%lld more"), hidden))
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 4)
+                .padding(.top, design.isApple && shown.count > 1 ? 4 : 0)
+        }
+    }
+
+    /// One file, as its own card, or as a row inside the shared group.
+    private func card(_ file: DeliveredFile, index: Int, grouped: Bool) -> some View {
+        let rowRadius = grouped
+            ? Theme.concentric(ConversationAppleMetrics.fileGroupRadius, inset: ConversationAppleMetrics.fileGroupInset)
+            : (design.isApple ? ConversationAppleMetrics.fileRadius : Theme.Radius.sm)
+        return Button {
             open(file)
         } label: {
             HStack(spacing: 11) {
@@ -94,17 +135,21 @@ struct DeliveredFilesRow: View {
             .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
             .opacity(model.previewUnlocked ? 1 : 0.55)
-            .background(
-                Color.primary.opacity(0.045),
-                in: RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous),
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5),
-            )
-            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
+            .background {
+                if !grouped {
+                    RoundedRectangle(cornerRadius: rowRadius, style: .continuous)
+                        .fill(Color.primary.opacity(0.045))
+                }
+            }
+            .overlay {
+                if !grouped {
+                    RoundedRectangle(cornerRadius: rowRadius, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: rowRadius, style: .continuous))
         }
-        .buttonStyle(PressableStyle())
+        .buttonStyle(DeliverablePressStyle(radius: rowRadius, grouped: grouped))
         .accessibilityLabel(accessibilityLabel(for: file))
         .accessibilityHint(Text("Opens the preview"))
         .accessibilityIdentifier("turn.\(turn.id).deliverable.\(index)")
@@ -123,6 +168,28 @@ struct DeliveredFilesRow: View {
     private func open(_ file: DeliveredFile) {
         reveal(file, in: sessionId, preview: preview)
         opens += 1
+    }
+}
+
+/// Press feedback for a deliverable. A grouped row lights a concentric
+/// highlight; a lone card keeps the old press scale.
+private struct DeliverablePressStyle: ButtonStyle {
+    var radius: CGFloat
+    var grouped: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background {
+                if grouped, configuration.isPressed {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(Color.primary.opacity(0.06))
+                }
+            }
+            .scaleEffect(!grouped && configuration.isPressed ? 0.96 : 1)
+            .animation(
+                configuration.isPressed ? .easeOut(duration: 0.08) : .mizarBouncy,
+                value: configuration.isPressed,
+            )
     }
 }
 

@@ -27,6 +27,8 @@ struct ComposerEnhancePanel: View {
     let availability: ComposerEnhanceAvailability
     let onPick: (ComposerEnhanceIntent) -> Void
     let onOpenSettings: () -> Void
+    /// `nil` lets the card that presents the panel decide the width.
+    var width: CGFloat? = 320
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -49,7 +51,7 @@ struct ComposerEnhancePanel: View {
                 explanation
             }
         }
-        .frame(width: 320)
+        .frame(width: width)
         .accessibilityIdentifier("composer.enhance.panel")
     }
 
@@ -106,6 +108,8 @@ struct ComposerDictationStrip: View {
     let cancelling: Bool
     var onOpenSettings: (() -> Void)?
     var onDismiss: (() -> Void)?
+    /// Classic draws its own fill. Apple Design wraps the strip in glass instead.
+    var drawsFill: Bool = true
 
     @ScaledMetric(relativeTo: .subheadline) private var height: CGFloat = 44
 
@@ -119,7 +123,7 @@ struct ComposerDictationStrip: View {
         }
         .padding(.horizontal, 12)
         .frame(height: height)
-        .background(Color(.quaternarySystemFill), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .modifier(ComposerDictationFill(draws: drawsFill))
         .accessibilityIdentifier("composer.dictation.strip")
     }
 
@@ -236,6 +240,21 @@ struct ComposerDictationStrip: View {
 
 /// Four bars that answer the input level. Decoration: the preview text is the
 /// information, and a VoiceOver operator should not hear a meter.
+private struct ComposerDictationFill: ViewModifier {
+    var draws: Bool
+
+    func body(content: Content) -> some View {
+        if draws {
+            content.background(
+                Color(.quaternarySystemFill),
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous),
+            )
+        } else {
+            content
+        }
+    }
+}
+
 private struct LevelMeter: View {
     let level: Double
 

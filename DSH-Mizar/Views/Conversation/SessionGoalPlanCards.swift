@@ -27,7 +27,11 @@ struct SessionGoalCard: View {
     let onPause: () -> Void
     let onResume: () -> Void
     let onDelete: () -> Void
+    /// Apple Design: the title row is the capsule that grew, so tapping it
+    /// puts the card away. Classic leaves the row as a label.
+    var onCollapse: (() -> Void)? = nil
 
+    private var design = ConversationDesign()
     @State private var confirmingDelete = false
     @State private var lightTaps = 0
     @State private var warningTaps = 0
@@ -56,7 +60,7 @@ struct SessionGoalCard: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .liquidCard(radius: Theme.Radius.lg)
+        .modifier(SessionCardMaterial(apple: design.isApple))
         .mizarFeedback(.impact(weight: .light), trigger: lightTaps)
         .mizarFeedback(.warning, trigger: warningTaps)
         .task(id: confirmingDelete) {
@@ -68,7 +72,7 @@ struct SessionGoalCard: View {
     }
 
     private var header: some View {
-        HStack(spacing: 6) {
+        let row = HStack(spacing: 6) {
             Image(systemName: phaseIcon)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(phaseColor)
@@ -79,6 +83,15 @@ struct SessionGoalCard: View {
             Text(elapsed)
                 .font(.footnote.monospacedDigit())
                 .foregroundStyle(.secondary)
+        }
+        return Group {
+            if design.isApple, let onCollapse {
+                Button(action: onCollapse) { row }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("Hide goal"))
+            } else {
+                row
+            }
         }
     }
 
@@ -223,25 +236,15 @@ struct SessionGoalCard: View {
 /// The plan's steps, in order, read-only.
 struct SessionPlanCard: View {
     let plan: SessionPlan
+    /// See ``SessionGoalCard/onCollapse``.
+    var onCollapse: (() -> Void)? = nil
 
+    private var design = ConversationDesign()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                Image(systemName: "list.bullet.rectangle")
-                    .font(.caption.weight(.semibold))
-                Text("Plan")
-                    .font(.footnote.weight(.semibold))
-                Spacer(minLength: 0)
-                Text(String(
-                    format: String(localized: "%lld of %lld done"),
-                    plan.completedCount,
-                    plan.steps.count,
-                ))
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            }
+            planHeader
             if plan.steps.count > 6 {
                 ScrollView {
                     steps
@@ -253,8 +256,34 @@ struct SessionPlanCard: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .liquidCard(radius: Theme.Radius.lg)
+        .modifier(SessionCardMaterial(apple: design.isApple))
         .accessibilityIdentifier("plan.card")
+    }
+
+    private var planHeader: some View {
+        let row = HStack(spacing: 6) {
+            Image(systemName: "list.bullet.rectangle")
+                .font(.caption.weight(.semibold))
+            Text("Plan")
+                .font(.footnote.weight(.semibold))
+            Spacer(minLength: 0)
+            Text(String(
+                format: String(localized: "%lld of %lld done"),
+                plan.completedCount,
+                plan.steps.count,
+            ))
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        }
+        return Group {
+            if design.isApple, let onCollapse {
+                Button(action: onCollapse) { row }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("Hide plan"))
+            } else {
+                row
+            }
+        }
     }
 
     private var steps: some View {
@@ -314,6 +343,21 @@ struct SessionPlanCard: View {
         case .completed: Color.secondary
         case .inProgress: .primary
         case .pending: .primary
+        }
+    }
+}
+
+/// Classic keeps the solid glass card. Apple Design's glass is poured by the
+/// morph slot, at 28pt, so the card itself stays paper-clear.
+private struct SessionCardMaterial: ViewModifier {
+    let apple: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if apple {
+            content
+        } else {
+            content.liquidCard(radius: Theme.Radius.lg)
         }
     }
 }

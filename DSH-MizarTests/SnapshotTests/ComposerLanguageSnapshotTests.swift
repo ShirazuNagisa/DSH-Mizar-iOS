@@ -438,6 +438,7 @@ struct ComposerLanguageSnapshotTests {
         let controller = UIHostingController(rootView:
             NavigationStack { SessionDetailView(sessionId: id, onComposerBindingAvailable: { state.expanded = $0 }, onPlacementChanged: { state.placement = $0 }, onConversationContentBottomChanged: { state.contentBottom = $0 }, onComposerFrameChanged: { state.composerFrame = $0 }) }
                 .environment(model).environment(TurnIndex()).environment(ShellState())
+                .environment(\.composerStyleOverride, .appleDesign)
         )
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
@@ -461,6 +462,13 @@ struct ComposerLanguageSnapshotTests {
         let scroll = try #require(sessionMotionScroll(in: controller.view))
         recorder.scroll = scroll
         recorder.editor = editor
+        // The conversation's scroll indicator is drawn at the scroll view's
+        // trailing edge. The scroll view must occupy the full width and carry
+        // no extra indicator inset, or a quick drag puts the locator in the
+        // middle of the screen instead of on the right edge.
+        #expect(abs(scroll.bounds.width - 390) < 0.5, "scroll width \(scroll.bounds.width)")
+        #expect(scroll.contentSize.width <= 390.5, "content width \(scroll.contentSize.width)")
+        #expect(scroll.verticalScrollIndicatorInsets.right == 0)
         editor.becomeFirstResponder()
         try await Task.sleep(for: .seconds(1))
         try #require(editor.isFirstResponder, "focused real-session path must actually show the editor keyboard")
@@ -596,7 +604,10 @@ struct ComposerLanguageSnapshotTests {
                 message: "Refactor the parser and run the tests.",
                 at: Date(timeIntervalSinceNow: -3600),
             )
-            .padding(.horizontal, 16),
+            .padding(.horizontal, 16)
+            // The recorded card is the Classic stroke. Apple Design is the
+            // production default, so the pin is what keeps this golden still.
+            .environment(\.composerStyleOverride, .classic),
             named: "FailureCardLanguage-\(language.rawValue)",
             size: CGSize(width: 390, height: 80),
             locale: language.locale,
@@ -709,6 +720,7 @@ private struct ComposerMotionHost: View {
         }
         .coordinateSpace(.named(SessionDetailView.space))
         .environment(model)
+        .environment(\.composerStyleOverride, .appleDesign)
     }
 }
 
