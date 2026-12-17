@@ -36,6 +36,8 @@ final class AgentSwitchCoordinator {
 /// Pure decisions used by the Agent switch path.
 enum AgentSwitchPolicy {
     enum Route: Equatable {
+        /// A live computer can report an offline agent with local history.
+        case cachedDirectory
         /// An account desktop must mint a new engine-scoped credential.
         case accountReconnect
         /// A stored pairing may redial, or open its exact cached directory.
@@ -69,9 +71,11 @@ enum AgentSwitchPolicy {
         isSelfHosted: Bool,
         currentEngine: AgentEngine?,
         targetEngine: AgentEngine,
+        targetAvailable: Bool? = nil,
     ) -> Route {
         guard isOpenHost else { return .storedPreference }
         if currentEngine == targetEngine { return .sameEngineSurface }
+        if targetAvailable == false { return .cachedDirectory }
         if isAccountHost, !isSelfHosted { return .accountReconnect }
         return .storedReconnect
     }

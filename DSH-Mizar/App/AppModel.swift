@@ -634,7 +634,7 @@ final class AppModel {
     /// and session index are keyed by. The UI's GUI/CLI rows need one more
     /// bit: GUI transcripts (`source` is `claude_desktop` / `codex_desktop`)
     /// and CLI conversations are different destinations under one engine.
-    /// DSH and OpenCode have no split, so their value is always `nil`.
+    /// DSH, OpenCode and Grok have no split, so their value is always `nil`.
     private(set) var surfaceScope: AgentSurface?
 
     /// What the computer last said about each agent's bridge.
@@ -2444,9 +2444,11 @@ final class AppModel {
         // agent. This app's single-agent computers, including the older plugin
         // and the UI fixture, are DSH. A prefixed id (`codex:…`, `claude:…`)
         // still names its own agent and is not rewritten here.
+        let fallbackEngine = isConnected
+            ? host?.engine ?? engineScope?.rawValue
+            : engineScope?.rawValue ?? host?.engine
         let agentId = sessionRow?.namedEngine
-            ?? host?.engine
-            ?? engineScope?.rawValue
+            ?? fallbackEngine
             ?? AgentEngine.dsh.rawValue
         guard let agent = RemoteAgentScope(
             serverMode: serverMode,
@@ -6824,7 +6826,7 @@ final class AppModel {
         return host.engineChoices.compactMap(AgentEngine.init(rawValue:))
     }
 
-    /// The six destinations the picker draws.
+    /// The seven destinations the picker draws.
     ///
     /// Deliberately independent of ``engineChoices``: a destination that is not
     /// installed still has a page, and the disabled state belongs on the row,
@@ -7139,7 +7141,23 @@ final class AppModel {
             isSelfHosted: isSelfHosted,
             currentEngine: engineScope,
             targetEngine: target.engine,
+            targetAvailable: isConnected && enginePresence[target.engine] != nil
+                ? isAgentAvailable(target) : nil,
         )
+
+        let returningToAccountEngine = route == .accountReconnect
+            && browsingOfflineAgent && record.engine == target.engine.rawValue
+        let disconnectedSwitch = !isConnected && !forceReload && !returningToAccountEngine
+            && (route == .accountReconnect || route == .storedReconnect)
+        if route == .cachedDirectory || disconnectedSwitch {
+            let loaded = await switchAgentOffline(
+                to: target,
+                hostId: hostId,
+                rewriteCredential: isSelfHosted,
+            )
+            guard validity() else { throw AgentSwitchSuperseded() }
+            return loaded
+        }
 
         if route == .storedPreference {
             Self.storeSurface(nextSurface, for: hostId)
@@ -7156,15 +7174,6 @@ final class AppModel {
         }
 
         if route == .accountReconnect {
-            if !isConnected, !forceReload {
-                let loaded = await switchAgentOffline(
-                    to: target,
-                    hostId: hostId,
-                    rewriteCredential: isSelfHosted,
-                )
-                guard validity() else { throw AgentSwitchSuperseded() }
-                return loaded
-            }
             var desktop = accountDesktop
             if desktop == nil {
                 await account.loadDesktops()
@@ -7204,15 +7213,6 @@ final class AppModel {
 
         Self.storeSurface(nextSurface, for: hostId)
         if route == .storedReconnect {
-            if !isConnected, !forceReload {
-                let loaded = await switchAgentOffline(
-                    to: target,
-                    hostId: hostId,
-                    rewriteCredential: isSelfHosted,
-                )
-                guard validity() else { throw AgentSwitchSuperseded() }
-                return loaded
-            }
             browsingOfflineAgent = true
             let opened = await chooseEngine(target.engine, for: hostId)
             guard validity() else { throw AgentSwitchSuperseded() }
@@ -7357,7 +7357,11 @@ final class AppModel {
         if isConnected {
             return phase == .ready && sessionsAreKnown
         }
-        return browsingOfflineAgent && hasStoredIndex
+        guard browsingOfflineAgent, hasStoredIndex else { return false }
+        if case .failed = phase {
+            return true
+        }
+        return phase == .ready && !firstLoad
     }
 
     private func setSurface(_ surface: AgentSurface?) {
@@ -7424,7 +7428,14 @@ final class AppModel {
             failConnection(failure, authority: updated.authority ?? updated.baseURL)
         }
         await loadIndex(for: hostId)
-        return agentTarget == target && agentSwitchDirectoryIsReady
+        guard host?.hostId == hostId, agentTarget == target,
+              browsingOfflineAgent, !isConnected else { return false }
+        // disconnectCurrent() resets the root to .launching even for a local switch.
+        if phase == .launching {
+            firstLoad = false
+            phase = .ready
+        }
+        return agentSwitchDirectoryIsReady
     }
 
     /// The surface this phone last chose for a computer.
@@ -10095,6 +10106,24 @@ final class AppModel {
     ) async -> Bool {
         guard historyValidity?() ?? true else { return false }
         guard host != nil else { return connection != nil }
+        if browsingOfflineAgent,
+           let host,
+           AgentSwitchPolicy.isAccountPairing(
+               isSelfHosted: isSelfHosted,
+               deviceId: host.deviceId,
+               hostId: host.hostId,
+               usesAccountRelay: host.baseURL.map {
+                   AccountClient.isAccountHost($0)
+               } == true,
+           ),
+           host.engine != engineScope?.rawValue {
+            log.add(
+                .connection,
+                "reconnect: blocked offline account scope \(host.engine ?? "nil") -> "
+                    + "\(engineScope?.rawValue ?? "nil")",
+            )
+            return false
+        }
 
         // The failure ranking stays local to this call: it decides which
         // diagnostic the AppModel writes, while the coordinator owns when each

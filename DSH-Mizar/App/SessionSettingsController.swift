@@ -106,6 +106,64 @@ struct SessionOperationReceipt: Decodable, Sendable {
     let messageId: String?
     let permissionGeneration: String?
 
+    private enum CodingKeys: String, CodingKey {
+        case operationId, sessionId, operationKind, status, state
+        case acceptedRevision, revision, configuration, conflict
+        case failureCode, reason, turnId, requestId, messageId
+        case permissionGeneration
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        operationId = try container.decodeIfPresent(String.self, forKey: .operationId)
+        sessionId = try container.decodeIfPresent(String.self, forKey: .sessionId)
+        operationKind = try container.decodeIfPresent(String.self, forKey: .operationKind)
+        status = try container.decodeIfPresent(String.self, forKey: .status)
+        state = try container.decodeIfPresent(String.self, forKey: .state)
+        // A host that still sends the ledger's integer must not fail the
+        // whole receipt. One bad field used to leave the queue on
+        // "result unknown" after the turn had already finished.
+        acceptedRevision = Self.revisionText(container, forKey: .acceptedRevision)
+        revision = Self.revisionText(container, forKey: .revision)
+        configuration = try container.decodeIfPresent(
+            SessionTurnConfiguration.self,
+            forKey: .configuration,
+        )
+        conflict = try container.decodeIfPresent(
+            SessionOperationConflict.self,
+            forKey: .conflict,
+        )
+        failureCode = try container.decodeIfPresent(String.self, forKey: .failureCode)
+        reason = try container.decodeIfPresent(String.self, forKey: .reason)
+        turnId = try container.decodeIfPresent(String.self, forKey: .turnId)
+        requestId = try container.decodeIfPresent(String.self, forKey: .requestId)
+        messageId = try container.decodeIfPresent(String.self, forKey: .messageId)
+        permissionGeneration = try container.decodeIfPresent(
+            String.self,
+            forKey: .permissionGeneration,
+        )
+    }
+
+    /// A revision is a string on the wire. Older hosts echo the ledger's
+    /// integer; both have to become the same text.
+    private static func revisionText(
+        _ container: KeyedDecodingContainer<CodingKeys>,
+        forKey key: CodingKeys,
+    ) -> String? {
+        if let text = try? container.decodeIfPresent(String.self, forKey: key) {
+            return text
+        }
+        if let whole = try? container.decodeIfPresent(UInt64.self, forKey: key) {
+            return String(whole)
+        }
+        guard let number = try? container.decodeIfPresent(Double.self, forKey: key),
+              number.isFinite,
+              number >= 0,
+              number.rounded() == number
+        else { return nil }
+        return String(UInt64(number))
+    }
+
     var effectiveStatus: String? { status ?? state }
 
     /// A turn id is usable only for a completed operation with an explicit id.

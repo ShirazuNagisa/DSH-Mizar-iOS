@@ -4,6 +4,24 @@ import Testing
 
 @MainActor
 struct AgentSwitchCoordinatorTests {
+    @Test func onlineOpenCodeUsesLocalHistoryOnlyWhenDSHIsKnownOffline() {
+        func route(_ available: Bool?, account: Bool = true) -> AgentSwitchPolicy.Route {
+            AgentSwitchPolicy.route(
+                isOpenHost: true,
+                isAccountHost: account,
+                isSelfHosted: !account,
+                currentEngine: .opencode,
+                targetEngine: .dsh,
+                targetAvailable: available,
+            )
+        }
+        #expect(route(false) == .cachedDirectory)
+        #expect(route(false, account: false) == .cachedDirectory)
+        #expect(route(true) == .accountReconnect)
+        #expect(route(nil) == .accountReconnect)
+        #expect(route(nil, account: false) == .storedReconnect)
+    }
+
     @Test func duplicateSwitchIsRejectedAndOldTicketCannotFinishTheNewOne() throws {
         let coordinator = AgentSwitchCoordinator()
         let codexGUI = AgentTarget(engine: .codex, surface: .gui)

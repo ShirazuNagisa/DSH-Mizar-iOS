@@ -189,6 +189,24 @@ struct SessionSettingsControllerTests {
         #expect(completed.confirmedTurnId == "turn-1")
     }
 
+    @Test("an integer revision still decodes as revision text")
+    func integerRevisionDecodesAsText() throws {
+        let data = Data(
+            #"{"operationId":"queue-1","status":"completed","turnId":"turn-1","acceptedRevision":0}"#
+                .utf8,
+        )
+        let receipt = try JSONDecoder().decode(SessionOperationReceipt.self, from: data)
+        #expect(receipt.acceptedRevision == "0")
+        #expect(receipt.confirmedTurnId == "turn-1")
+
+        let text = try JSONValue.object([
+            "status": .string("running"),
+            "revision": .string("12"),
+        ]).decoded(as: SessionOperationReceipt.self)
+        #expect(text.revision == "12")
+        #expect(text.confirmedTurnId == nil)
+    }
+
     @Test("a known permission downgrade pauses an older queued message")
     func knownDowngradePausesOlderMessage() async throws {
         let directory = temporaryDirectory()

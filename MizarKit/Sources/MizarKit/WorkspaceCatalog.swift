@@ -177,7 +177,7 @@ public enum WorkspaceCatalog {
     /// is not on it is part of a session's own id rather than an agent. Reading
     /// any leading token as an agent would turn a session called `build:steps`
     /// into a fourth agent and hide it from every list.
-    public static let knownAgents: Set<String> = ["dsh", "claude", "codex", "opencode"]
+    public static let knownAgents: Set<String> = ["dsh", "claude", "codex", "opencode", "grok"]
 
     /// The sections of the session list.
     ///

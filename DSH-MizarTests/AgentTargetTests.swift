@@ -2,8 +2,8 @@
 //  AgentTargetTests.swift
 //  DSH-MizarTests
 //
-//  The phone's Agent picker has six destinations: DSH, CC GUI, CC CLI,
-//  Codex GUI, Codex CLI and OpenCode. The host scopes by engine, so the
+//  The phone's Agent picker has seven destinations: DSH, CC GUI, CC CLI,
+//  Codex GUI, Codex CLI, OpenCode and Grok. The host scopes by engine, so the
 //  GUI/CLI bit is the phone's own filter over `SessionRow.source`.
 //
 
@@ -14,18 +14,18 @@ import Testing
 
 @MainActor
 struct AgentTargetTests {
-    @Test func thePickerHasSixDestinationsInOrder() {
+    @Test func thePickerHasSevenDestinationsInOrder() {
         #expect(AgentTarget.all.map(\.title) == [
-            "DSH", "CC GUI", "CC CLI", "Codex GUI", "Codex CLI", "OpenCode",
+            "DSH", "CC GUI", "CC CLI", "Codex GUI", "Codex CLI", "OpenCode", "Grok",
         ])
         #expect(AgentTarget.all.map(\.id) == [
-            "dsh", "claude-gui", "claude-cli", "codex-gui", "codex-cli", "opencode",
+            "dsh", "claude-gui", "claude-cli", "codex-gui", "codex-cli", "opencode", "grok",
         ])
-        #expect(AgentTarget.all.count == 6)
+        #expect(AgentTarget.all.count == 7)
     }
 
-    @Test func dshAndOpenCodeAreEnginesWithNoSurface() {
-        #expect(AgentTarget.all.filter { $0.surface == nil }.map(\.engine) == [.dsh, .opencode])
+    @Test func dshOpenCodeAndGrokAreEnginesWithNoSurface() {
+        #expect(AgentTarget.all.filter { $0.surface == nil }.map(\.engine) == [.dsh, .opencode, .grok])
     }
 
     @Test func openCodeHasNoSurfaceAndIsAKnownAgentPrefix() {
@@ -39,6 +39,9 @@ struct AgentTargetTests {
         #expect(AgentEngine.claude.hasSurfaces)
         #expect(AgentEngine.codex.hasSurfaces)
         #expect(WorkspaceCatalog.knownAgents.contains("opencode"))
+        #expect(WorkspaceCatalog.knownAgents.contains("grok"))
+        #expect(!AgentEngine.grok.hasSurfaces)
+        #expect(AgentEngine.grok.wireName == "grok")
         let session = SessionRow(
             sessionId: "opencode:s1", updatedAt: 1, running: false, blank: false,
             agentAvailable: true, cwd: "/tmp",
@@ -46,8 +49,8 @@ struct AgentTargetTests {
         #expect(session.namedEngine == "opencode")
     }
 
-    @Test func fiveTargetsAreMarkedExperimental() {
-        #expect(AgentTarget.all.filter(\.isExperimental).count == 5)
+    @Test func sixTargetsAreMarkedExperimental() {
+        #expect(AgentTarget.all.filter(\.isExperimental).count == 6)
         #expect(AgentTarget.all.first?.isExperimental == false)
         let gui = AgentTarget(engine: .claude, surface: .gui)
         #expect(gui.experimentalTitle.contains(gui.experimentalSuffix))
@@ -189,5 +192,200 @@ struct AgentTargetTests {
         let codexCLI = AgentTarget(engine: .codex, surface: .cli)
         await model.chooseAgent(codexCLI)
         #expect(model.agentTarget == codexCLI)
+    }
+
+    @Test func offlineAgentSwitchOnlyLoadsTheExactDSHScope() async throws {
+        let hostId = "host-offline"
+        let origin = "https://offline.example.test"
+        let suite = "AgentTargetTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        RelayTier.setCustomOrigin(nil)
+        defer { RelayTier.setCustomOrigin(nil) }
+
+        let server = try #require(RemoteServerScope(
+            serverMode: .selfHosted,
+            canonicalOrigin: origin,
+        ))
+        let openCodeScope = try #require(RemoteStorageScope(
+            server: server,
+            hostId: hostId,
+            agentId: "opencode",
+        ))
+        let dshScope = try #require(RemoteStorageScope(
+            server: server,
+            hostId: hostId,
+            agentId: "dsh",
+        ))
+        let foreignScope = try #require(RemoteStorageScope(
+            server: server,
+            hostId: hostId,
+            agentId: "codex",
+        ))
+        let dsh = AgentTarget(engine: .dsh, surface: nil)
+        let openCode = AgentTarget(engine: .opencode, surface: nil)
+        let dshSessionId = "cached"
+        let openCodeRow = SessionRow(
+            sessionId: "opencode:visible",
+            updatedAt: 2,
+            running: false,
+            blank: false,
+            agentAvailable: true,
+            cwd: "/tmp",
+        )
+
+        func openCodeModel() async throws -> (
+            AppModel, InMemoryConversationCache, InMemorySessionIndexStore
+        ) {
+            let conversations = InMemoryConversationCache()
+            let index = InMemorySessionIndexStore()
+            let settings = AppSettings(storage: UserDefaultsSettingsStorage(defaults: defaults))
+            settings.values.serverMode = .selfHosted
+            settings.values.selfHostedOrigin = origin
+            let model = AppModel(
+                credentials: InMemoryCredentialStore(),
+                conversations: conversations,
+                index: index,
+                settings: settings,
+                accountStore: InMemoryAccountStore(),
+            )
+            let scope = try #require(RemoteAgentScope(
+                serverMode: .selfHosted,
+                canonicalOrigin: origin,
+                hostId: hostId,
+                agentId: "opencode",
+            ))
+            let snapshot = try #require(FirstScreenSnapshot(
+                scope: scope,
+                hostCapabilities: [],
+                agents: [FirstScreenAgent(id: "opencode")],
+                sessions: [openCodeRow],
+                workspaces: [],
+                usage: .unsupported,
+                modelCatalog: nil,
+                permissionsCatalog: nil,
+                savedAt: Date(),
+            ))
+            let opened = await model.applyOnboardingFirstScreen(
+                snapshot,
+                host: PairedHost(
+                    hostId: hostId,
+                    hostName: "Mac",
+                    authority: nil,
+                    deviceId: hostId,
+                    deviceToken: "",
+                    baseURL: nil,
+                    engine: "opencode",
+                    knownEngines: ["dsh", "opencode", "codex"],
+                ),
+            )
+            try #require(opened)
+            #expect(model.agentTarget == openCode)
+            #expect(!model.isConnected)
+            let scoped = ScopedConversationCache(base: conversations, scope: openCodeScope)
+            await scoped.save(CachedConversation(
+                sessionId: openCodeRow.sessionId,
+                items: [.message(
+                    id: "opencode-message",
+                    role: .user,
+                    text: "OpenCode body",
+                    at: Date(timeIntervalSince1970: 1),
+                )],
+                throughSeq: 1,
+            ))
+            return (model, conversations, index)
+        }
+
+        func seedDSHCache(
+            scope: RemoteStorageScope,
+            conversations: InMemoryConversationCache,
+            index: InMemorySessionIndexStore,
+            text: String,
+        ) async throws {
+            let scopedIndex = ScopedSessionIndexStore(base: index, scope: scope)
+            let saved = await scopedIndex.saveChecked(SessionIndex(
+                hostId: hostId,
+                sessions: [SessionRow(
+                    sessionId: dshSessionId,
+                    updatedAt: 1,
+                    running: false,
+                    blank: false,
+                    agentAvailable: true,
+                    cwd: "/tmp",
+                )],
+                titles: [dshSessionId: "Cached DSH session"],
+            ))
+            try #require(saved == .persisted)
+            let scopedConversations = ScopedConversationCache(
+                base: conversations,
+                scope: scope,
+            )
+            await scopedConversations.save(CachedConversation(
+                sessionId: dshSessionId,
+                items: [.message(
+                    id: "dsh-message",
+                    role: .user,
+                    text: text,
+                    at: Date(timeIntervalSince1970: 1),
+                )],
+                throughSeq: 1,
+            ))
+        }
+
+        var fixture = try await openCodeModel()
+        try await seedDSHCache(
+            scope: dshScope,
+            conversations: fixture.1,
+            index: fixture.2,
+            text: "exact DSH body",
+        )
+        fixture.0.beginAgentSwitch(dsh)
+        try await waitForAgentSwitch(fixture.0)
+        #expect(fixture.0.agentSwitchError == nil)
+        #expect(fixture.0.agentTarget == dsh)
+        #expect(fixture.0.browsingOfflineAgent)
+        #expect(fixture.0.phase == .ready)
+        #expect(!fixture.0.firstLoad)
+        #expect(!fixture.0.isConnected)
+        #expect(fixture.0.sessions.map(\.sessionId) == [dshSessionId])
+        let cached = try #require(await fixture.0.cachedConversation(for: dshSessionId))
+        #expect(cached.items.map(\.id) == ["dsh-message"])
+        #expect(await fixture.0.cachedConversation(for: openCodeRow.sessionId) == nil)
+
+        fixture = try await openCodeModel()
+        fixture.0.beginAgentSwitch(dsh)
+        try await waitForAgentSwitch(fixture.0)
+        #expect(fixture.0.agentSwitchError != nil)
+        #expect(fixture.0.agentTarget == openCode)
+        #expect(fixture.0.phase == .ready)
+        #expect(fixture.0.agentSwitchTarget == dsh)
+        #expect(fixture.0.sessions.map(\.sessionId) == [openCodeRow.sessionId])
+
+        fixture = try await openCodeModel()
+        try await seedDSHCache(
+            scope: foreignScope,
+            conversations: fixture.1,
+            index: fixture.2,
+            text: "foreign scope body",
+        )
+        fixture.0.beginAgentSwitch(dsh)
+        try await waitForAgentSwitch(fixture.0)
+        #expect(fixture.0.agentSwitchError != nil)
+        #expect(fixture.0.agentTarget == openCode)
+        #expect(fixture.0.phase == .ready)
+        #expect(fixture.0.agentSwitchTarget == dsh)
+        #expect(fixture.0.sessions.map(\.sessionId) == [openCodeRow.sessionId])
+        #expect(await fixture.0.cachedConversation(for: dshSessionId) == nil)
+    }
+
+    private func waitForAgentSwitch(_ model: AppModel) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while model.agentSwitchTarget != nil,
+              model.agentSwitchError == nil,
+              ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.agentSwitchTarget == nil || model.agentSwitchError != nil)
     }
 }
