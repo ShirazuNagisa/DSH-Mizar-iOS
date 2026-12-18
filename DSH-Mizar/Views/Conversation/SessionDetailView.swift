@@ -228,6 +228,9 @@ struct SessionDetailView: View {
     /// Whether the field has the keyboard. Owned here so a tap on the
     /// conversation can put it away.
     @State private var composerFocused = false
+    /// The session whose composer already opened itself, so auto-focus runs
+    /// once per session and never steals focus back from the operator.
+    @State private var autoFocusedSessionId: String?
     /// Whether the field is sitting on a lone `/`, which offers the palette.
     ///
     /// Reported by the editor rather than derived here: only the field knows
@@ -648,8 +651,11 @@ struct SessionDetailView: View {
                 ))
         }
         .coordinateSpace(.named(Self.space))
-        .onChange(of: shell.isDragging) { _, dragging in
-            guard dragging else { return }
+        .onChange(of: shell.isDragging || shell.isSettling || shell.settled != nil) { _, drawerActive in
+            guard drawerActive else { return }
+            if composerFocused {
+                composerFocused = false
+            }
             withMizarAnimation(.mizarMorphOut) {
                 appleBridge.onDismiss()
             }
@@ -751,6 +757,18 @@ struct SessionDetailView: View {
             // first frame the field draws, so the paragraph is simply there
             // rather than appearing a moment after the screen does.
             draft = DraftStore.text(for: sessionId)
+            // Auto-focus, when the operator asked for it, once per live
+            // session. A historical page has no sendable composer, and the
+            // switch repairs itself from the settings screen.
+            if !isHistoricalSession,
+               model.settings.values.autoFocusComposerOnOpen,
+               autoFocusedSessionId != sessionId,
+               shell.settled == nil,
+               !shell.isDragging,
+               !shell.isSettling {
+                autoFocusedSessionId = sessionId
+                composerFocused = true
+            }
             // A session just started from the home screen arrives with its first
             // prompt already sent: put it where it will land, and watch for the
             // host to record it, exactly as for a send from this screen.
@@ -1109,7 +1127,7 @@ struct SessionDetailView: View {
         }
         // Dragging the conversation puts the keyboard away, which is what
         // every messaging app does and what a thumb already expects.
-        .scrollDismissesKeyboard(.interactively)
+        .scrollDismissesKeyboard(model.settings.values.scrollDismissesKeyboard ? .interactively : .never)
         // A long jump dips the page rather than travelling it. Applied to
         // the scroll view and not to the screen, so the composer and the
         // rail stay where they are while the conversation moves under
@@ -2610,7 +2628,7 @@ struct SessionDetailView: View {
             endedAt: streamTurn?.endedAt,
             running: streamIsRunning,
             offline: !model.hostIsLive,
-            typing: streamTypingEnabled,
+            typing: streamTypingEnabled && model.settings.values.typewriterStreaming,
             onTypingStarted: { typingBodies += 1 },
             onTypingStopped: { typingBodies = max(0, typingBodies - 1) },
             fallbackAnswer: streamFallbackAnswer,
@@ -3583,7 +3601,7 @@ struct SessionDetailView: View {
     /// Reduce Motion is the one switch that turns the reveal off entirely: a
     /// reader who asked for less motion gets the answer, not a slower one.
     private var typingAnswerId: String? {
-        guard !reduceMotion else { return nil }
+        guard !reduceMotion, model.settings.values.typewriterStreaming else { return nil }
         guard let newest = shownItems.last(where: { item in
             if case .message(_, .assistant, _, _) = item { return true }
             return false

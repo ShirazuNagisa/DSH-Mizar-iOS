@@ -31,6 +31,8 @@ extension EnvironmentValues {
 /// right and the bottom, so a taller capsule does not move the circle.
 enum AppleComposerMetrics {
     static let island: CGFloat = 44
+    /// Breathing room between the capsule glass and the editor viewport.
+    static let fieldVerticalInset: CGFloat = 10
     static let islandGap: CGFloat = 8
     static let horizontalMargin: CGFloat = 12
     static let bottomPadding: CGFloat = 6
@@ -53,10 +55,10 @@ enum AppleComposerMetrics {
     /// Only full access counts as the resting high-risk hint.
     static let highRiskPermission = "danger-full-access"
 
-    /// Context wins when both are true, so the resting capsule shows one mark.
+    /// Only a high context occupancy shows a mark inside the capsule; the
+    /// permission state has its own rail control and no resting icon.
     static func quietMark(contextPercent: Int?, permission: String?) -> AppleQuietMark {
         if (contextPercent ?? 0) >= quietContextPercent { return .context }
-        if permission == highRiskPermission { return .permission }
         return .hidden
     }
     /// 44pt island + 6pt bottom inset. The parent owns the home indicator.

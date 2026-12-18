@@ -32,6 +32,12 @@ struct AppleComposerTests {
         #expect(AppleComposerMetrics.listRadius == 22)
         #expect(AppleComposerMetrics.formRadius == 12)
         #expect(AppleComposerMetrics.quietMark == 18)
+        #expect(AppleComposerMetrics.fieldVerticalInset > 0)
+        #expect(AppleComposerMetrics.island - AppleComposerMetrics.fieldVerticalInset * 2 == 24)
+        #expect(
+            AppleComposerMetrics.island - AppleComposerMetrics.fieldVerticalInset * 2
+                + AppleComposerMetrics.fieldVerticalInset * 2 == AppleComposerMetrics.island,
+        )
 
         let short = CGRect(x: 64, y: 10, width: 280, height: 44)
         let tall = CGRect(x: 64, y: 10, width: 280, height: 120)
@@ -45,14 +51,48 @@ struct AppleComposerTests {
         #expect(abs(tallSend.minY - shortSend.minY) > 70)
     }
 
-    @Test("the resting hint appears at 75 percent or full access, and context wins")
+    @Test("the resting hint appears at 75 percent; permission has no capsule icon")
     func quietMark() {
         #expect(AppleComposerMetrics.quietMark(contextPercent: 74, permission: nil) == .hidden)
         #expect(AppleComposerMetrics.quietMark(contextPercent: 75, permission: nil) == .context)
-        #expect(AppleComposerMetrics.quietMark(contextPercent: nil, permission: "danger-full-access") == .permission)
+        #expect(AppleComposerMetrics.quietMark(contextPercent: nil, permission: "danger-full-access") == .hidden)
+        #expect(AppleComposerMetrics.quietMark(contextPercent: 74, permission: "danger-full-access") == .hidden)
         #expect(AppleComposerMetrics.quietMark(contextPercent: 90, permission: "danger-full-access") == .context)
         #expect(AppleComposerMetrics.quietMark(contextPercent: 10, permission: "workspace-write") == .hidden)
         #expect(AppleComposerMetrics.highRiskPermission == "danger-full-access")
+    }
+
+    @Test("capsule padding, card clipping, enhance availability and editor gestures hold")
+    func polishContracts() throws {
+        let chrome = try AppSourceContract.text(at: "DSH-Mizar/Views/Composer/AppleComposerChrome.swift")
+        #expect(!chrome.contains("showsQuietPermission"))
+        #expect(chrome.contains(".padding(.vertical, AppleComposerMetrics.fieldVerticalInset)"))
+        #expect(!chrome.contains("if !blankDraft"))
+        #expect(chrome.contains("enhance\n"))
+
+        let overlay = try AppSourceContract.text(at: "DSH-Mizar/Views/Composer/AppleComposerMorphOverlay.swift")
+        #expect(overlay.contains("ViewThatFits(in: .vertical)"))
+        #expect(overlay.contains(".scrollBounceBehavior(.basedOnSize)"))
+        #expect(overlay.contains(".clipShape(RoundedRectangle(cornerRadius: AppleComposerMetrics.cardRadius, style: .continuous))"))
+        #expect(!overlay.contains("!blankDraft"))
+        #expect(overlay.contains("for card in [AppleComposerCard.model, .context, .permission, .enhance]"))
+
+        let composer = try AppSourceContract.text(at: "DSH-Mizar/Views/ComposerView.swift")
+        #expect(composer.contains("AppleComposerMetrics.island - AppleComposerMetrics.fieldVerticalInset * 2"))
+        #expect(composer.contains("func scrollViewWillBeginDragging"))
+        #expect(composer.contains("shouldRecognizeSimultaneouslyWith"))
+        #expect(composer.contains("hold.allowableMovement = 12"))
+        #expect(!composer.contains("hold.allowableMovement = 10_000"))
+        #expect(composer.contains("guard !blankDraft else { return }"))
+        #expect(composer.contains("onUserScroll"))
+
+        let controls = try AppSourceContract.text(at: "DSH-Mizar/Views/Composer/ComposerOnDeviceControls.swift")
+        #expect(controls.contains("var isDraftEmpty: Bool = false"))
+        #expect(controls.contains("Type a prompt first to improve it."))
+        let zh = try AppSourceContract.text(at: "DSH-Mizar/zh-Hans.lproj/Localizable.strings")
+        let en = try AppSourceContract.text(at: "DSH-Mizar/en.lproj/Localizable.strings")
+        #expect(zh.contains(#""Type a prompt first to improve it." = "输入文字后即可增强提示词。";"#))
+        #expect(en.contains(#""Type a prompt first to improve it." = "Type a prompt first to improve it.";"#))
     }
 
     @Test("a card grows up from its anchor and stays inside the margins")
@@ -152,6 +192,32 @@ struct AppleComposerTests {
         #expect(overlay.lowerBound < drawer.lowerBound)
         #expect(session.contains("shell.isDragging"))
         #expect(session.contains("appleBridge.onDismiss()"))
+    }
+
+    @Test("Apple prominent card buttons keep high contrast ink in Dark Mode")
+    func prominentButtonsDarkModeContrast() throws {
+        let overlay = try AppSourceContract.text(at: "DSH-Mizar/Views/Composer/AppleComposerMorphOverlay.swift")
+        let modelStart = try #require(overlay.range(of: "private struct AppleModelCard"))
+        let contextStart = try #require(overlay.range(of: "private struct AppleContextCard"))
+        let permissionStart = try #require(overlay.range(of: "private struct ApplePermissionCard"))
+
+        let modelCard = String(overlay[modelStart.lowerBound..<contextStart.lowerBound])
+        #expect(modelCard.contains(".buttonStyle(.glassProminent)"))
+        #expect(modelCard.contains(".foregroundStyle(Theme.onAccent)"))
+
+        let contextCard = String(overlay[contextStart.lowerBound..<permissionStart.lowerBound])
+        #expect(contextCard.contains(".buttonStyle(.glassProminent)"))
+        #expect(contextCard.contains(".foregroundStyle(Theme.onAccent)"))
+        #expect(contextCard.contains(".tint(Theme.onAccent)"))
+
+        let darkInk = Theme.onAccentUI.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
+        let lightInk = Theme.onAccentUI.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+        var darkWhite: CGFloat = 1
+        var lightWhite: CGFloat = 0
+        darkInk.getWhite(&darkWhite, alpha: nil)
+        lightInk.getWhite(&lightWhite, alpha: nil)
+        #expect(darkWhite < 0.2, "Dark mode prominent buttons need dark ink on white accent fill")
+        #expect(lightWhite > 0.9, "Light mode prominent buttons need light ink on deep blue accent fill")
     }
 
     @Test("the rail is right aligned, only + grows leading, and dictation stays in the capsule")

@@ -40,6 +40,10 @@ struct AppleComposerSendButton: View {
                 Circle()
                     .fill(fill)
                     .shadow(color: mode == .idle ? .clear : fill.opacity(0.35), radius: 6, y: 2)
+                    // The shadow radius and offset are constants; keep the
+                    // layer from recomputing its shadow on every transition
+                    // frame. The button's scale and opacity still animate.
+                    .animation(nil, value: mode)
             }
             .scaleEffect(mode == .idle ? 0.8 : 1)
             .opacity(mode == .idle ? 0.4 : 1)
@@ -170,7 +174,6 @@ struct AppleComposerChrome<Field: View>: View {
     var modelLabel: String
     var contextPercent: Int?
     var showsQuietContext: Bool
-    var showsQuietPermission: Bool
     var permissionPreset: String?
     var permissionTitle: String
     var canUseAgentControls: Bool
@@ -190,6 +193,7 @@ struct AppleComposerChrome<Field: View>: View {
     var onRemoveAttachment: (UUID) -> Void
     var attachmentError: String?
     var onPresent: (AppleComposerCard) -> Void
+    var onFocusField: () -> Void = {}
     var onExpand: () -> Void
     var onSend: () -> Void
     @ViewBuilder var field: () -> Field
@@ -236,7 +240,7 @@ struct AppleComposerChrome<Field: View>: View {
             VStack(spacing: AppleComposerMetrics.attachmentGap) {
                 if showsRail {
                     rail
-                        .transition(FromBelowTransition(distance: 8, scale: 0.98, blur: 4))
+                        .transition(FromBelowTransition(distance: 8, scale: 0.98, blur: 0))
                 }
                 if showQueue {
                     QueuedComposerMessagesView(
@@ -283,7 +287,7 @@ struct AppleComposerChrome<Field: View>: View {
     }
 
     private var capsule: some View {
-        let quiet = showsQuietContext || showsQuietPermission
+        let quiet = showsQuietContext
         let dictating = dictation.map { $0.phase != .idle } ?? false
         let dictationBlocksField: Bool = {
             guard let phase = dictation?.phase else { return false }
@@ -298,13 +302,14 @@ struct AppleComposerChrome<Field: View>: View {
             + 8
         return ZStack(alignment: .bottomTrailing) {
             field()
-                .padding(.leading, 16)
-                .padding(.trailing, trailing)
                 .frame(maxWidth: .infinity, maxHeight: expanded ? .infinity : nil, alignment: .topLeading)
                 .frame(height: expanded ? nil : restingFieldHeight, alignment: .topLeading)
                 .anchorPreference(key: ComposerRestingBoundsKey.self, value: .bounds) {
                     ComposerRestingBounds(editor: $0)
                 }
+                .padding(.leading, 16)
+                .padding(.trailing, trailing)
+                .padding(.vertical, AppleComposerMetrics.fieldVerticalInset)
                 .opacity(dictating ? 0 : 1)
                 .allowsHitTesting(!dictationBlocksField)
                 .accessibilityIdentifier("composer.field")
@@ -335,6 +340,13 @@ struct AppleComposerChrome<Field: View>: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
         }
+        .background {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if !dictating { onFocusField() }
+                }
+        }
         .modifier(AppleCapsuleGlass(tint: dictationTint))
         .animation(Motion.pick(.mizarSnappy), value: dictating)
         .animation(Motion.pick(.mizarSnappy), value: dictationCancelling)
@@ -356,21 +368,13 @@ struct AppleComposerChrome<Field: View>: View {
 
     private var quietMark: some View {
         Button {
-            onPresent(showsQuietContext ? .context : .permission)
+            onPresent(.context)
         } label: {
-            Group {
-                if showsQuietContext {
-                    ContextRing(percent: contextPercent, size: AppleComposerMetrics.quietMark, lineWidth: 2)
-                } else {
-                    Image(systemName: PermissionAppearance.symbol(for: permissionPreset))
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(PermissionAppearance.tint(for: permissionPreset))
-                }
-            }
+            ContextRing(percent: contextPercent, size: AppleComposerMetrics.quietMark, lineWidth: 2)
             .frame(width: AppleComposerMetrics.quietMark, height: AppleComposerMetrics.quietMark)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(showsQuietContext ? Text("Context") : Text("Permissions"))
+        .accessibilityLabel(Text("Context"))
     }
 
     private var rail: some View {
@@ -426,10 +430,7 @@ struct AppleComposerChrome<Field: View>: View {
             }
             .accessibilityLabel(Text(verbatim: "\(String(localized: "Permissions")), \(permissionTitle)"))
             .accessibilityIdentifier("composer.permissions")
-            if !blankDraft {
-                enhance
-                    .transition(.pop)
-            }
+            enhance
             expand
         }
         .fixedSize(horizontal: true, vertical: false)

@@ -104,7 +104,7 @@ struct ConversationStreamView: View {
         self.now = now
         self.fallbackAnswer = fallbackAnswer
         self.startsExpanded = startsExpanded
-        _showsProcess = State(initialValue: startsExpanded)
+        _showsProcess = State(initialValue: startsExpanded || AppSettings.shared.expandThinkingByDefault)
     }
 
     /// Whether the folded-away process is on screen.

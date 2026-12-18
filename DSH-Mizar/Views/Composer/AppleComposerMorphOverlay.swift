@@ -20,7 +20,7 @@ import UIKit
 @Observable
 final class AppleComposerAnchorStore {
     var frames: [AppleComposerCard: CGRect] = [:]
-    var cardRect: CGRect = .zero
+    @ObservationIgnored var cardRect: CGRect = .zero
     var overlayReady = false
 
     func updateFrame(_ card: AppleComposerCard, _ frame: CGRect) {
@@ -40,14 +40,13 @@ final class AppleComposerAnchorStore {
     }
 
     /// Session-local rects the pass-through view may hit, plus the open card.
-    func hitGlobals(open: AppleComposerCard?, showsRail: Bool, showsEnhance: Bool) -> [CGRect] {
+    func hitGlobals(open: AppleComposerCard?, showsRail: Bool) -> [CGRect] {
         var rects: [CGRect] = []
         if let commands = frames[.commands] { rects.append(commands) }
         if showsRail {
-            for card in [AppleComposerCard.model, .context, .permission] {
+            for card in [AppleComposerCard.model, .context, .permission, .enhance] {
                 if let frame = frames[card] { rects.append(frame) }
             }
-            if showsEnhance, let frame = frames[.enhance] { rects.append(frame) }
         }
         if open != nil {
             if cardRect != .zero {
@@ -61,8 +60,8 @@ final class AppleComposerAnchorStore {
     }
 
     /// One rect in overlay-local space covering every control a tap must not dismiss.
-    func excludedLocalRect(open: AppleComposerCard?, showsRail: Bool, showsEnhance: Bool) -> CGRect {
-        let locals = hitGlobals(open: open, showsRail: showsRail, showsEnhance: showsEnhance)
+    func excludedLocalRect(open: AppleComposerCard?, showsRail: Bool) -> CGRect {
+        let locals = hitGlobals(open: open, showsRail: showsRail)
         guard var union = locals.first else { return .zero }
         for rect in locals.dropFirst() { union = union.union(rect) }
         return union.insetBy(dx: -8, dy: -8)
@@ -170,98 +169,216 @@ struct AppleComposerOverlay: View {
             let frame = proxy.frame(in: .named(SessionDetailView.space))
             let origin = frame.origin
             let size = proxy.size
-            let safeTop = proxy.safeAreaInsets.top
+            // `origin.y` is already inset below any ancestor top safe area or
+            // navigation bar; subtract it so we never double-reserve `safeTop`.
+            let safeTop = max(0, proxy.safeAreaInsets.top - max(0, origin.y))
             ZStack {
-                if let anchor = bridge.anchors.frames[.commands] {
-                    slot(.commands, anchor: local(anchor, origin), size: size, safeTop: safeTop) {
-                        ApplePlusGlyph(open: bridge.showingCommands)
-                    } card: {
-                        AppleCommandsCard(bridge: bridge)
-                    }
-                }
-                if bridge.showsRail, let anchor = bridge.anchors.frames[.model] {
-                    slot(.model, anchor: local(anchor, origin), size: size, safeTop: safeTop) {
-                        AppleModelGlyph(label: bridge.modelLabel)
-                    } card: {
-                        AppleModelCard(bridge: bridge)
-                    }
-                    .transition(FromBelowTransition(distance: 8, scale: 0.98, blur: 4))
-                }
-                if bridge.showsRail, let anchor = bridge.anchors.frames[.context] {
-                    slot(.context, anchor: local(anchor, origin), size: size, safeTop: safeTop) {
-                        AppleContextGlyph(percent: bridge.contextPercent)
-                    } card: {
-                        AppleContextCard(bridge: bridge)
-                    }
-                    .transition(FromBelowTransition(distance: 8, scale: 0.98, blur: 4))
-                }
-                if bridge.showsRail, let anchor = bridge.anchors.frames[.permission] {
-                    slot(.permission, anchor: local(anchor, origin), size: size, safeTop: safeTop) {
-                        ApplePermissionGlyph(preset: bridge.permissionPreset, title: bridge.permissionTitle)
-                    } card: {
-                        ApplePermissionCard(bridge: bridge)
-                    }
-                    .transition(FromBelowTransition(distance: 8, scale: 0.98, blur: 4))
-                }
-                if bridge.showsRail, !bridge.blankDraft, let anchor = bridge.anchors.frames[.enhance] {
-                    slot(.enhance, anchor: local(anchor, origin), size: size, safeTop: safeTop) {
-                        AppleEnhanceGlyph(busy: false)
-                    } card: {
-                        AppleEnhanceCard(bridge: bridge)
-                    }
-                    .transition(.pop)
-                }
+                AppleCommandsOverlaySlot(bridge: bridge, origin: origin, size: size, safeTop: safeTop)
+                AppleModelOverlaySlot(bridge: bridge, origin: origin, size: size, safeTop: safeTop)
+                AppleContextOverlaySlot(bridge: bridge, origin: origin, size: size, safeTop: safeTop)
+                ApplePermissionOverlaySlot(bridge: bridge, origin: origin, size: size, safeTop: safeTop)
+                AppleEnhanceOverlaySlot(bridge: bridge, origin: origin, size: size, safeTop: safeTop)
             }
             .frame(width: size.width, height: size.height)
-            .animation(Motion.pick(bridge.showsRail ? .mizarMorphIn : .mizarMorphOut), value: bridge.showsRail)
-            .animation(Motion.pick(.mizarSnappy), value: bridge.blankDraft)
         }
         .onAppear { bridge.anchors.overlayReady = true }
         .onDisappear {
             bridge.anchors.overlayReady = false
             bridge.anchors.cardRect = .zero
         }
-        .mizarFeedback(.impact(flexibility: .soft), trigger: bridge.openCard)
         .background {
-            OutsideWindowTouchObserver(
-                excludedLocalRectProvider: {
-                    bridge.anchors.excludedLocalRect(
-                        open: bridge.openCard,
-                        showsRail: bridge.showsRail,
-                        showsEnhance: !bridge.blankDraft,
-                    )
-                },
-                isActive: bridge.openCard != nil,
-                onOutsideTouch: { bridge.onDismiss() },
-            )
+            AppleComposerOverlayTouchObserver(bridge: bridge)
         }
     }
+}
 
-    private func local(_ global: CGRect, _ origin: CGPoint) -> CGRect {
-        CGRect(x: global.minX - origin.x, y: global.minY - origin.y, width: global.width, height: global.height)
+private func appleOverlayLocalRect(_ global: CGRect, origin: CGPoint) -> CGRect {
+    CGRect(x: global.minX - origin.x, y: global.minY - origin.y, width: global.width, height: global.height)
+}
+
+private struct AppleCommandsOverlaySlot: View {
+    var bridge: AppleComposerBridge
+    var origin: CGPoint
+    var size: CGSize
+    var safeTop: CGFloat
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if let anchor = bridge.anchors.frames[.commands] {
+                let expanded = bridge.showingCommands
+                AppleMorphSlot(
+                    card: .commands,
+                    anchor: appleOverlayLocalRect(anchor, origin: origin),
+                    container: size,
+                    safeTop: safeTop,
+                    expanded: expanded,
+                    occluded: false,
+                    onTap: { bridge.onPresent(.commands) },
+                    onCardRect: { bridge.anchors.updateCardRect($0) },
+                    label: { ApplePlusGlyph(open: expanded) },
+                    cardContent: { AppleCommandsCard(bridge: bridge) },
+                )
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
     }
+}
 
-    private func slot<Label: View, Card: View>(
-        _ card: AppleComposerCard,
-        anchor: CGRect,
-        size: CGSize,
-        safeTop: CGFloat,
-        @ViewBuilder label: @escaping () -> Label,
-        @ViewBuilder card cardContent: @escaping () -> Card,
-    ) -> some View {
-        let railCardOpen = bridge.openCard?.livesOnRail == true
-        return AppleMorphSlot(
-            card: card,
-            anchor: anchor,
-            container: size,
-            safeTop: safeTop,
-            expanded: bridge.openCard == card,
-            occluded: railCardOpen && bridge.openCard != card && card.livesOnRail,
-            onTap: { bridge.onPresent(card) },
-            onCardRect: { bridge.anchors.updateCardRect($0) },
-            label: label,
-            cardContent: cardContent,
-        )
+private struct AppleModelOverlaySlot: View {
+    var bridge: AppleComposerBridge
+    var origin: CGPoint
+    var size: CGSize
+    var safeTop: CGFloat
+
+    var body: some View {
+        let showsRail = bridge.showsRail
+        ZStack(alignment: .topLeading) {
+            if showsRail, let anchor = bridge.anchors.frames[.model] {
+                let expanded = bridge.showingModel
+                let railCardOpen = bridge.showingModel || bridge.showingContext
+                    || bridge.showingPermission || bridge.showingEnhance
+                AppleMorphSlot(
+                    card: .model,
+                    anchor: appleOverlayLocalRect(anchor, origin: origin),
+                    container: size,
+                    safeTop: safeTop,
+                    expanded: expanded,
+                    occluded: !expanded && railCardOpen,
+                    onTap: { bridge.onPresent(.model) },
+                    onCardRect: { bridge.anchors.updateCardRect($0) },
+                    label: { AppleModelGlyph(label: bridge.modelLabel) },
+                    cardContent: { AppleModelCard(bridge: bridge) },
+                )
+                .transition(FromBelowTransition(distance: 8, scale: 0.98, blur: 0))
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .animation(Motion.pick(showsRail ? .mizarMorphIn : .mizarMorphOut), value: showsRail)
+    }
+}
+
+private struct AppleContextOverlaySlot: View {
+    var bridge: AppleComposerBridge
+    var origin: CGPoint
+    var size: CGSize
+    var safeTop: CGFloat
+
+    var body: some View {
+        let showsRail = bridge.showsRail
+        ZStack(alignment: .topLeading) {
+            if showsRail, let anchor = bridge.anchors.frames[.context] {
+                let expanded = bridge.showingContext
+                let railCardOpen = bridge.showingModel || bridge.showingContext
+                    || bridge.showingPermission || bridge.showingEnhance
+                AppleMorphSlot(
+                    card: .context,
+                    anchor: appleOverlayLocalRect(anchor, origin: origin),
+                    container: size,
+                    safeTop: safeTop,
+                    expanded: expanded,
+                    occluded: !expanded && railCardOpen,
+                    onTap: { bridge.onPresent(.context) },
+                    onCardRect: { bridge.anchors.updateCardRect($0) },
+                    label: { AppleContextGlyph(percent: bridge.contextPercent) },
+                    cardContent: { AppleContextCard(bridge: bridge) },
+                )
+                .transition(FromBelowTransition(distance: 8, scale: 0.98, blur: 0))
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .animation(Motion.pick(showsRail ? .mizarMorphIn : .mizarMorphOut), value: showsRail)
+    }
+}
+
+private struct ApplePermissionOverlaySlot: View {
+    var bridge: AppleComposerBridge
+    var origin: CGPoint
+    var size: CGSize
+    var safeTop: CGFloat
+
+    var body: some View {
+        let showsRail = bridge.showsRail
+        ZStack(alignment: .topLeading) {
+            if showsRail, let anchor = bridge.anchors.frames[.permission] {
+                let expanded = bridge.showingPermission
+                let railCardOpen = bridge.showingModel || bridge.showingContext
+                    || bridge.showingPermission || bridge.showingEnhance
+                AppleMorphSlot(
+                    card: .permission,
+                    anchor: appleOverlayLocalRect(anchor, origin: origin),
+                    container: size,
+                    safeTop: safeTop,
+                    expanded: expanded,
+                    occluded: !expanded && railCardOpen,
+                    onTap: { bridge.onPresent(.permission) },
+                    onCardRect: { bridge.anchors.updateCardRect($0) },
+                    label: {
+                        ApplePermissionGlyph(
+                            preset: bridge.permissionPreset,
+                            title: bridge.permissionTitle,
+                        )
+                    },
+                    cardContent: { ApplePermissionCard(bridge: bridge) },
+                )
+                .transition(FromBelowTransition(distance: 8, scale: 0.98, blur: 0))
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .animation(Motion.pick(showsRail ? .mizarMorphIn : .mizarMorphOut), value: showsRail)
+    }
+}
+
+private struct AppleEnhanceOverlaySlot: View {
+    var bridge: AppleComposerBridge
+    var origin: CGPoint
+    var size: CGSize
+    var safeTop: CGFloat
+
+    var body: some View {
+        let showsRail = bridge.showsRail
+        ZStack(alignment: .topLeading) {
+            if showsRail, let anchor = bridge.anchors.frames[.enhance] {
+                let expanded = bridge.showingEnhance
+                let railCardOpen = bridge.showingModel || bridge.showingContext
+                    || bridge.showingPermission || bridge.showingEnhance
+                AppleMorphSlot(
+                    card: .enhance,
+                    anchor: appleOverlayLocalRect(anchor, origin: origin),
+                    container: size,
+                    safeTop: safeTop,
+                    expanded: expanded,
+                    occluded: !expanded && railCardOpen,
+                    onTap: { bridge.onPresent(.enhance) },
+                    onCardRect: { bridge.anchors.updateCardRect($0) },
+                    label: { AppleEnhanceGlyph(busy: false) },
+                    cardContent: { AppleEnhanceCard(bridge: bridge) },
+                )
+                .transition(FromBelowTransition(distance: 8, scale: 0.98, blur: 0))
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .animation(Motion.pick(showsRail ? .mizarMorphIn : .mizarMorphOut), value: showsRail)
+    }
+}
+
+private struct AppleComposerOverlayTouchObserver: View {
+    var bridge: AppleComposerBridge
+
+    var body: some View {
+        Color.clear
+            .mizarFeedback(.impact(flexibility: .soft), trigger: bridge.openCard)
+            .background {
+                OutsideWindowTouchObserver(
+                    excludedLocalRectProvider: {
+                        bridge.anchors.excludedLocalRect(
+                            open: bridge.openCard,
+                            showsRail: bridge.showsRail,
+                        )
+                    },
+                    isActive: bridge.openCard != nil,
+                    onOutsideTouch: { bridge.onDismiss() },
+                )
+            }
     }
 }
 
@@ -288,10 +405,18 @@ private struct AppleMorphSlot<Label: View, Card: View>: View {
         ZStack(alignment: card.alignsLeading ? .bottomLeading : .bottomTrailing) {
             GlassEffectContainer(spacing: 0) {
                 if expanded {
-                    cardContent()
+                    ViewThatFits(in: .vertical) {
+                        cardContent()
+                            .fixedSize(horizontal: false, vertical: true)
+                        ScrollView(.vertical) {
+                            cardContent()
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                    }
                         .frame(width: width, alignment: .topLeading)
                         .frame(maxHeight: maxHeight, alignment: .top)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .clipShape(RoundedRectangle(cornerRadius: AppleComposerMetrics.cardRadius, style: .continuous))
                         .glassEffect(.regular, in: .rect(cornerRadius: AppleComposerMetrics.cardRadius, style: .continuous))
                         .glassEffectID(card.glassID, in: glass)
                         .glassEffectTransition(.matchedGeometry)
@@ -489,6 +614,7 @@ private struct AppleModelCard: View {
                 Button { bridge.onOpenDrawer() } label: {
                     Text("Choose a model")
                         .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.onAccent)
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
@@ -534,10 +660,15 @@ private struct AppleContextCard: View {
                 Task { await compact() }
             } label: {
                 HStack(spacing: 7) {
-                    if compacting { ProgressView().controlSize(.small) }
+                    if compacting {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(Theme.onAccent)
+                    }
                     Text(compacting ? "Compacting…" : "Compact context")
                         .font(.subheadline.weight(.semibold))
                 }
+                .foregroundStyle(Theme.onAccent)
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(.glassProminent)
@@ -639,8 +770,12 @@ private struct ApplePermissionCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(option.title)
                     .font(.body.weight(option.value == current ? .semibold : .regular))
+                    .fixedSize(horizontal: false, vertical: true)
                 if let detail = option.detail {
-                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 8)
@@ -673,7 +808,9 @@ private struct ApplePermissionCard: View {
             Button {
                 Task { await apply(option) }
             } label: {
-                Text("Allow").frame(maxWidth: .infinity)
+                Text("Allow")
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
             }
             .buttonStyle(.glassProminent)
             .buttonBorderShape(.capsule)
@@ -716,6 +853,7 @@ private struct AppleEnhanceCard: View {
             onPick: { bridge.onEnhance($0) },
             onOpenSettings: { bridge.onOpenSettings() },
             width: nil,
+            isDraftEmpty: bridge.blankDraft,
         )
     }
 }

@@ -29,6 +29,9 @@ struct ComposerEnhancePanel: View {
     let onOpenSettings: () -> Void
     /// `nil` lets the card that presents the panel decide the width.
     var width: CGFloat? = 320
+    /// Apple Design shows the panel even before anything is typed, with the
+    /// three intents disabled and one quiet line explaining how to enable them.
+    var isDraftEmpty: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -43,10 +46,21 @@ struct ComposerEnhancePanel: View {
                             row(intent)
                         }
                         .buttonStyle(.pressable(scale: 0.98, dims: true))
+                        .opacity(isDraftEmpty ? 0.42 : 1)
+                        .disabled(isDraftEmpty)
                         .accessibilityIdentifier("composer.enhance.\(intent.rawValue)")
                     }
                 }
                 .padding(.bottom, 6)
+                if isDraftEmpty {
+                    Text("Type a prompt first to improve it.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 14)
+                        .accessibilityIdentifier("composer.enhance.emptyHint")
+                }
             } else {
                 explanation
             }

@@ -157,7 +157,9 @@ struct ComposerView: View {
     /// Classic keeps its 37pt floor. Apple Design's capsule is the 44pt island,
     /// so one line is centered inside that instead of shrinking the rail.
     private var restingFieldHeight: CGFloat {
-        let floor = composerStyle == .classic ? restingFieldFloor : AppleComposerMetrics.island
+        let floor = composerStyle == .classic
+            ? restingFieldFloor
+            : AppleComposerMetrics.island - AppleComposerMetrics.fieldVerticalInset * 2
         return max(fieldHeight, floor)
     }
 
@@ -401,7 +403,6 @@ struct ComposerView: View {
             modelLabel: appleModelLabel,
             contextPercent: stats?.context?.percent,
             showsQuietContext: quiet == .context,
-            showsQuietPermission: quiet == .permission,
             permissionPreset: applePermissionPreset,
             permissionTitle: PermissionAppearance.label(for: applePermissionPreset, catalog: model.permissionCatalog),
             canUseAgentControls: engineAvailability != .unsupported,
@@ -421,6 +422,7 @@ struct ComposerView: View {
             onRemoveAttachment: remove,
             attachmentError: attachmentError,
             onPresent: presentApple,
+            onFocusField: { focused = true },
             onExpand: toggleAppleExpanded,
             onSend: { Task { await primary() } },
         ) {
@@ -698,8 +700,15 @@ struct ComposerView: View {
             onInsertionApplied: onInsertionApplied,
             edit: pendingEdit,
             onEditFinished: { outcome in
+                let source = pendingEdit?.source
                 pendingEdit = nil
-                _ = outcome
+                guard outcome == .applied,
+                      source == .dictation,
+                      AppSettings.shared.dictationAutoSend,
+                      !sending,
+                      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                else { return }
+                Task { @MainActor in await send() }
             },
             onSelectionChanged: { range in composerSelection = range },
             onCompositionChanged: { composing in
@@ -717,6 +726,13 @@ struct ComposerView: View {
             onDictationCancel: {
                 dictationCancelling = true
                 onDevice.cancelHold()
+            },
+            onUserScroll: {
+                guard composerStyle != .classic else { return }
+                if showingCommands || showingModel || showingContext
+                    || showingPermission || showingEnhance {
+                    dismissAppleCards()
+                }
             },
             onSlashTokenChanged: onSlashTokenChanged,
             onFocusChanged: { value in focused = value },
@@ -798,6 +814,7 @@ struct ComposerView: View {
         target.onApplied = onPermissionApplied
         target.onContextChanged = onContextChanged
         target.onEnhance = { intent in
+            guard !blankDraft else { return }
             setApplePanels(enhance: false, animation: .mizarMorphOut)
             onDevice.enhance(draft: text, intent: intent, revision: draftRevision)
         }
@@ -1558,6 +1575,8 @@ struct ComposerTextInput: UIViewRepresentable {
     var onDictationPress: () -> Void = {}
     var onDictationRelease: () -> Void = {}
     var onDictationCancel: () -> Void = {}
+    /// The operator began dragging inside the editor itself.
+    var onUserScroll: () -> Void = {}
     /// Reported when the field starts or stops sitting on a lone `/`.
     var onSlashTokenChanged: (Bool) -> Void = { _ in }
     /// Called when the editor takes or gives up the keyboard on its own -- a
@@ -1592,7 +1611,7 @@ struct ComposerTextInput: UIViewRepresentable {
             action: #selector(ComposerTextInputCoordinator.handleDictationHold(_:)),
         )
         hold.minimumPressDuration = 0.4
-        hold.allowableMovement = 10_000
+        hold.allowableMovement = 12
         hold.cancelsTouchesInView = true
         // The resting field must not see this touch until the hold has
         // decided. A text view claims the keyboard on touch-down, and once
@@ -1737,6 +1756,7 @@ struct ComposerTextInput: UIViewRepresentable {
         context.coordinator.onDictationPress = onDictationPress
         context.coordinator.onDictationRelease = onDictationRelease
         context.coordinator.onDictationCancel = onDictationCancel
+        context.coordinator.onUserScroll = onUserScroll
         editor.knownTokenNames = knownTokenNames
         editor.onSlashTokenChanged = onSlashTokenChanged
 
@@ -1794,15 +1814,21 @@ struct ComposerTextInput: UIViewRepresentable {
         // changed, so it can run on every update.
         editor.refreshTokenRendering()
 
-        // The keyboard follows the binding, and only on a change: calling
-        // `becomeFirstResponder` on every update re-opens a keyboard the
-        // operator had just put away with the chevron.
-        if wantsFocus != context.coordinator.focused {
-            if wantsFocus {
-                editor.becomeFirstResponder()
-            } else {
-                editor.resignFirstResponder()
-            }
+        // The keyboard follows the binding, and only on a genuine change from
+        // SwiftUI (matching `lastSeenDraft` above): calling
+        // `becomeFirstResponder` or `resignFirstResponder` synchronously inside
+        // `updateUIView` re-enters SwiftUI's `AttributeGraph` via
+        // `_UIHostingView._didChange(toFirstResponder:)` -> `FocusBridge` ->
+        // `ViewGraphRootValueUpdater.responderNode`, triggering an infinite
+        // `AG::Graph::print_cycle` hang on iOS 26/27.
+        //
+        // Remembering `lastSeenWantsFocus` also prevents a stale SwiftUI frame
+        // delivered right after `ShellState.resignKeyboard()` (while
+        // `onFocusChanged(false)` is still in flight) from bouncing the
+        // keyboard back up as the sidebar opens.
+        if wantsFocus != context.coordinator.lastSeenWantsFocus {
+            context.coordinator.lastSeenWantsFocus = wantsFocus
+            context.coordinator.scheduleFocusChange(wantsFocus)
         }
 
         // One editor, two heights: expanded fills the room it is given and
@@ -2303,6 +2329,7 @@ final class ComposerTextInputCoordinator: NSObject, UITextViewDelegate, UIGestur
     var onDictationPress: () -> Void = {}
     var onDictationRelease: () -> Void = {}
     var onDictationCancel: () -> Void = {}
+    var onUserScroll: () -> Void = {}
     /// Where the hold began, and whether it has crossed the cancel line.
     private var dictationStart: CGPoint?
     private var dictationCancelled = false
@@ -2319,9 +2346,46 @@ final class ComposerTextInputCoordinator: NSObject, UITextViewDelegate, UIGestur
     weak var editor: ComposerEditorView?
 
     /// Whether the editor last reported holding the keyboard. The bridge's
-    /// own memory, so `becomeFirstResponder` is asked for once per change
-    /// rather than once per update.
+    /// own memory, so delegate callbacks only publish genuine transitions.
     var focused = false
+
+    /// The last `wantsFocus` value SwiftUI delivered to `updateUIView`.
+    ///
+    /// Mirrors `lastSeenDraft`: after UIKit resigns first responder (such as
+    /// tapping the sidebar button while the keyboard is up), SwiftUI may still
+    /// deliver a frame built before `onFocusChanged(false)` landed. Seeing the
+    /// same `true` again is a repeat, not a new command to re-open the keyboard.
+    var lastSeenWantsFocus = false
+
+    private var pendingFocusTarget: Bool?
+    private var focusChangeScheduled = false
+
+    /// Moves first-responder state on the next main runloop turn, strictly
+    /// outside SwiftUI's `AttributeGraph` update pass.
+    func scheduleFocusChange(_ wantsFocus: Bool) {
+        pendingFocusTarget = wantsFocus
+        guard !focusChangeScheduled else { return }
+        focusChangeScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.focusChangeScheduled = false
+            guard let target = self.pendingFocusTarget else { return }
+            self.pendingFocusTarget = nil
+            guard let editor = self.editor else { return }
+            guard editor.window != nil else {
+                // Not in a window yet; allow the next mounted update to retry.
+                self.lastSeenWantsFocus = self.focused
+                return
+            }
+            if target {
+                if !editor.isFirstResponder {
+                    editor.becomeFirstResponder()
+                }
+            } else if editor.isFirstResponder {
+                editor.resignFirstResponder()
+            }
+        }
+    }
 
     /// The draft the screen last asked the field to show.
     ///
@@ -2402,6 +2466,15 @@ final class ComposerTextInputCoordinator: NSObject, UITextViewDelegate, UIGestur
         editor?.reportSlashState()
     }
 
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        onUserScroll()
+        guard let hold = editor?.dictationPressRecognizer else { return }
+        if hold.state == .possible || hold.state == .began {
+            hold.isEnabled = false
+            hold.isEnabled = true
+        }
+    }
+
     // MARK: - The hold that talks
 
     /// The field's hold belongs to it only when it is resting.
@@ -2416,6 +2489,7 @@ final class ComposerTextInputCoordinator: NSObject, UITextViewDelegate, UIGestur
         shouldReceive touch: UITouch,
     ) -> Bool {
         guard let editor, gestureRecognizer === editor.dictationPressRecognizer else { return true }
+        guard AppSettings.shared.holdToDictateEnabled else { return false }
         // An editing field keeps the press: that long press selects text, and
         // delaying it would make the loupe late. The resting field delays the
         // touch so the keyboard cannot take it before the hold begins.
@@ -2426,7 +2500,24 @@ final class ComposerTextInputCoordinator: NSObject, UITextViewDelegate, UIGestur
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard let editor, gestureRecognizer === editor.dictationPressRecognizer else { return true }
+        guard AppSettings.shared.holdToDictateEnabled else { return false }
         return !editor.isFirstResponder && !editor.isExpanded && editor.markedTextRange == nil
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer,
+    ) -> Bool {
+        guard let editor else { return false }
+        if gestureRecognizer === editor.dictationPressRecognizer,
+           otherGestureRecognizer === editor.panGestureRecognizer {
+            return true
+        }
+        if otherGestureRecognizer === editor.dictationPressRecognizer,
+           gestureRecognizer === editor.panGestureRecognizer {
+            return true
+        }
+        return false
     }
 
     /// One long press on the resting field: start, stop, or cancel.
@@ -2564,6 +2655,10 @@ final class ComposerTextInputCoordinator: NSObject, UITextViewDelegate, UIGestur
     private func setFocus(_ value: Bool) {
         guard value != focused else { return }
         focused = value
-        onFocusChanged(value)
+        pendingFocusTarget = nil
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.focused == value else { return }
+            self.onFocusChanged(value)
+        }
     }
 }

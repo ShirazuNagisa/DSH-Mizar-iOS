@@ -214,6 +214,9 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
     /// Whether the card's content is being held as a still picture, and the
     /// task that lets it live again (see ``holdContentWhileMoving()``).
     private var contentFrozen = false
+    /// Whether the card has been shifted by a drawer since its scroll
+    /// indicators were last refreshed at rest.
+    private var cardWasDisplaced = false
     private var thawTask: Task<Void, Never>?
     /// When the drawer is due to be at rest: the end of the settle being
     /// played. Zero while a finger is on the card.
@@ -627,7 +630,7 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
         applyState(target)
         for (layer, key) in playing { layer.removeAnimation(forKey: key) }
         CATransaction.commit()
-        thawContent(applyRestingModel: false)
+        thawContent(applyRestingModel: false, settlingFinished: true)
     }
 
     // MARK: Drawing
@@ -678,6 +681,9 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
         let perf = shell.perf
         let span = perf.begin(forRest ? "drawer.apply.rest" : "drawer.apply.moving")
         let bounds = cardView.bounds
+        if look.reveal > 0.001 {
+            cardWasDisplaced = true
+        }
         // The card, both at rest and while moving. Not `UIView.transform`.
         Self.placeCard(look.cardTransform, on: cardView)
         Self.placeCard(look.cardTransform, on: cardShadow)
@@ -750,10 +756,11 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
         cardHost.view.layer.rasterizationScale = scale
     }
 
-    private func thawContent(applyRestingModel: Bool = true) {
+    private func thawContent(applyRestingModel: Bool = true, settlingFinished: Bool = false) {
         thawTask?.cancel()
         thawTask = nil
         pinPageSafeArea()
+        refreshScrollIndicatorsIfHome(settlingFinished: settlingFinished)
         guard contentFrozen else { return }
         let perf = shell.perf
         let span = perf.begin("drawer.content.thaw")
@@ -814,6 +821,33 @@ final class DrawerContainerController: UIViewController, DrawerSurface {
             || abs(next.right - added.right) > 0.01
         else { return }
         cardHost.additionalSafeAreaInsets = next
+    }
+
+    /// Re-evaluate scroll indicator overlay insets once the card returns home.
+    ///
+    /// When a `UIScrollView` is created or laid out while `cardView.layer.transform`
+    /// pushes the card off the trailing edge of the window (e.g. picking a session
+    /// from the open left sidebar), UIKit caches window-clipped indicator insets
+    /// (~330pt from the trailing edge). Returning `cardView.layer.transform` to
+    /// identity does not notify `UIScrollView` to recompute them, leaving the
+    /// vertical scroll indicator parked over the middle of the conversation.
+    private func refreshScrollIndicatorsIfHome(settlingFinished: Bool = false) {
+        guard compact, isViewLoaded, settlingFinished || !isMoving, abs(progress) < 0.001 else { return }
+        guard cardWasDisplaced else { return }
+        cardWasDisplaced = false
+        Self.refreshScrollIndicators(in: cardHost.view)
+    }
+
+    private static func refreshScrollIndicators(in view: UIView) {
+        if let scrollView = view as? UIScrollView {
+            let adjusts = scrollView.automaticallyAdjustsScrollIndicatorInsets
+            scrollView.automaticallyAdjustsScrollIndicatorInsets = !adjusts
+            scrollView.automaticallyAdjustsScrollIndicatorInsets = adjusts
+            scrollView.setNeedsLayout()
+        }
+        for subview in view.subviews {
+            refreshScrollIndicators(in: subview)
+        }
     }
 
     /// Hold the card's content for as long as the drawer is moving, and let it

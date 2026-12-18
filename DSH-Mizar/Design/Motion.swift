@@ -220,11 +220,15 @@ private struct FromBelowEffect<Wrapped: View>: View {
 
     var body: some View {
         let still = identity || reduceMotion
-        wrapped
+        let base = wrapped
             .opacity(identity ? 1 : 0)
             .offset(y: still ? 0 : distance)
             .scaleEffect(still ? 1 : scale, anchor: .bottom)
-            .blur(radius: still ? 0 : blur)
+        if blur > 0 {
+            base.blur(radius: still ? 0 : blur)
+        } else {
+            base
+        }
     }
 }
 

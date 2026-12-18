@@ -55,6 +55,117 @@ struct DrawerSafeAreaTests {
         #expect(abs(host.safeAreaInsets.top - full) < 0.5)
     }
 
+    @Test("the vertical scroll indicator returns to the trailing edge after the left drawer closes")
+    func verticalScrollIndicatorReturnsToTrailingEdgeAfterDrawerCloses() async throws {
+        let scene = try #require(
+            UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first,
+        )
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        let shell = ShellState()
+        let context = ShellLayerContext()
+        let cardState = DrawerCardScrollProbeState()
+        let card = DrawerCardScrollProbeView(state: cardState)
+        let controller = DrawerContainerController(
+            shell: shell,
+            context: context,
+            sidebar: AnyView(Color.clear),
+            plane: AnyView(Color.clear),
+            card: AnyView(card),
+        )
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        controller.configure(
+            compact: true,
+            spread: false,
+            spreadInsets: EdgeInsets(),
+            leadingWidth: 330,
+            trailingWidth: 300,
+            pinnedVisible: false,
+            indexColumnShown: false,
+            reduceMotion: false,
+            animated: false,
+        )
+        controller.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(60))
+
+        // 1. Open the left drawer (+330pt right), THEN open a fresh session (just like
+        // tapping a conversation row in the sidebar while the drawer is open).
+        controller.show(progress: 1)
+        controller.view.layoutIfNeeded()
+        cardState.sessionId = "session-2"
+        controller.cardHost.view.setNeedsLayout()
+        controller.cardHost.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+
+        let scrollView = try #require(findScrollView(in: controller.cardHost.view))
+        scrollView.setContentOffset(CGPoint(x: 0, y: 120), animated: false)
+        scrollView.flashScrollIndicators()
+        scrollView.layoutIfNeeded()
+        let whileOpenIndicator = try #require(verticalIndicator(in: scrollView))
+
+        // 2. Close the left drawer back to 0 (identity transform), scroll, and inspect indicator X.
+        controller.show(progress: 0)
+        controller.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(80))
+        scrollView.setContentOffset(CGPoint(x: 0, y: 240), animated: false)
+        scrollView.flashScrollIndicators()
+        scrollView.layoutIfNeeded()
+
+        let afterIndicator = try #require(verticalIndicator(in: scrollView))
+        #expect(
+            afterIndicator.frame.maxX > 380,
+            "vertical scroll indicator stayed stuck away from trailing edge: whileOpen=\(whileOpenIndicator.frame) after=\(afterIndicator.frame) bounds=\(scrollView.bounds) safeArea=\(scrollView.safeAreaInsets) adjusted=\(scrollView.adjustedContentInset)",
+        )
+
+        // 3. Also verify the animated `shell.open()` -> mount new session -> `shell.close()`
+        // (`play(path)` -> `finishSettle()`) path where `isSettling` is still true inside `finishSettle()`.
+        shell.open()
+        try await Task.sleep(for: .milliseconds(450))
+        cardState.sessionId = "session-3"
+        controller.cardHost.view.setNeedsLayout()
+        controller.cardHost.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(80))
+
+        let animatedScrollView = try #require(findScrollView(in: controller.cardHost.view))
+        animatedScrollView.setContentOffset(CGPoint(x: 0, y: 120), animated: false)
+        animatedScrollView.flashScrollIndicators()
+        animatedScrollView.layoutIfNeeded()
+
+        shell.close()
+        try await Task.sleep(for: .milliseconds(550))
+        animatedScrollView.setContentOffset(CGPoint(x: 0, y: 240), animated: false)
+        animatedScrollView.flashScrollIndicators()
+        animatedScrollView.layoutIfNeeded()
+
+        let afterAnimatedIndicator = try #require(verticalIndicator(in: animatedScrollView))
+        #expect(
+            afterAnimatedIndicator.frame.maxX > 380,
+            "animated drawer close left vertical scroll indicator displaced: \(afterAnimatedIndicator.frame)",
+        )
+    }
+
+    private func findScrollView(in view: UIView) -> UIScrollView? {
+        if let scrollView = view as? UIScrollView { return scrollView }
+        for subview in view.subviews {
+            if let found = findScrollView(in: subview) { return found }
+        }
+        return nil
+    }
+
+    private func verticalIndicator(in scrollView: UIScrollView) -> UIView? {
+        scrollView.subviews
+            .filter { String(describing: type(of: $0)).contains("ScrollIndicator") }
+            .max(by: { $0.frame.height < $1.frame.height })
+    }
+
     private func shellInWindow() -> (UIWindow, DrawerContainerController) {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
         let shell = ShellState()
@@ -81,5 +192,40 @@ struct DrawerSafeAreaTests {
         )
         controller.view.layoutIfNeeded()
         return (window, controller)
+    }
+}
+
+@MainActor
+@Observable
+private final class DrawerCardScrollProbeState {
+    var sessionId: String? = nil
+}
+
+private struct DrawerCardScrollProbeView: View {
+    @Bindable var state: DrawerCardScrollProbeState
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let id = state.sessionId {
+                    ScrollView {
+                        VStack(spacing: 12) {
+                            ForEach(0..<40, id: \.self) { index in
+                                Text(verbatim: "\(id) Row \(index)")
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                        }
+                        .padding(.horizontal, 18)
+                    }
+                    .scrollEdgeEffectStyle(.soft, for: .bottom)
+                    .id(id)
+                } else {
+                    Color.clear
+                }
+            }
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .navigationTitle("Session")
+            .navigationBarTitleDisplayMode(.inline)
+        }
     }
 }

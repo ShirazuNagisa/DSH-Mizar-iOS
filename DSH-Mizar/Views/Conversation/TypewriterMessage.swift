@@ -59,6 +59,14 @@ struct TypewriterMessage: View {
     /// Called when the reveal ends or the view goes away.
     var onStopped: () -> Void = {}
 
+    private var design = ConversationDesign()
+    @Environment(\.nativeTextSelectionEnabled) private var nativeTextSelectionEnabled
+    @AppStorage(MizarSettings.readingScaleKey) private var readingScaleRaw = ReadingTextScale.standard.rawValue
+
+    private var readingScale: CGFloat {
+        CGFloat((ReadingTextScale(rawValue: readingScaleRaw) ?? .standard).scaleFactor)
+    }
+
     /// The message's blocks, parsed once. Empty for a body that is not Markdown.
     @State private var blocks: [MarkdownBlock]
     /// Whether the body is Markdown, and therefore has blocks to cut down.
@@ -197,13 +205,22 @@ struct TypewriterMessage: View {
     /// The finished message, drawn from the blocks already parsed above.
     ///
     /// Not `MarkdownMessage(text)`: that would parse the Markdown a second time
-    /// for the same frame, and this view already holds the parse. System text
-    /// selection stays off: it took the drag that scrolls the page, and the
-    /// toolbar already copies the whole answer.
+    /// for the same frame, and this view already holds the parse. Uses native
+    /// `UITextView`-backed partial selection in live UI so long-pressing selects
+    /// any range without stealing vertical scroll gestures.
     @ViewBuilder private var whole: some View {
         if isMarkdown {
-            MarkdownBlocksView(blocks: blocks)
+            MarkdownBlocksView(blocks: blocks, selectableText: nativeTextSelectionEnabled)
                 .modifier(AnswerAccessibility(text: text, blocks: blocks))
+        } else if nativeTextSelectionEnabled {
+            SelectableTextView(
+                text: text,
+                markdown: false,
+                readingScale: readingScale,
+                lineSpacing: design.isApple ? ConversationAppleMetrics.bodyLineSpacing : 4,
+                accessibilityLabelText: text,
+            )
+            .accessibilityLabel(text)
         } else {
             Text(text)
                 .accessibilityLabel(text)

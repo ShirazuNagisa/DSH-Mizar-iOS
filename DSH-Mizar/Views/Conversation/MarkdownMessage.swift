@@ -124,6 +124,11 @@ private struct MessageAccessibility: ViewModifier {
 /// message arrives; a reveal only moves the boundary.
 struct MarkdownBlocksView: View {
     let blocks: [MarkdownBlock]
+    /// When true, prose, headings, list items, quotes and wrapped code blocks
+    /// draw through a native selectable text view so the long-press handles can
+    /// select part of a finished answer. Defaults to false so existing message
+    /// rendering and snapshots stay byte-for-byte unchanged.
+    var selectableText: Bool = false
 
     /// Where a tapped local link goes, when this screen has somewhere to send it.
     @Environment(\.openDeliveredFile) private var openDeliveredFile
@@ -133,8 +138,45 @@ struct MarkdownBlocksView: View {
     @Environment(\.colorScheme) private var colorScheme
     private var design = ConversationDesign()
 
+    /// Reading text scale and code wrap, read live so a settings change takes
+    /// effect on the next redraw. Reading the two keys directly keeps every
+    /// transcript row from observing the whole `AppSettings` object.
+    @AppStorage(MizarSettings.readingScaleKey) private var readingScaleRaw = ReadingTextScale.standard.rawValue
+    @AppStorage(MizarSettings.wrapCodeBlocksKey) private var wrapCodeBlocks = false
+
+    private var readingScale: CGFloat {
+        CGFloat((ReadingTextScale(rawValue: readingScaleRaw) ?? .standard).scaleFactor)
+    }
+
+    /// The reading fonts, resolved once per body instead of once per block.
+    private struct Typography {
+        let bodyFontOverride: Font?
+        let codeFont: Font
+        let bodyUIFont: UIFont
+        let codeUIFont: UIFont
+        let wrapsCode: Bool
+
+        init(scale: CGFloat, wrapsCode: Bool) {
+            self.wrapsCode = wrapsCode
+            let bodyPoint = UIFont.preferredFont(forTextStyle: .body).pointSize
+            let codePoint = UIFont.preferredFont(forTextStyle: .callout).pointSize
+            bodyUIFont = UIFont.systemFont(ofSize: bodyPoint)
+            codeUIFont = UIFont.monospacedSystemFont(ofSize: codePoint, weight: .regular)
+            if scale != 1 {
+                let bodySize = bodyPoint * scale
+                let codeSize = codePoint * scale
+                bodyFontOverride = .system(size: bodySize)
+                codeFont = .system(size: codeSize, design: .monospaced)
+            } else {
+                bodyFontOverride = nil
+                codeFont = .system(.callout, design: .monospaced)
+            }
+        }
+    }
+
     var body: some View {
-        stack
+        let typography = Typography(scale: readingScale, wrapsCode: wrapCodeBlocks)
+        stack(typography)
         .frame(maxWidth: .infinity, alignment: .leading)
         // One place decides what a link does, and it decides for every link in
         // the message. A model writes file references as Markdown links --
@@ -166,18 +208,18 @@ struct MarkdownBlocksView: View {
     /// and closes it again underneath, so a title belongs to the paragraph
     /// it introduces.
     @ViewBuilder
-    private var stack: some View {
+    private func stack(_ typography: Typography) -> some View {
         if design.isApple {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                    blockView(block)
+                    blockView(block, typography)
                         .padding(.top, appleGap(before: index))
                 }
             }
         } else {
             VStack(alignment: .leading, spacing: Theme.Space.sm + 2) {
                 ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                    blockView(block)
+                    blockView(block, typography)
                 }
             }
         }
@@ -197,28 +239,47 @@ struct MarkdownBlocksView: View {
     }
 
     @ViewBuilder
-    private func blockView(_ block: MarkdownBlock) -> some View {
+    private func blockView(_ block: MarkdownBlock, _ typography: Typography) -> some View {
         switch block {
         case .paragraph(let text):
-            prose(text)
-                .fixedSize(horizontal: false, vertical: true)
+            if selectableText {
+                selectableProse(text, typography, secondary: false)
+            } else {
+                prose(text, typography)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
         case .heading(let level, let text):
-            inline(text)
-                .font(headingFont(level))
-                .fixedSize(horizontal: false, vertical: true)
+            if selectableText {
+                SelectableTextView(
+                    text: text,
+                    font: uiHeadingFont(level),
+                    readingScale: readingScale,
+                    lineSpacing: 0,
+                    underlinePreviewLinks: colorScheme == .dark,
+                )
                 .padding(.top, design.isApple ? 0 : (level <= 2 ? 4 : 2))
+            } else {
+                inline(text)
+                    .font(headingFont(level))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, design.isApple ? 0 : (level <= 2 ? 4 : 2))
+            }
 
         case .list(let items):
             VStack(alignment: .leading, spacing: design.isApple ? 4 : 5) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    HStack(alignment: selectableText ? .top : .firstTextBaseline, spacing: 8) {
                         Text(item.marker)
-                            .font(.body)
+                            .font(typography.bodyFontOverride ?? .body)
                             .foregroundStyle(.secondary)
                             .frame(minWidth: 18, alignment: .trailing)
-                        prose(item.text)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if selectableText {
+                            selectableProse(item.text, typography, secondary: false)
+                        } else {
+                            prose(item.text, typography)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     // Nested items keep their own indent; the marker column is
                     // shared so a numbered list lines up on the dot.
@@ -231,9 +292,15 @@ struct MarkdownBlocksView: View {
             // HStack: a shape has no height of its own, so as a sibling it
             // stretches to whatever the row is offered -- measured, a quote
             // drew a full-screen vertical line.
-            prose(text)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Group {
+                if selectableText {
+                    selectableProse(text, typography, secondary: true)
+                } else {
+                    prose(text, typography)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
                 .padding(.leading, 13)
                 .overlay(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 1.5, style: .continuous)
@@ -243,9 +310,22 @@ struct MarkdownBlocksView: View {
 
         case .code(let language, let text):
             if design.isApple {
-                MarkdownCodeBlock(language: language, text: text)
+                MarkdownCodeBlock(
+                    language: language,
+                    text: text,
+                    font: typography.codeFont,
+                    codeUIFont: typography.codeUIFont,
+                    readingScale: readingScale,
+                    wrap: typography.wrapsCode,
+                    selectableText: selectableText,
+                )
             } else {
-                classicCodeBlock(language: language, text: text)
+                classicCodeBlock(
+                    language: language,
+                    text: text,
+                    font: typography.codeFont,
+                    wrap: typography.wrapsCode,
+                )
             }
 
         case .table(let table):
@@ -285,11 +365,38 @@ struct MarkdownBlocksView: View {
     /// it to the answer row, which already applies the old 4pt measure. A
     /// zero here would replace that 4pt, so Classic applies nothing.
     @ViewBuilder
-    private func prose(_ string: String) -> some View {
+    private func prose(_ string: String, _ typography: Typography) -> some View {
         if design.isApple {
-            inline(string).lineSpacing(ConversationAppleMetrics.bodyLineSpacing)
+            scaledProse(
+                inline(string).lineSpacing(ConversationAppleMetrics.bodyLineSpacing),
+                typography,
+            )
         } else {
-            inline(string)
+            scaledProse(inline(string), typography)
+        }
+    }
+
+    private func selectableProse(
+        _ string: String,
+        _ typography: Typography,
+        secondary: Bool,
+    ) -> some View {
+        SelectableTextView(
+            text: string,
+            font: typography.bodyUIFont,
+            readingScale: readingScale,
+            lineSpacing: design.isApple ? ConversationAppleMetrics.bodyLineSpacing : 4,
+            secondary: secondary,
+            underlinePreviewLinks: colorScheme == .dark,
+        )
+    }
+
+    @ViewBuilder
+    private func scaledProse(_ content: some View, _ typography: Typography) -> some View {
+        if let bodyFontOverride = typography.bodyFontOverride {
+            content.font(bodyFontOverride)
+        } else {
+            content
         }
     }
 
@@ -301,24 +408,48 @@ struct MarkdownBlocksView: View {
         }
     }
 
-    private func classicCodeBlock(language: String?, text: String) -> some View {
+    private func uiHeadingFont(_ level: Int) -> UIFont {
+        let style: UIFont.TextStyle
+        switch level {
+        case 1, 2: style = .title3
+        case 3, 4: style = .headline
+        default: style = .subheadline
+        }
+        let base = UIFont.preferredFont(forTextStyle: style)
+        return UIFont.systemFont(ofSize: base.pointSize, weight: .semibold)
+    }
+
+    private func classicCodeBlock(
+        language: String?,
+        text: String,
+        font: Font,
+        wrap: Bool,
+    ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if let language, !language.isEmpty {
                 Text(language.uppercased())
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                // An empty fence still needs a line's height, or the block
-                // collapses to a border with nothing inside it.
+            if wrap {
                 Text(text.isEmpty ? " " : text)
-                    .font(.system(.callout, design: .monospaced))
+                    .font(font)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    // An empty fence still needs a line's height, or the block
+                    // collapses to a border with nothing inside it.
+                    Text(text.isEmpty ? " " : text)
+                        .font(font)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                // A horizontal ScrollView is greedy in both directions unless told
+                // otherwise; without this the block took the whole screen's height.
+                .fixedSize(horizontal: false, vertical: true)
             }
-            // A horizontal ScrollView is greedy in both directions unless told
-            // otherwise; without this the block took the whole screen's height.
-            .fixedSize(horizontal: false, vertical: true)
         }
         .padding(2)
         .background(
@@ -356,6 +487,11 @@ struct MarkdownBlocksView: View {
 private struct MarkdownCodeBlock: View {
     let language: String?
     let text: String
+    let font: Font
+    let codeUIFont: UIFont
+    let readingScale: CGFloat
+    let wrap: Bool
+    var selectableText: Bool = false
 
     @State private var copied = false
 
@@ -388,15 +524,40 @@ private struct MarkdownCodeBlock: View {
             .padding(.trailing, 4)
             .padding(.top, 4)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(text.isEmpty ? " " : text)
-                    .font(.system(.callout, design: .monospaced))
+            if wrap {
+                if selectableText {
+                    SelectableTextView(
+                        text: text.isEmpty ? " " : text,
+                        markdown: false,
+                        font: codeUIFont,
+                        readingScale: readingScale,
+                        lineSpacing: 0,
+                        underlinePreviewLinks: false,
+                    )
                     .padding(.horizontal, 12)
                     .padding(.bottom, 12)
                     .padding(.top, 2)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Text(text.isEmpty ? " " : text)
+                        .font(font)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 12)
+                        .padding(.top, 2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(text.isEmpty ? " " : text)
+                        .font(font)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 12)
+                        .padding(.top, 2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .fixedSize(horizontal: false, vertical: true)
         }
         .background(
             Color.primary.opacity(0.045),

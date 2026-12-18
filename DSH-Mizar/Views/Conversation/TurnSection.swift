@@ -62,7 +62,7 @@ struct TurnSection: View {
     /// behind the line that says how long the turn took. The same rule the
     /// live stream follows, so a turn looks the same whether it was watched
     /// or read back.
-    @State private var showsProcess = false
+    @State private var showsProcess = AppSettings.shared.expandThinkingByDefault
 
     private func reportRealized(_ built: Bool) {
         realizationSequence &+= 1

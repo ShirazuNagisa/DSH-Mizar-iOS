@@ -41,6 +41,7 @@
 
 import SwiftUI
 import UIKit
+@testable import DSH_Mizar
 
 /// Renders SwiftUI views into reference PNGs and compares them pixel by pixel.
 @MainActor
@@ -238,6 +239,9 @@ enum SnapshotHarness {
             .environment(\.dynamicTypeSize, .large)
             .environment(\.locale, locale ?? Locale(identifier: "en_US"))
             .environment(\.displayScale, scale)
+            // `ImageRenderer` cannot draw UIKit-backed `UITextView` surfaces;
+            // disable native partial selection only during snapshot rasterisation.
+            .environment(\.nativeTextSelectionEnabled, false)
     }
 
     // MARK: - Pixels

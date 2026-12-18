@@ -103,7 +103,9 @@ struct NarrowPageLayoutTests {
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 320, height: 568)
         window.rootViewController = controller
-        window.makeKeyAndVisible()
+        // Keep the window off the key-window slot so concurrent motion tests
+        // (`ComposerLanguageSnapshotTests`) do not lose keyboard focus mid-sample.
+        window.isHidden = false
         defer {
             window.isHidden = true
             window.rootViewController = nil

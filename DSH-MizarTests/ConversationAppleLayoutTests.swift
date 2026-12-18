@@ -203,6 +203,46 @@ struct ConversationAppleLayoutTests {
         #expect(fitting.height > 40)
     }
 
+    @Test
+    func finishedAnswerUsesNativeSelectableText() throws {
+        let typewriter = try AppSourceContract.text(
+            at: "DSH-Mizar/Views/Conversation/TypewriterMessage.swift",
+        )
+        #expect(typewriter.contains("selectableText: nativeTextSelectionEnabled"))
+        #expect(typewriter.contains("SelectableTextView("))
+
+        let selectable = try AppSourceContract.text(
+            at: "DSH-Mizar/Views/Conversation/SelectableTextView.swift",
+        )
+        #expect(selectable.contains("isSelectable = true"))
+        #expect(selectable.contains("isEditable = false"))
+        #expect(selectable.contains("isScrollEnabled = false"))
+        #expect(selectable.contains("func sizeThatFits"))
+
+        let baseFont = UIFont.preferredFont(forTextStyle: .body)
+        let rich = SelectableTextView.buildAttributedString(
+            text: "Plain **bold** *italic* `code`",
+            markdown: true,
+            font: baseFont,
+            lineSpacing: ConversationAppleMetrics.bodyLineSpacing,
+            secondary: false,
+            underlinePreviewLinks: false,
+        )
+        let ns = rich.string as NSString
+        let boldRange = ns.range(of: "bold")
+        let italicRange = ns.range(of: "italic")
+        let codeRange = ns.range(of: "code")
+        #expect(boldRange.location != NSNotFound)
+        #expect(italicRange.location != NSNotFound)
+        #expect(codeRange.location != NSNotFound)
+        let boldFont = rich.attribute(.font, at: boldRange.location, effectiveRange: nil) as? UIFont
+        let italicFont = rich.attribute(.font, at: italicRange.location, effectiveRange: nil) as? UIFont
+        let codeFont = rich.attribute(.font, at: codeRange.location, effectiveRange: nil) as? UIFont
+        #expect(boldFont?.fontDescriptor.symbolicTraits.contains(.traitBold) == true)
+        #expect(italicFont?.fontDescriptor.symbolicTraits.contains(.traitItalic) == true)
+        #expect(codeFont?.fontDescriptor.symbolicTraits.contains(.traitMonoSpace) == true)
+    }
+
     @Test(arguments: [ComposerStyle.classic, .appleDesign], [DynamicTypeSize.large, .accessibility5])
     func goalAndPlanCardsFitANarrowColumn(_ style: ComposerStyle, _ size: DynamicTypeSize) {
         let start = Date(timeIntervalSince1970: 1_700_000_000)
