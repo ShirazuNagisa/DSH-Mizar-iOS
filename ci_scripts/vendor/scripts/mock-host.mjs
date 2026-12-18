@@ -93,6 +93,351 @@ let questionAccepted = true
  * `/deliverables?on=1` and `/reset` turns it off again.
  */
 let deliverablesPresent = false
+/**
+ * Opt-in rich README showcase fixture.
+ *
+ * Off by default so every existing UI suite sees the exact deterministic
+ * baseline fixture it has always measured. `/reset?showcase=1` turns it on
+ * with multi-workspace sessions, a 112-day heatmap ending today, rich Chinese
+ * technical turns, and a delivered Markdown design spec.
+ */
+let showcaseMode = false
+
+function effectiveHostName() {
+  return showcaseMode ? 'MacBook Pro' : HOST_NAME
+}
+
+function showcaseSessions() {
+  const now = Date.now()
+  return [
+    {
+      sessionId: 'session-showcase-running',
+      cwd: '/Users/you/projects/DSH-Mizar',
+      title: '优化 Liquid Glass 侧栏过渡动画',
+      updatedAt: now - 35_000,
+      running: true,
+      blank: false,
+      agentAvailable: true,
+      parentSessionId: null,
+      origin: null,
+    },
+    {
+      ...SESSION,
+      cwd: '/Users/you/projects/DSH-Mizar',
+      title: '重构 iOS 端主会话流与输入舱',
+      updatedAt: now - 180_000,
+      running: false,
+    },
+    {
+      sessionId: 'session-showcase-review',
+      cwd: '/Users/you/projects/DSH-Mizar',
+      title: '审核协议层分块上传重传边界',
+      updatedAt: now - 2_400_000,
+      running: false,
+      blank: false,
+      agentAvailable: true,
+      parentSessionId: null,
+      origin: null,
+    },
+    {
+      sessionId: 'session-showcase-klavier',
+      cwd: '/Users/you/projects/Klavier',
+      title: '补全钢琴转谱数据集预处理单测',
+      updatedAt: now - 9_600_000,
+      running: false,
+      blank: false,
+      agentAvailable: true,
+      parentSessionId: null,
+      origin: null,
+    },
+    {
+      sessionId: 'session-showcase-relay',
+      cwd: '/Users/you/projects/DSH-Mizar-Relay',
+      title: '排查中继 WebSocket 断线重连竞态',
+      updatedAt: now - 28_800_000,
+      running: false,
+      blank: false,
+      agentAvailable: true,
+      parentSessionId: null,
+      origin: null,
+    },
+  ]
+}
+
+function showcaseTitle(sid) {
+  if (sid === SESSION.sessionId) return '重构 iOS 端主会话流与输入舱'
+  const map = {
+    'session-showcase-running': '优化 Liquid Glass 侧栏过渡动画',
+    'session-showcase-review': '审核协议层分块上传重传边界',
+    'session-showcase-klavier': '补全钢琴转谱数据集预处理单测',
+    'session-showcase-relay': '排查中继 WebSocket 断线重连竞态',
+  }
+  return map[sid] ?? '重构 iOS 端主会话流与输入舱'
+}
+
+function showcaseUsageOverview() {
+  const today = new Date()
+  today.setHours(12, 0, 0, 0)
+  const days = []
+  // 24-hour developer cadence: calm morning, focused afternoon (14-16), peak evening (21-23).
+  const hourWeights = [
+    0.02, 0.01, 0, 0, 0, 0,
+    0, 0, 0.02, 0.04, 0.07, 0.06,
+    0.03, 0.05, 0.09, 0.11, 0.08, 0.05,
+    0.03, 0.04, 0.07, 0.10, 0.08, 0.05,
+  ]
+  for (let offset = 111; offset >= 0; offset -= 1) {
+    const date = new Date(today.getTime() - offset * 86_400_000)
+    const yyyy = date.getFullYear()
+    const mm = String(date.getMonth() + 1).padStart(2, '0')
+    const dd = String(date.getDate()).padStart(2, '0')
+    const key = `${yyyy}-${mm}-${dd}`
+    const dow = date.getDay()
+    // Deterministic organic cadence with a 17-day active streak up to today.
+    const wave = Math.sin((offset + 3) * 0.57) * 0.5 + 0.5
+    const pulse = Math.cos((offset + 11) * 1.13) * 0.5 + 0.5
+    const quiet = offset >= 17 && ((dow === 6 && pulse < 0.58) || (dow === 1 && wave < 0.32) || (offset % 13 === 0))
+    if (quiet) continue
+    const intensity = Math.max(0.18, Math.min(1.0, (dow === 0 || dow === 6 ? 0.55 : 0.72) * wave + 0.42 * pulse))
+    const messages = Math.max(4, Math.round(6 + intensity * 24))
+    const inputTokens = Math.round(messages * (11_500 + intensity * 14_000))
+    const outputTokens = Math.round(inputTokens * 0.34)
+    const hours = hourWeights.map((w, h) => {
+      if (w === 0) return 0
+      const jitter = ((offset * 7 + h * 13) % 5) * 0.08
+      return Math.round(messages * w * (0.85 + jitter))
+    })
+    const m1In = Math.round(inputTokens * 0.54)
+    const m1Out = Math.round(outputTokens * 0.52)
+    const m2In = Math.round(inputTokens * 0.29)
+    const m2Out = Math.round(outputTokens * 0.31)
+    const m3In = Math.max(0, inputTokens - m1In - m2In)
+    const m3Out = Math.max(0, outputTokens - m1Out - m2Out)
+    const m1Msg = Math.max(1, Math.round(messages * 0.54))
+    const m2Msg = Math.max(1, Math.round(messages * 0.29))
+    const m3Msg = Math.max(0, messages - m1Msg - m2Msg)
+    days.push({
+      date: key,
+      messages,
+      inputTokens,
+      outputTokens,
+      hours,
+      models: [
+        { model: 'deepseek-v4.1-flash', messages: m1Msg, inputTokens: m1In, outputTokens: m1Out },
+        { model: 'claude-opus-4-6', messages: m2Msg, inputTokens: m2In, outputTokens: m2Out },
+        ...(m3Msg > 0 ? [{ model: 'gpt-5.4', messages: m3Msg, inputTokens: m3In, outputTokens: m3Out }] : []),
+      ],
+    })
+  }
+  return { sessions: 148, days }
+}
+
+function showcaseApproval() {
+  return {
+    requestId: 'a1b2c3d4-0000-4000-8000-000000000099',
+    sessionId: SESSION.sessionId,
+    toolName: 'write_file',
+    callId: 'call-showcase-1',
+    reason: 'Writing release notes outside the workspace',
+    displayReason: {
+      en: 'Writing release notes to ~/Desktop/release-notes.md',
+      zh: '正在向工作区外路径写入 ~/Desktop/release-notes.md',
+    },
+    requestedAt: Date.now() / 1000,
+  }
+}
+
+function showcaseQuestion() {
+  return {
+    callId: 'call-showcase-2',
+    sessionId: SESSION.sessionId,
+    requestedAt: Date.now() / 1000,
+    questions: [
+      {
+        id: 'q1',
+        header: '交付策略',
+        question: '预览页的离线缓存策略优先哪种方式？',
+        detail: '缓存保存在应用容器内，切回会话时可直接打开。',
+        multiSelect: false,
+        options: [
+          { label: '按需缓存最近 30 份', description: '兼顾离线秒开与存储空间占用。' },
+          { label: '仅在局域网自动预取', description: '不消耗中继额度，适合大文件工作区。' },
+        ],
+      },
+    ],
+  }
+}
+
+const SHOWCASE_DELIVERABLE = {
+  path: 'docs/apple-design-spec.md',
+  description: 'Apple Design 与 Liquid Glass 设计规格书',
+  body: Buffer.from(
+    [
+      '# DSH-Mizar · Apple Design 设计规格',
+      '',
+      '本次重构围绕 **iOS 26+ Liquid Glass** 材质与同心圆角几何，统一了主页、侧边栏、对话流、输入舱与设置五个核心界面。',
+      '',
+      '## 核心几何参数',
+      '',
+      '| 组件 | 外圆角 | 内边距 |',
+      '| --- | --- | --- |',
+      '| 底部输入舱 | `22 pt` | `4 pt` |',
+      '| 主页统计卡片 | `24 pt` | `16 pt` |',
+      '| 原地形变面板 | `26 pt` | `12 pt` |',
+      '',
+      '## 同心圆角计算',
+      '',
+      '```swift',
+      'enum Theme {',
+      '  /// 保证内外圆角严格同心',
+      '  static func concentric(',
+      '    _ outer: CGFloat,',
+      '    inset: CGFloat',
+      '  ) -> CGFloat {',
+      '    max(outer - inset, 8)',
+      '  }',
+      '}',
+      '```',
+      '',
+      '## 120Hz ProMotion 验收清单',
+      '',
+      '- 热力图采用单次 `Canvas` Metal 绘制，手指滑动零额外视图重建',
+      '- 侧栏形变转场零闪烁直达设置页，主线程提交耗时 `< 2.1 ms`',
+      '- 正文流支持原生局部划词选取，同时保留平滑回弹与快速定位刻度',
+      '',
+    ].join('\n'),
+    'utf8',
+  ),
+  mediaType: 'text/markdown',
+}
+
+function showcaseSessionMessages() {
+  const now = Date.now()
+  let counter = -1
+  const record = (type, data, offsetSec = 0) => {
+    counter += 1
+    return {
+      type: 'event',
+      event: {
+        type,
+        seq: counter,
+        time: now + clockSkewMs - (420 - offsetSec) * 1000,
+        data: type === 'turn/end'
+          ? {
+              ...data,
+              mizarTokenUsage: { totalTokens: data.turn === 1 ? 14_280 : data.turn === 2 ? 21_640 : 18_920 },
+              mizarBranchUnavailable: false,
+            }
+          : data,
+      },
+    }
+  }
+  return {
+    sessionId: SESSION.sessionId,
+    asOfSeq: 24,
+    hasMore: false,
+    records: [
+      record('permission/preset', { preset: permissionPreset }, 0),
+
+      // Turn 1
+      record('turn/start', { turn: 1 }, 10),
+      record('step/start', { turn: 1, step: 1 }, 12),
+      record('step/end', { turn: 1, step: 1 }, 34),
+      record('step/start', { turn: 1, step: 2 }, 36),
+      record('user/message', {
+        content: [{ type: 'text', text: '把底部输入舱的静默态收敛成 iMessage 风格的单行液态玻璃胶囊，展开后悬浮控制栏靠右对齐。' }],
+        source: { kind: 'user', rpcId: 'sc-1' },
+        role: 'user',
+        id: 'sc-m1',
+      }, 11),
+      record('assistant/message', {
+        turn: 1,
+        step: 2,
+        message: {
+          role: 'assistant',
+          content: [{
+            type: 'text',
+            text: '已收拢输入舱静默高度至 `44 pt` 单行胶囊，并在拉起键盘时以右对齐悬浮控制栏呈现模型、上下文、权限与提示词增强入口，所有形变卡均在原位展开。',
+          }],
+        },
+      }, 62),
+      record('turn/end', { turn: 1, reason: { kind: 'completed' } }, 64),
+
+      // Turn 2
+      record('turn/start', { turn: 2 }, 120),
+      record('step/start', { turn: 2, step: 1 }, 122),
+      record('step/end', { turn: 2, step: 1 }, 155),
+      record('step/start', { turn: 2, step: 2 }, 158),
+      record('step/end', { turn: 2, step: 2 }, 190),
+      record('step/start', { turn: 2, step: 3 }, 192),
+      record('user/message', {
+        content: [{ type: 'text', text: '让正文流恢复原生局部划词选取，同时用 Instruments 确认 ProMotion 120Hz 滚动无掉帧。' }],
+        source: { kind: 'user', rpcId: 'sc-2' },
+        role: 'user',
+        id: 'sc-m2',
+      }, 121),
+      record('assistant/message', {
+        turn: 2,
+        step: 3,
+        message: {
+          role: 'assistant',
+          content: [{
+            type: 'text',
+            text: '已接入原生 `SelectableTextView` 支持富文本排版与局部拖选复制；并通过 `Canvas` 合批热力图与稳定标识符消除滑动重算，实机 Time Profiler 实测稳定 **120 fps**。',
+          }],
+        },
+      }, 218),
+      record('turn/end', { turn: 2, reason: { kind: 'completed' } }, 220),
+
+      // Turn 3 (visible hero turn at the bottom of the viewport)
+      record('turn/start', { turn: 3 }, 280),
+      record('step/start', { turn: 3, step: 1 }, 282),
+      record('step/end', { turn: 3, step: 1 }, 308),
+      record('step/start', { turn: 3, step: 2 }, 312),
+      record('step/end', { turn: 3, step: 2 }, 342),
+      record('step/start', { turn: 3, step: 3 }, 346),
+      record('user/message', {
+        content: [{ type: 'text', text: '整理本次 Apple Design 改版的同心圆角规格与验收结果，生成设计文档交付给我。' }],
+        source: { kind: 'user', rpcId: 'sc-3' },
+        role: 'user',
+        id: 'sc-m3',
+      }, 281),
+      record('assistant/message', {
+        turn: 3,
+        step: 3,
+        message: {
+          role: 'assistant',
+          content: [{
+            type: 'text',
+            text: [
+              '### Apple Design 改版交付摘要',
+              '',
+              '已完成主页仪表盘、液态玻璃侧边栏、对话流输入舱与设置目录的统一重构，并同步补齐了 8 组原生交互微动画：',
+              '',
+              '```swift',
+              'let r = Theme.concentric(',
+              '  22, inset: 4 // → 18 pt',
+              ')',
+              '```',
+              '',
+              '- **主页洞察**：支持 3M / 6M / 1Y 热力图与 24h 节律、模型占比 Bento 卡片',
+              '- **对话与输入**：局部划词选取、右对齐悬浮控制栏与原地液态玻璃形变',
+              '- **双风格并存**：默认启用 Apple Design，也可随时切回经典布局',
+            ].join('\n'),
+          }],
+        },
+      }, 372),
+      record('turn/end', {
+        turn: 3,
+        reason: { kind: 'completed' },
+        mizarDeliverables: [{
+          path: SHOWCASE_DELIVERABLE.path,
+          description: SHOWCASE_DELIVERABLE.description,
+        }],
+      }, 374),
+    ],
+  }
+}
 
 // Optional official-account fixture. Existing tests stay on an old plugin and
 // therefore cannot accidentally issue balance queries or expose account data.
@@ -849,6 +1194,7 @@ function deliveredFile() {
 
 /** The fixture file a path names, whichever variant is selected. */
 function deliveredFileByPath(path) {
+  if (path === SHOWCASE_DELIVERABLE.path) return SHOWCASE_DELIVERABLE
   const match = Object.values(DELIVERED_FILES).find((file) => file.path === path)
   if (match !== undefined) return match
   return path === INLINE_IMAGE_PATH ? inlineImageFile() : null
@@ -1184,7 +1530,7 @@ function answer(frame, context = {}) {
         type: 'welcome',
         id,
         hostId: context.bootstrapDeviceId ?? HOST_ID,
-        hostName: HOST_NAME,
+        hostName: effectiveHostName(),
         protocolVersion: 1,
         home: '/Users/you',
         deviceId: context.bootstrapDeviceId ?? DEVICE_ID,
@@ -1219,7 +1565,7 @@ function answer(frame, context = {}) {
         id,
         result: {
           hostId: context.bootstrapDeviceId ?? HOST_ID,
-          hostName: HOST_NAME,
+          hostName: effectiveHostName(),
           home: '/Users/you',
           protocolVersion: 1,
           addresses: [`127.0.0.1:${port}`],
@@ -1294,6 +1640,36 @@ function answer(frame, context = {}) {
       forkedSessionPresent = true
       return { v: 1, type: 'ok', id, result: { sessionId: 'forked-child' } }
     case 'workspace.list':
+      if (showcaseMode) {
+        return {
+          v: 1,
+          type: 'ok',
+          id,
+          result: {
+            items: [
+              {
+                workspaceId: 'ws-mizar',
+                path: '/Users/you/projects/DSH-Mizar',
+                title: 'DSH-Mizar',
+                sessionIds: ['session-showcase-running', SESSION.sessionId, 'session-showcase-review'],
+              },
+              {
+                workspaceId: 'ws-klavier',
+                path: '/Users/you/projects/Klavier',
+                title: 'Klavier',
+                sessionIds: ['session-showcase-klavier'],
+              },
+              {
+                workspaceId: 'ws-relay',
+                path: '/Users/you/projects/DSH-Mizar-Relay',
+                title: 'DSH-Mizar-Relay',
+                sessionIds: ['session-showcase-relay'],
+              },
+            ],
+            complete: true,
+          },
+        }
+      }
       if (onboardingVariant === 'progress-failure' && scopedBootstrapEngine === 'dsh') {
         return onboardingReadError(frame, 'fixture workspace read failed after progress started')
       }
@@ -1469,6 +1845,14 @@ function answer(frame, context = {}) {
       return modernCatalogResetAnswer(id, requestedCursor)
     }
     case 'session.list':
+      if (showcaseMode) {
+        return {
+          v: 1,
+          type: 'ok',
+          id,
+          result: { items: showcaseSessions() },
+        }
+      }
       if (onboardingVariant === 'empty' && scopedBootstrapEngine === 'dsh') {
         return {
           v: 1,
@@ -1510,6 +1894,14 @@ function answer(frame, context = {}) {
         },
       }
     case 'usage.overview':
+      if (showcaseMode) {
+        return {
+          v: 1,
+          type: 'ok',
+          id,
+          result: showcaseUsageOverview(),
+        }
+      }
       if (onboardingVariant === 'empty' && scopedBootstrapEngine === 'dsh') {
         return {
           v: 1,
@@ -1548,6 +1940,16 @@ function answer(frame, context = {}) {
         },
       }
     case 'interactions.pending':
+      if (showcaseMode) {
+        return {
+          v: 1,
+          type: 'ok',
+          id,
+          result: withPending
+            ? { approvals: questionOnly ? [] : [showcaseApproval()], questions: [showcaseQuestion()] }
+            : { approvals: [], questions: [] },
+        }
+      }
       return {
         v: 1,
         type: 'ok',
@@ -1577,6 +1979,62 @@ function answer(frame, context = {}) {
       return { v: 1, type: 'ok', id, result: { text } }
     }
     case 'session.stats':
+      if (showcaseMode) {
+        const sid = frame.payload?.sessionId ?? SESSION.sessionId
+        const isMain = sid === SESSION.sessionId
+        return {
+          v: 1,
+          type: 'ok',
+          id,
+          result: {
+            sessionId: sid,
+            asOfSeq: isMain ? 24 : 8,
+            stats: {
+              title: showcaseTitle(sid),
+              tokenUsage: isMain
+                ? {
+                    uncachedInputTokens: 14_820,
+                    outputTokens: 6_440,
+                    cacheReadTokens: 218_400,
+                    cacheWriteTokens: 5_120,
+                    billedInputTokens: 238_340,
+                  }
+                : null,
+              cacheHit: isMain ? { ratio: 0.94, displayPercent: '94' } : null,
+              context: isMain
+                ? {
+                    window: 128_000,
+                    pressureTokens: 48_900,
+                    projectedTokens: 53_760,
+                    percent: 42,
+                    breakdown: { systemTokens: 1_820, toolsTokens: 6_480, messageTokens: 40_600 },
+                  }
+                : null,
+              stats: isMain
+                ? {
+                    turns: 3,
+                    steps: 8,
+                    llmMs: 42_600,
+                    toolMs: 5_400,
+                    ttftMs: 520,
+                    decodeTokensPerSecond: 68,
+                  }
+                : null,
+              model: isMain
+                ? {
+                    lastUsed: {
+                      provider: 'deepseek-official',
+                      model: 'deepseek-flash',
+                      reasoningEffort: 'high',
+                    },
+                    next: null,
+                  }
+                : null,
+              permissionPreset,
+            },
+          },
+        }
+      }
       // A frame per session, because the app draws one session at a time out of
       // one view: a title that is the same for both cannot show whether the
       // figures on screen belong to the session they were read for.
@@ -1754,6 +2212,64 @@ function answer(frame, context = {}) {
         },
       }
     case 'model.catalog':
+      if (showcaseMode) {
+        return {
+          v: 1,
+          type: 'ok',
+          id,
+          result: {
+            default: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'high' },
+            providers: [
+              {
+                id: 'deepseek-official',
+                name: 'DeepSeek',
+                models: [
+                  {
+                    id: 'deepseek-flash',
+                    name: 'DeepSeek-V4.1-Flash',
+                    description: '高性价比日常开发与快速迭代。',
+                    defaultEffort: 'high',
+                    efforts: [
+                      { id: 'off', name: 'Off', description: '适合轻量问答与快速修改。' },
+                      { id: 'low', name: 'Low', description: '日常开发与低延迟交互。' },
+                      { id: 'high', name: 'High', description: '速度与推理深度的默认平衡。' },
+                      { id: 'max', name: 'Max', description: '留给复杂架构与深度排障。' },
+                    ],
+                  },
+                  {
+                    id: 'deepseek-v4-pro',
+                    name: 'DeepSeek-V4-Pro',
+                    description: '更强的长上下文架构与代码推理。',
+                    defaultEffort: 'high',
+                    efforts: [
+                      { id: 'off', name: 'Off', description: '适合直接执行明确改动。' },
+                      { id: 'high', name: 'High', description: '默认深度推理。' },
+                    ],
+                  },
+                ],
+              },
+              {
+                id: 'anthropic',
+                name: 'Anthropic',
+                models: [
+                  {
+                    id: 'claude-opus-4-6',
+                    name: 'Claude Opus 4.6',
+                    description: '复杂代码审阅与精细 UI 架构设计。',
+                    defaultEffort: 'high',
+                    efforts: [
+                      { id: 'low', name: 'Low', description: '快速响应与轻量审阅。' },
+                      { id: 'high', name: 'High', description: '均衡推理与代码质量。' },
+                      { id: 'max', name: 'Max', description: '最高深度多步推理。' },
+                    ],
+                  },
+                ],
+              },
+            ],
+            failures: [],
+          },
+        }
+      }
       // Copied from the real catalog. The first version invented `low/medium/high`
       // efforts; the host offers `off/low/high/max`, so the picker was being
       // tested against options that do not exist.
@@ -2265,6 +2781,9 @@ function answer(frame, context = {}) {
         },
       }
     case 'session.messages':
+      if (showcaseMode && (frame.payload?.sessionId === SESSION.sessionId || !frame.payload?.sessionId)) {
+        return { v: 1, type: 'ok', id, result: showcaseSessionMessages() }
+      }
       if (shortReaderFixture || longReaderFixture) {
         const records = []
         let seq = 0
@@ -3890,6 +4409,11 @@ const server = createServer((request, response) => {
     // that is about what is underneath them. The default is to offer them.
     withPending = !(request.url ?? '').includes('pending=0')
     const resetParams = new URL(request.url, 'http://localhost').searchParams
+    showcaseMode = resetParams.get('showcase') === '1'
+    if (showcaseMode) {
+      deliverablesPresent = true
+      workspaceGit = { files: 8, additions: 312, deletions: 74 }
+    }
     questionOnly = resetParams.get('questionOnly') === '1'
     questionAccepted = resetParams.get('questionAccepted') !== '0'
     const slow = /slow=(\d+)/.exec(request.url ?? '')
@@ -3919,7 +4443,7 @@ const server = createServer((request, response) => {
     response.end(JSON.stringify({
       protocolVersion: 1,
       hostId: HOST_ID,
-      hostName: HOST_NAME,
+      hostName: effectiveHostName(),
       paired: false,
       pairingOpen: true,
     }))
@@ -3945,7 +4469,7 @@ const server = createServer((request, response) => {
         deviceToken: 'mz_mock_token',
         deviceId: DEVICE_ID,
         hostId: HOST_ID,
-        hostName: HOST_NAME,
+        hostName: effectiveHostName(),
         authority: `127.0.0.1:${port}`,
         protocolVersion: 1,
       }))

@@ -2,291 +2,382 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="DSH-Mizar/Assets.xcassets/AppIcon.appiconset/AppIcon-1024-dark.png">
-  <img src="DSH-Mizar/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png" width="128" alt="DSH-Mizar 的图标：一圈断成五段的弧">
+  <img src="DSH-Mizar/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png" width="116" alt="DSH-Mizar App Icon">
 </picture>
 
 # DSH-Mizar
 
-**把电脑上干活的 DSH Agent 揣进兜里：看它做、给它发话、替它点「允许」。**
+### 把电脑上干活的 Agent 装进口袋：看进度、发指令、替它拍板。
 
-会话、审批和锁屏上的进度都在手机上；电脑照常干活。
+<sub>SwiftUI 原生构建 · 为 iOS / iPadOS 26+ Liquid Glass 与 120Hz ProMotion 深度打磨</sub>
 
 <p>
-  <img alt="状态：TestFlight 内测" src="https://img.shields.io/badge/%E7%8A%B6%E6%80%81-TestFlight%20%E5%86%85%E6%B5%8B-E8A33D?style=flat-square&labelColor=1C2033">
-  <img alt="iOS 26 及以上" src="https://img.shields.io/badge/iOS-26%2B-4D6BFE?style=flat-square&logo=apple&logoColor=white&labelColor=1C2033">
-  <img alt="iPadOS 26 及以上" src="https://img.shields.io/badge/iPadOS-26%2B-4D6BFE?style=flat-square&logo=apple&logoColor=white&labelColor=1C2033">
-  <a href="LICENSE"><img alt="许可证 GPL-3.0" src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-GPL--3.0-4D6BFE?style=flat-square&labelColor=1C2033"></a>
-  <a href="https://github.com/ShirazuNagisa/DSH-Mizar-iOS/stargazers"><img alt="GitHub Star 数" src="https://img.shields.io/github/stars/ShirazuNagisa/DSH-Mizar-iOS?style=flat-square&logo=github&label=Star&color=4D6BFE&labelColor=1C2033"></a>
+  <a href="https://apps.apple.com/app/dsh-mizar/id6822806461"><img alt="Download on the App Store" src="https://img.shields.io/badge/App_Store-下载_DSH--Mizar-0071E3?style=for-the-badge&logo=apple&logoColor=white"></a>
 </p>
 
-[开始之前](#start) · [三步连上](#pair) · [能干什么](#features) · [连接](#link) · [锁屏和灵动岛](#lock) · [本地 Agent](#local) · [账户](#account) · [隐私](#privacy) · [开发](#dev) · [许可](#license)
+<p>
+  <img alt="iOS 26+" src="https://img.shields.io/badge/iOS-26%2B-1C2033?style=flat-square&logo=apple&logoColor=white">
+  <img alt="iPadOS 26+" src="https://img.shields.io/badge/iPadOS-26%2B-1C2033?style=flat-square&logo=apple&logoColor=white">
+  <img alt="Liquid Glass" src="https://img.shields.io/badge/UI-Liquid_Glass-4D6BFE?style=flat-square">
+  <a href="LICENSE"><img alt="GPL-3.0" src="https://img.shields.io/badge/License-GPL--3.0-4D6BFE?style=flat-square"></a>
+  <a href="https://github.com/ShirazuNagisa/DSH-Mizar-iOS/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/ShirazuNagisa/DSH-Mizar-iOS?style=flat-square&logo=github&label=Stars&color=4D6BFE"></a>
+</p>
 
-<sub>[English](README.en.md)</sub>
+[界面美学](#showcase) · [三步上手](#start) · [核心能力](#features) · [连接架构](#link) · [锁屏与本地 Agent](#platform) · [账户与隐私](#account) · [生态仓库](#repos) · [开发指南](#dev)
+
+<sub>简体中文 · <a href="README.en.md">English</a></sub>
 
 </div>
 
-<table>
+<br>
+
+<table align="center">
   <tr>
-    <td align="center"><img src="media/phone-question.png" width="230" alt="手机上，Agent 问你：日程应优先考虑哪种布置"></td>
-    <td align="center"><img src="media/phone-approval.png" width="230" alt="手机上审批：拒绝，或允许一次"></td>
-    <td align="center"><img src="media/phone-delivered.png" width="230" alt="这一轮结束，回答和交付的文件都在手机上"></td>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="media/home-dark.png">
+        <img src="media/home-light.png" width="248" alt="DSH-Mizar 主页仪表盘：运行中任务、近 3 个月 Token 热力图、24 小时活跃节律与常用模型">
+      </picture>
+    </td>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="media/conversation-dark.png">
+        <img src="media/conversation-light.png" width="248" alt="DSH-Mizar 主会话流：Markdown 排版、代码块、交付文件卡片与同心圆角液态玻璃输入舱">
+      </picture>
+    </td>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="media/sidebar-dark.png">
+        <img src="media/sidebar-light.png" width="248" alt="DSH-Mizar 液态玻璃侧边栏：多工作区折叠列表、连接延迟与余额胶囊以及右侧收拢会话卡">
+      </picture>
+    </td>
   </tr>
   <tr>
-    <td align="center"><sub>它先问你</sub></td>
-    <td align="center"><sub>你替它拍板</sub></td>
-    <td align="center"><sub>答完，文件在下面</sub></td>
+    <td align="center"><b>主页与数据洞察</b><br><sub>实时任务 · 热力图 · 24h 节律与模型占比</sub></td>
+    <td align="center"><b>对话流与液态玻璃输入舱</b><br><sub>局部划词 · 代码与交付物 · 同心圆角胶囊</sub></td>
+    <td align="center"><b>侧边栏与工作区导航</b><br><sub>多工作区切换 · 延迟/余额胶囊 · 卡片景深收拢</sub></td>
   </tr>
 </table>
 
-<p align="center"><sub>以上摄于内置的离线演示：没有电脑、没有账号，装好也能把这几步走一遍。</sub></p>
+<p align="center"><sub>上图会自动跟随你的 GitHub 浅色 / 深色主题切换。</sub></p>
+
+<br>
+
+<a id="showcase"></a>
+
+## 界面美学与交互
+
+DSH-Mizar 以 **Apple Design** 为默认视觉语言，围绕 **iOS 26+ Liquid Glass** 材质、严格同心圆角几何与 **120Hz ProMotion** 流畅动效从头打磨；同时在「外观」设置中保留了 **经典布局** 供对话页与侧边栏随时切回。
+
+### 输入舱原地形变、审批决策与文件直读
+
+<table align="center">
+  <tr>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="media/composer-morph-dark.png">
+        <img src="media/composer-morph-light.png" width="248" alt="液态玻璃输入舱原地形变：模型与推理强度调节卡在键盘上方原位展开">
+      </picture>
+    </td>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="media/approval-dark.png">
+        <img src="media/approval-light.png" width="248" alt="停靠式审批卡片：多张待办叠放展示，拒绝或允许一次触手可及">
+      </picture>
+    </td>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="media/preview-dark.png">
+        <img src="media/preview-light.png" width="248" alt="交付文档原生预览页：Markdown 表格、代码块与列表清晰排版并支持分享">
+      </picture>
+    </td>
+  </tr>
+  <tr>
+    <td align="center"><b>悬浮控制栏与原地形变</b><br><sub>模型、推理强度、上下文与提示词增强<br>均从按键原位平滑展开，不跳全屏</sub></td>
+    <td align="center"><b>停靠式审批与提问</b><br><sub>风险操作与方案抉择一次一张停在输入舱上方<br>支持叠卡切换，锁屏同样可批</sub></td>
+    <td align="center"><b>交付文件原生预览</b><br><sub>Markdown、PDF、Word、图片与 12 种源码<br>应用内直读划词，无需跳转</sub></td>
+  </tr>
+</table>
+
+<br>
+
+### 浅色与深色 · Apple Design 设置与交互微动画
+
+设置页采用原生分组目录与底部悬浮液态玻璃搜索框，并在各个配置页面内置 **8 组原生交互微动画**，直观呈现风格切换、手势滑动与发送偏好，一目了然。
+
+<table align="center">
+  <tr>
+    <td align="center" width="25%"><img src="media/settings-light.png" width="192" alt="Apple Design 设置页（浅色模式）：账户卡片、四组彩色徽标目录与底部液态玻璃搜索框"></td>
+    <td align="center" width="25%"><img src="media/settings-dark.png" width="192" alt="Apple Design 设置页（深色模式）：深邃 OLED 背景与液态玻璃层次"></td>
+    <td align="center" width="25%"><img src="media/appearance-light.png" width="192" alt="外观设置（浅色模式）：Apple Design 与经典双风格动态预览、主题与五套强调色"></td>
+    <td align="center" width="25%"><img src="media/appearance-dark.png" width="192" alt="外观设置（深色模式）：双界面语言微动画与深色强调色预览"></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><sub><b>设置目录（浅色 / 深色）</b> · 彩色原生分组 · 底部液态玻璃搜索胶囊</sub></td>
+    <td align="center" colspan="2"><sub><b>外观与微动画（浅色 / 深色）</b> · Apple Design / 经典实时对比 · 5 套强调色</sub></td>
+  </tr>
+</table>
+
+<br>
+
+### iPadOS 原生多栏工作台
+
+在 iPad 上自动展开大屏工作流：左侧完整对话流与浮动液态玻璃控制栏，右侧常驻 **轮次时间线 / 子代理 / 会话信息** 三段抽屉，长会话跳转如桌面般从容；收起侧栏时则化作边缘刻度条，按住上下滑动快速定位。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="media/ipad-dark.png">
+    <img src="media/ipad-light.png" width="760" alt="iPadOS 横屏多栏界面：左侧富文本对话与液态玻璃输入舱，右侧轮次时间线与耗时进度">
+  </picture>
+</p>
 
 <br>
 
 <a id="start"></a>
 
-## 开始之前
+## 获取与三步上手
 
-**手机是遥控器，不是本体。** 真正干活的是你电脑上的 DSH，手机负责看、说话、拍板。
+> **手机是遥控器，不是本体。** 真正执行代码与工具调用的是你电脑上的 Agent（经由桌面宿主 AGI Mizar），手机负责随时掌控进度、追加指示与拍板审批。
 
-- **电脑**：macOS 或 Windows，先装 [AGI Mizar](https://github.com/ShirazuNagisa/AGI-Mizar) 桌面端，再装 `dsh-mizar` 插件并重启 DSH。
-- **手机**：iOS / iPadOS 26 及以上的 iPhone 或 iPad（界面用的是 Liquid Glass）。
-- **手机端目前走 TestFlight 定向内测**：[testflight.apple.com/join/MyaqdT1z](https://testflight.apple.com/join/MyaqdT1z)。桌面端新手引导里也是这个链接，两边一致。
-
-想自己编译、或者想改点东西？跳到 [开发](#dev)。
-
-<a id="pair"></a>
-
-## 三步连上
-
-1. 电脑上装好 AGI Mizar，在它里面装上 `dsh-mizar` 插件，重启 DSH。
-2. 电脑和手机登录同一个账户 —— 邮箱、GitHub、Apple 都行。
-3. 手机上打开 App，登录同一个账户；你的电脑会出现在列表里，点它就连上。
-
-**就这些。** 不用填 token、不用填地址、不用改文件，也没有二维码要扫。
-
-列表里的电脑来自账户目录：只有登录了同一个账户、并且正开着 AGI Mizar 的电脑才会出现。列表空着，先看电脑那头是不是没开，或者登的是另一个账户。
-
-**自建服务器**在「服务器」里选自建，填地址即可 —— 那种模式不用账户，改成从服务器上的电脑列表里选一台，再输入电脑上显示的那串码。
-
-第一次打开只会问通知和本地网络这两个权限。
-
-<a id="features"></a>
-
-## 能干什么
+**立即安装：**
+- **App Store（推荐）**：[**下载 DSH-Mizar**](https://apps.apple.com/app/dsh-mizar/id6822806461)（需要 iOS / iPadOS 26 及以上）
+- **电脑端宿主**：在 macOS 或 Windows 安装 [**AGI Mizar**](https://github.com/ShirazuNagisa/AGI-Mizar)，装上 `dsh-mizar` 插件并重启 DSH
+- **抢先测试版（可选）**：[TestFlight 公测通道](https://testflight.apple.com/join/MyaqdT1z) · 想自行编译请看 [开发指南](#dev)
 
 <table>
   <tr>
-    <td align="center" width="33%"><b>看</b><br><sub>会话按工作区分组，<br>正在跑的那一轮标着双星，<br>等你审批的标着一只橙色的手。</sub></td>
-    <td align="center" width="33%"><b>说</b><br><sub>打字发消息，中途能打断。<br>输入框里能改写草稿、用语音说，<br>也能搜电脑上的命令和技能。</sub></td>
-    <td align="center" width="33%"><b>拍板</b><br><sub>审批和提问停在输入框上方，<br>一次一张，<br>锁屏上也能直接答。</sub></td>
+    <td valign="top" width="33%">
+      <b>① 准备电脑宿主</b><br><br>
+      <sub>安装 <a href="https://github.com/ShirazuNagisa/AGI-Mizar">AGI Mizar</a> 桌面端，在插件面板装好 <code>dsh-mizar</code> 并重启 DSH。</sub>
+    </td>
+    <td valign="top" width="33%">
+      <b>② 登录同一账户</b><br><br>
+      <sub>在电脑与手机上使用同一账户登录（支持邮箱、GitHub 或 Apple 登录）。</sub>
+    </td>
+    <td valign="top" width="33%">
+      <b>③ 点选电脑即连</b><br><br>
+      <sub>打开手机 App，在线电脑会自动出现在列表中，轻点即刻连通。</sub>
+    </td>
   </tr>
 </table>
 
-**一轮只回一趟总结。** 每轮结尾是「**已完成，用时 xx 分 xx 秒**」，正在跑的那一轮是「**深度求索中，用时 xx 分 xx 秒**」，两行都点不开 —— 逐条叙述和工具调用根本不会传到手机上（省的是带宽，中继流量主要就花在这块）。新到的那条总结会像桌面端一样逐字打出来；翻历史、下拉刷新带出的旧内容直接显示，不重播；开了「减弱动态效果」也直接显示。
+- **零配置直达**：无需手填 Token、IP 地址或扫码；首次启动仅按需申请「通知」与「本地网络」两项权限。
+- **自建服务器模式**：在「设置 → 服务器」切换至自建并填写地址，无需注册账户，从服务器列表选中电脑后输入配对码即可。
+- **内置离线演示**：暂无电脑或账户时，也能直接在应用内体验完整的提问、审批与文件交付流程。
 
-**回合进行中说的话，可以等，也可以插。** 默认是等：文字停输入框上方一条长条里，本轮结束后自动发出，右侧三个键分别是「立即作为引导发送」「退回输入框」「删除」。打开「设置 → 消息发送偏好 → 默认引导发送」后，同样的文字会当场作为引导插进正在跑的那一轮。想停掉正在跑的回合，直接打断。
+<br>
 
-**读不到的东西不会被抹掉。** 标题、模型、上下文用量来自主机各自的 projection，读失败也不会把屏幕上已经画出来的东西清掉 —— 那正是「刚点进去，标题和用量全部消失」的来路。整页读失败时保留上次的内容，并在右上角给一个刷新按钮。
+<a id="features"></a>
 
-**别的都在手机上：**
-
-- **交付文件预览**：Markdown、PDF、Word，PNG/JPG，以及常见源代码（C/C++/Java/Python/Swift/Kotlin/HTML/CSS/JS/TS/JSON/XML）。源码只读、可选中，最多显示前 1 MB。
-- **附件**：照片和文件走同一条 WebSocket 分块上传（128 KiB 一块），照片先缩放再重编码；超限在你本机就告诉你是哪一条，不会先上传再被拒绝。
-- **历史存在手机上**：断网也能翻会话、标题、模型和上下文用量。
-- **iPad 是分开的两栏**：左边会话和侧边栏，右边对话、轮次索引一列；收起索引时变成会话右侧的一排刻度，按住上下滑就能快速定位。
+## 核心能力
 
 <table>
   <tr>
-    <td align="center"><img src="media/phone-preview.png" width="230" alt="交付的 Markdown 文件在手机上直接读"></td>
-    <td align="center"><img src="media/ipad.png" width="430" alt="iPad 上左边是会话和侧边栏，右边是对话"></td>
+    <td valign="top" width="50%">
+      <b>📊 主页数据洞察</b><br>
+      <sub>3M / 6M / 1Y 可滑动 Token 热力图（单次 Canvas Metal 绘制）、24 小时活跃节律、Top 3 常用模型占比、连续活跃天数、正在运行任务卡片与悬浮「+ 新建会话」入口。</sub>
+    </td>
+    <td valign="top" width="50%">
+      <b>💬 沉浸对话流与局部划词</b><br>
+      <sub>一轮只回一趟精炼总结（节省中继流量），新总结逐字流出；支持原生局部拖选复制、代码块与表格排版、会话分支、以及轮次时间线快速定位。</sub>
+    </td>
   </tr>
   <tr>
-    <td align="center"><sub>交付的文件直接在手机上看</sub></td>
-    <td align="center"><sub>iPad 上分成两栏</sub></td>
+    <td valign="top" width="50%">
+      <b>✨ 液态玻璃输入舱与语音听写</b><br>
+      <sub>静默态收敛为 44 pt 同心圆角单行胶囊，支持长按语音输入与长文本静默滚动；拉起键盘自动浮出右对齐控制栏（模型/推理强度、上下文压缩、权限预设、提示词增强、命令与技能搜索）。</sub>
+    </td>
+    <td valign="top" width="50%">
+      <b>✋ 停靠审批与运行中插话</b><br>
+      <sub>审批与提问卡停靠在输入舱上方，支持多卡叠放；回合进行中发出的消息默认排队在结束后自动发送，也可一键「立即引导」或直接打断当前回合。</sub>
+    </td>
+  </tr>
+  <tr>
+    <td valign="top" width="50%">
+      <b>📄 交付预览与分块附件</b><br>
+      <sub>直读 Markdown、PDF、Word、PNG/JPG 与 12 种常见源码（C/C++/Java/Python/Swift/Kotlin/HTML/CSS/JS/TS/JSON/XML，首 1 MB）；照片与文件通过 WebSocket 128 KiB 分块上传并在本机预检超限。</sub>
+    </td>
+    <td valign="top" width="50%">
+      <b>⚡ 离线可读与双风格并存</b><br>
+      <sub>会话历史、标题、模型与上下文用量本地持久化，断网照常翻阅且读取失败绝不抹除既有画面；支持 120Hz ProMotion 与「减弱动态效果」，对话页与侧边栏可随时切换 Apple Design / 经典风格。</sub>
+    </td>
   </tr>
 </table>
 
 <details>
-<summary><b>界面上还有这些</b></summary>
+<summary><b>展开查看细节机制与交互设计</b></summary>
 
 <br>
 
-- **侧边栏**（聊天页往右滑，或点左上角）：顶部固定着电脑的名字、刷新和搜索框；名字下面是一个连接状态条；列表按工作区分组，正在打开的会话所在工作区会自己展开。会话行可以长按，菜单里是「复制会话 ID」和「归档该会话」——归档由电脑端执行，正在跑的会话不会被静默打断，电脑会拒绝并把原因显示在列表上方。
-- **轮次索引**（聊天页往左滑，或点标题）：一轮一行，像桌面端的轮次列表。屏幕上正在显示的那几轮在时间线上被点亮，每行下面一条细线就是这一轮花的时间；点一行就跳过去。
-- **右侧抽屉的三段开关**：「轮次」「子代理」「预览」。轮次和子代理后面带当前会话的个数；预览页显示模型交付的文件。
-- **连接小窗**（点底部的连接胶囊）：连接方式和地址、连上多久、实时测出来的延迟曲线，以及自动轮询在做什么。只在小窗打开时才测延迟。
-- **所有弹出的东西都是从按钮里长出来的小窗**，不是占满屏幕的大窗口。唯一的例外是系统自己的分享面板。
-- **设置是一个目录**：账户在最上面，下面依次是通知与实时活动、消息发送偏好、传输、本地 Agent、本地文件与缓存、社区、日志、关于与更多，每行带一句说明。
-- **触感**一个开关管所有震动；开「减弱动态效果」后所有动画改成原地淡入淡出，状态照样变。
-- **应用内公告**：运营可以从服务器给在线设备推一条横幅，可以带一个跳到设置某页的按钮，每台设备同一条只显示一次。**问卷**（设置 → 关于与更多）填完提交，服务器确认后把奖励（默认 7 天）加到账户上。
+- **极省流量的摘要传输**：每轮结尾呈现「已完成，用时 xx 分 xx 秒」，运行中呈现「深度求索中，用时 xx 分 xx 秒」；冗长的逐条工具叙述默认留在电脑端，仅同步最终摘要与交付物，显著降低移动网络与中继流量消耗。
+- **多 Agent 与多工作区**：支持 DSH、Claude Code、Codex、OpenCode、Grok 等多引擎切换与品牌标识区分；侧边栏按工作区分组，长按会话可复制 ID 或由电脑端安全归档（运行中会话不会被静默强杀）。
+- **稳健的投影刷新**：标题、模型与上下文用量各自独立投影，单次读取失败不会清空屏幕上已渲染的数值；整页读失败保留上次快照并提供右上角一键重试。
+- **原位连接与余额小窗**：点击侧栏底部连接胶囊可实时观测连接路由、在线时长、延迟折线与轮询状态（仅开窗时测延迟）；支持查看 DeepSeek 官方余额。
+- **克制触感与无障碍**：独立开关统一管理全局触感反馈；开启系统「减弱动态效果」后，所有形变与打字动画均自动降级为柔和的原地淡入淡出。
 
 </details>
 
+<br>
+
 <a id="link"></a>
 
-## 连接
+## 连接架构：局域网直连 · 官方中继 · 自建服务器
 
 ```mermaid
 flowchart LR
-  P["手机"] ---|"同一个局域网"| M["电脑 · AGI Mizar + DSH"]
-  P ---|"不在同一个网络"| R["中继"] --- M
+  P["iPhone / iPad"] ---|"同一局域网（优先直连）"| M["电脑 · AGI Mizar + DSH"]
+  P ---|"异地 / 移动网络"| R["官方或自建中继"] --- M
 ```
 
-中继是「不在同一个网络也能连」的兜底，不是首选。App 会不会在重连时找局域网，由 **设置 → 传输 → 局域网优先** 决定（默认关闭）：关着就直接跳过扫描，重连走已保存的通道；打开后在手动刷新和从后台回前台时先扫一遍局域网，扫到就切直连。每个地址都要**主机 id 对得上**才切 —— 局域网上碰巧有别的 DSH 服务端时不会被当成你的电脑。
+- **局域网优先（可选）**：在「设置 → 传输 → 局域网优先」开启后，手动刷新或回到前台时会自动探测同网段主机，严格校验 **Host ID 一致** 后无感切至直连，绝不误连他人设备。
+- **自建中继无限制**：中继端 [DSH-Mizar-Relay](https://github.com/ShirazuNagisa/DSH-Mizar-Relay) 完全开源，部署后在首次引导或「设置 → 服务器」填入地址即可使用。
 
-**中继可以自建。** 从首次引导到设置里的「传输」，都能填自己的服务器地址；[DSH-Mizar-Relay](https://github.com/ShirazuNagisa/DSH-Mizar-Relay) 是同一套服务端。
+| 维度 | 局域网直连 | 官方中继（免费） | 官方中继（付费） | 自建中继 |
+|---|---|---|---|---|
+| **轮询频率（运行中）** | **3 秒** | 10 秒 | 10 秒 | 10 秒 |
+| **每日中继流量额度** | 无限制 | 500 MiB / 天 | 5 GiB / 天 | 由你掌控 |
+| **附件上传与全量细节** | **完全免费** | 需付费或切局域网 | 完整支持 | **完全免费** |
+| **是否需要账户** | 不需要 | 需要 | 需要 | 不需要 |
 
-走局域网时的三处不同：
+**断线精准定位**：侧栏顶部连接条用动态点阵串起「手机 →（中继）→ 电脑」。连通时点阵从左向右流动；任一段异常，红叉精准落在故障跳上：
 
-- 侧边栏底部写「局域网通信」，连接小窗里不显示中继域名；
-- 运行中一轮的自动轮询从 10 秒提到 **3 秒**；
-- **附件上传和「全量细节」不再要求付费账户** —— 这两样是付费计划里唯一花中继带宽的东西。
-
-**连不上时，它告诉你是哪一段断了。** 侧边栏顶部那条状态条上，手机和电脑用一排点连起来，走中继时中间多一台服务器；断在哪一段，就在那一段的中间点上一个红叉：
-
-| 叉在哪 | 什么意思 |
+| 红叉位置 | 故障含义 |
 |---|---|
-| 中继左段 | 手机到不了中继：没有网络、DNS 失败、超时、连接被拒、5xx |
-| 中继右段 | 中继答上了，但它那边没有你的电脑（回的是 `404`，读的是状态码不是错误文字） |
-| 直连时正中间 | 局域网、tailnet、P2P 都没有中间那一跳，线断在哪里就是哪里 |
-| 电脑左边 | 两段都通，是电脑自己拒绝了这台手机（鉴权失败、设备被撤销） |
+| **中继左段** | 手机无法抵达中继（无网络、DNS 失败、超时、连接被拒或 5xx） |
+| **中继右段** | 中继可达，但你的电脑未在线（依据 HTTP `404` 状态码判定） |
+| **直连正中** | 局域网 / Tailnet / P2P 链路中断 |
+| **电脑左侧** | 网络畅通，但电脑拒绝了当前设备（鉴权失效或设备已撤销） |
 
-连上时没有叉，线上的点从左到右轮流胀大缩小，像一波流过去。两条路由都失败时，叉画在**说得最清楚**的那一条上 —— 中继的 `404` 比局域网地址超时更能说明问题。
+<br>
 
-<a id="lock"></a>
+<a id="platform"></a>
 
-## 锁屏和灵动岛
+## 锁屏、灵动岛与本地 Agent
 
-会话在跑的时候，锁屏和灵动岛会显示它，右边的时钟是系统自己画的计时文本，不靠 App 每秒去刷新。**多台电脑上的会话可以同时在上面**，点一下卡片就进到那一条会话；审批也能在锁屏上直接处理。
+### 锁屏与灵动岛（Live Activities）
 
-会话结束时卡片自己收起来：App 醒着的时候由 App 收；App 在口袋里没醒的时候，手机会把这张卡片的推送令牌交给电脑，电脑用服务端推送把它结束掉 —— 所以锁屏上的时钟不会为一段早就结束的会话继续走。
+- 会话运行期间自动登上锁屏与灵动岛，右侧计时由系统原生驱动，不耗电轮询；支持同时展示**多台电脑上的多条运行中会话**，轻点卡片直达对应会话，锁屏上可直接点「允许 / 拒绝」。
+- 会话结束时自动收起：App 在前台由本地收起；App 在后台休眠时，电脑通过活动推送令牌通知服务端自动结束，时钟绝不空转。
+- **诚实的系统边界**：受限于 iOS 机制，未打开过 App 时后台无法凭空新建实时活动（push-to-start 将在后续版本补齐）；打开一次 App 后即可在后台持续更新与自动结束。
 
-**一条诚实的限制**：App 一次都没打开过的时候，这个活动不会自己出现。iOS 只允许 App 在前台时新建活动，后台只能更新或结束一个已经存在的；要让它自己出现得靠主机发「启动活动」推送（push-to-start，另一个推送令牌），这一版还没有。所以新开的会话要等你打开一次 App 才会上锁屏。
+### 本地 Agent（实验性）
 
-<a id="local"></a>
+身边没有电脑时，手机本身就是宿主：内置与桌面端**逐字节同源**的 TypeScript 内核（`LocalKernel/`，运行于 JavaScriptCore），复用完全相同的 Mizar 协议 v1 与交互界面。
 
-## 本地 Agent（实验性）
+- **入口与模型**：左上角「Agent 选择」第一行即「本地 Agent（实验性）」；在「设置 → 本地 Agent」填写 OpenAI 兼容 API 地址与 Key（仅存本机钥匙串），一键测试连通性并拉取模型列表。
+- **本地工作区**：位于「文件」App → 我的 iPhone → `DSH-Mizar` → `LocalAgent/`，每个子文件夹对应一个工作区，Agent 写出的文件可直接用系统文件 App 查看与导出。
+- **运行边界**：受 iOS 后台挂起限制，本地 Agent 仅在前台运行时工作（锁屏或切出后内核暂停，历史完整保留）；当前本地模式自动隐藏附件上传、交付预览、分支会话、子代理、实时活动与 DeepSeek 余额。
 
-没有电脑的时候，手机自己当宿主：内核是同一份 TypeScript（`LocalKernel/`），跑在 JavaScriptCore 里，说的是与桌面端**逐字节相同**的 Mizar 协议 v1，所以会话、审批、轮次这些界面一行没改。
-
-- **入口**：左上角那一页叫「Agent 选择」，第一行是「本地 Agent（实验性）」，点它直接进入本地模式。
-- **配置模型**：设置 → 本地 Agent →「配置新的模型提供商」，手动填 API 地址和 Key，点「测试连通性」会请求 `GET <地址>/models`：连通就把模型列出来供选择；401/403 说 Key 不对，404/405 说地址不对，超时说连不上。Key 存在这台手机的钥匙串里。
-- **只在应用位于前台时工作。** 离开应用或锁屏后本地 Agent 会停止 —— iOS 会挂起整个进程，跑在进程里的内核随之冻结，没人能改这一点。被系统杀掉之后重新进入，上次没跑完的回合会被内核记成「已停止」，历史仍然在。
-- **工作区就是文件夹**：根目录在 `Documents/LocalAgent/`，隔一个文件夹就是一个工作区，在「文件」App 里能看到（我的 iPhone → DSH-Mizar → LocalAgent）。Agent 写出的文件直接落进去，可以用文件 App 打开或拷走。
-- **这一版不支持的**（界面直接隐藏，而不是给一个点了会失败的按钮）：附件上传、交付文件预览、分支会话、子代理、实时活动、DeepSeek 余额。
+<br>
 
 <a id="account"></a>
 
-## 账户与订阅
+## 账户、订阅与隐私
 
-**账户是可选的，但官方中继要它。** 不登录时只剩两条路：局域网直连、自建服务器；会话、对话、审批、实时活动照样用。启动不会弹登录框 —— 账户只出现在设置里，和首次引导的那一步。
+- **开源免费，付费仅用于服务器成本**：应用本体开源免费；不登录账户照常使用局域网直连、自建服务器与全部本地交互。付费订阅（App Store 自动续期，价格以商店 `displayPrice` 为准，或通过邀请码兑换叠加）仅用于覆盖官方中继服务器带宽，提供更高每日流量额度以及中继下的附件上传与全量细节。
+- **稳健离线降级**：账户服务器不可达时保留本地缓存资料并清晰提示，不会误判为退出登录；邮箱账户支持在 App 内查看登录设备（上限两台）、退出或彻底注销账户。
+- **数据最小化与零追踪**：
+  - 对话正文与附件**永不经过账户服务器**，仅在手机与你的电脑间端到端配对传输；中继只转发 WebSocket 帧，不落盘任何对话内容。
+  - 无统计 SDK、无广告 SDK、无第三方追踪；刻意不申请系统相册权限（`PhotosPicker` 仅读取你单次选中的图片，`Info.plist` 不含 `NSPhotoLibraryUsageDescription`）。
+  - 账户凭据以 scrypt 哈希存储于 `dshmizar-1.shirazu-nagisa.com`；中继仅按匿名/Token 哈希保留 90 天字节计数用于配额计量；订阅交易由中继校验后记录到期时间，App 不接触支付方式也不留存收据。
 
-- **付费账户**两种来源：App Store 自动续期订阅（¥6/月，价格取自 `product.displayPrice`，不写死）和邀请码 / 管理员授予，付费状态取两者到期时间的较大值。可以恢复购买、跳转管理订阅。
-- **Apple 登录**不返回头像（Apple 没有公开这个 API），所以默认是首字母头像；点头像可以从相册选一张，保存在本机，不跨设备同步。
-- **邀请码**：账户页 → 兑换邀请码，时长会叠加在现有到期时间上。
-- **中继额度**：免费账户每天 500 MiB，付费账户 5 GiB；未登录的请求会被拒绝。附件和「全量细节」要么付费，要么走局域网。
-- **账户服务器连不上时免费功能不受影响**：账户页保留缓存的资料并说明连不上，不会把已登录的人显示成未登录。
-- 邮箱账户最多绑定两台设备；App 内可以看登录过的设备、退出登录、删除账户。
+完整法律条款：[隐私政策](https://dsh-mizar.shirazu-nagisa.com/privacy/) · [用户协议](https://dsh-mizar.shirazu-nagisa.com/terms/)
 
-<a id="privacy"></a>
-
-## 隐私
-
-- **账户**：邮箱、用户名和密码哈希（或 Apple 登录的 subject），存在账户服务器 `dshmizar-1.shirazu-nagisa.com`；密码只以 scrypt 哈希保存。
-- **头像**：邮箱的 MD5 可能发给 Gravatar 镜像取公开头像，取不到就用生成的首字母。
-- **设备**：安装 id、机型、App 版本，用来显示设备列表、限制邮箱账户的设备数。
-- **订阅**：App Store 交易由中继验证后写入付费到期时间；App 看不到支付方式，也不保存收据。
-- **流量**：中继按账户 token 哈希、安装、匿名哈希统计字节数，保留 90 天，用于配额和后台流量表。
-- **对话和附件从不经过账户服务器**：它们只在手机和你的电脑之间走配对连接，中继只转发 WebSocket 帧，不存内容。
-- 没有统计 SDK、没有广告 SDK、没有第三方追踪。相册权限**刻意不申请**（`PhotosPicker` 只读你选中的照片），Info.plist 里也没有 `NSPhotoLibraryUsageDescription`。
-
-完整条款：[隐私政策](https://dsh-mizar.shirazu-nagisa.com/privacy/) · [用户协议](https://dsh-mizar.shirazu-nagisa.com/terms/)
+<br>
 
 <a id="repos"></a>
 
 ## 相关仓库
 
-| | |
+| 仓库 | 定位 |
 |---|---|
-| [AGI Mizar](https://github.com/ShirazuNagisa/AGI-Mizar) | 电脑侧宿主：配对、中继隧道、推送、协议。**先装它** |
-| [DSH-Mizar](https://github.com/ShirazuNagisa/DSH-Mizar) | DSH 插件：把 DSH 进程接到 AGI Mizar |
-| [DSH-Mizar-Relay](https://github.com/ShirazuNagisa/DSH-Mizar-Relay) | 中继服务器，也可以自己搭一套 |
-| [Mizarllm](https://github.com/ShirazuNagisa/Mizarllm) | 本轮是否完成的判官模型（桌面端可选） |
-| 这个仓库 | iOS / iPadOS App |
+| [**AGI Mizar**](https://github.com/ShirazuNagisa/AGI-Mizar) | 电脑侧宿主：配对管理、中继隧道、推送与协议核心（**先装它**） |
+| [**DSH-Mizar**](https://github.com/ShirazuNagisa/DSH-Mizar) | DSH 插件：将本机 DSH 进程接入 AGI Mizar |
+| [**DSH-Mizar-Relay**](https://github.com/ShirazuNagisa/DSH-Mizar-Relay) | 开源中继服务器，支持一键自建 |
+| [**Mizarllm**](https://github.com/ShirazuNagisa/Mizarllm) | 桌面端可选的回合完成判官模型 |
+| **本仓库（DSH-Mizar-iOS）** | iOS / iPadOS 原生客户端 |
+
+<br>
 
 <a id="dev"></a>
 
 <details>
-<summary><b>开发</b></summary>
+<summary><b>🛠 开发者指南：编译、测试、截屏与打包</b></summary>
 
 <br>
 
-需要 Xcode 26 以上，`iOS 26` 起步（界面用的是 Liquid Glass）。
+需要 **Xcode 26+** 与 **iOS / iPadOS 26+** SDK。
 
 ```sh
 git clone git@github.com:ShirazuNagisa/DSH-Mizar-iOS.git
 cd DSH-Mizar-iOS
-npm install                      # 只装 ws，给假主机用；App 本身没有依赖
-scripts/ios.sh run               # 编译并装进模拟器
+npm install                      # 仅安装 ws 供模拟主机使用；App 本体零第三方依赖
+scripts/ios.sh run               # 编译并启动模拟器
 ```
 
-装到真机：用 Xcode 打开 `DSH-Mizar.xcodeproj`，在 Signing & Capabilities 里选自己的开发者账号。想用推送的话，App ID 要打开 **Push Notifications** 能力（细节见 [`docs/testflight.md`](docs/testflight.md)）。
+装到真机：用 Xcode 打开 `DSH-Mizar.xcodeproj`，在 **Signing & Capabilities** 选择你的开发者团队；如需推送请为 App ID 开启 **Push Notifications**（详见 [`docs/testflight.md`](docs/testflight.md)）。
 
-**测试**
+### 测试与验证
 
 ```sh
-scripts/swift.sh test            # MizarKit（协议层）全部测试，跑在 Mac 上，几秒
-scripts/test-select.sh           # 按改动选测试：能证明受影响的才跑
-scripts/test-select.sh --dry-run # 只打印选了什么、为什么，不跑
-scripts/ios.sh test-fast "iPhone 18 Pro" -only-testing:DSH-MizarUITests/AppFlowTests
+scripts/swift.sh test            # MizarKit 协议层单元测试（原生跑在 Mac 上，秒级）
+scripts/test-select.sh           # 按 diff 自动选择受影响测试（--dry-run 仅预览）
+scripts/pre-merge.sh             # 本地门禁：内核校验 + 单元测试 + 快照测试
+scripts/ios.sh test-fast "iPhone 18 Pro" -only-testing:DSH-MizarUITests/AppFlowLaunchTests
 ```
 
-- `test-select.sh` 默认跑 replay 层，不碰真主机、不碰真模型；`--live` 才跑联网层。
-- 选不出来的改动一律回落整套 UI 测试 —— 那是「宁可多跑」的默认，不是 bug。
-- 快照套件（`DSH-Mizar-Snapshots`）用 `ImageRenderer` 渲染叶子视图比对参考图，秒级；只有 `MIZAR_SNAPSHOT_RECORD=1` 才会重录，见 [`docs/snapshots.md`](docs/snapshots.md)。
-- UI 测试需要一个假主机，`test` / `test-fast` 会自己起在 19395/19396，退出时自动关掉；**不要同时起两个 `xcodebuild test`**，会互相抢模拟器。
+- 快照套件（`DSH-Mizar-Snapshots`）基于 `ImageRenderer` 亚秒级渲染比对，仅在 `MIZAR_SNAPSHOT_RECORD=1` 时重录，详见 [`docs/snapshots.md`](docs/snapshots.md)。
+- UI 测试由 `scripts/ios.sh` 自动拉起并清理隔离端口的 `scripts/mock-host.mjs`；请勿并发运行两个 `xcodebuild test`。
 
-**README 里那几张截图**就是这么拍的，跑在**离线演示**上，不需要主机也不需要账号：
+### 复现 README 展示截图
+
+README 中的浅色 / 深色与 iPad 展示图均由 `ScreenshotTour` 对接模拟主机的 `showcase=1` 夹具自动拍摄：
 
 ```sh
-TEST_RUNNER_MIZAR_APPSTORE_SHOTS=/tmp/shots scripts/ios.sh test "iPhone 18 Pro" \
-  -only-testing:DSH-MizarUITests/AppStoreShotsTour/testPhone
-# iPad：把设备换成 "iPad Pro 13-inch (M5)"，类换成 testPad
+# iPhone（分别切换 appearance 为 light / dark，并设置对应后缀）
+TEST_RUNNER_MIZAR_SHOTS=/tmp/shots TEST_RUNNER_MIZAR_SHOT_SUFFIX=-light \
+  scripts/ios.sh test-fast "iPhone 18 Pro" \
+  -only-testing:DSH-MizarUITests/ScreenshotTour/testReadmeShowcasePhone
+
+# iPad 横屏多栏
+TEST_RUNNER_MIZAR_SHOTS=/tmp/shots TEST_RUNNER_MIZAR_SHOT_SUFFIX=-light \
+  scripts/ios.sh test-fast "iPad Pro 13-inch (M5)" \
+  -only-testing:DSH-MizarUITests/ScreenshotTour/testReadmeShowcasePad
 ```
 
-**打包**
+### 打包发布
 
 ```sh
-scripts/release.sh export       # → ../../release/iOS/DSH-Mizar-<版本>.ipa
-scripts/release.sh upload       # 传到 App Store Connect（TestFlight）
+scripts/release.sh export        # 导出 .ipa
+scripts/release.sh upload        # 上传至 App Store Connect
 ```
 
-签名要付费 Apple 开发者账号（`MIZAR_TEAM_ID` 可覆盖 team id），细节见 [`docs/testflight.md`](docs/testflight.md)。
+签名需要付费 Apple 开发者账号（可用 `MIZAR_TEAM_ID` 覆盖），详见 [`docs/testflight.md`](docs/testflight.md)。
 
-**目录**
+### 目录结构
 
-| | |
+| 目录 | 说明 |
 |---|---|
-| `DSH-Mizar/` | App 本体：视图、AppModel、权限、推送 |
-| `MizarKit/` | 协议层：连接、帧、会话模型、缓存。`swift test` 跑的就是它 |
-| `LocalKernel/` | 本地 Agent 的 TypeScript 内核（跑在 JavaScriptCore 里） |
-| `DSH-Mizar-LiveActivity/` | Widget Extension：实时活动的灵动岛和锁定屏幕 |
-| `DSH-MizarTests/` | 快照测试（布局和文案，不启动 App） |
-| `DSH-MizarUITests/` | XCUITest，对着 `scripts/mock-host.mjs` 跑 |
-| `protocol/fixtures/` | 从真主机录下来的帧（golden frames），与桌面端共用 |
-| `media/` | README 用的截图 |
-| `scripts/` | 编译、测试、假主机、截图、打包 |
+| `DSH-Mizar/` | App 本体：Apple Design / Classic 视图、AppModel、权限与推送 |
+| `MizarKit/` | 协议层：连接、帧编解码、会话模型与离线缓存 |
+| `LocalKernel/` | 本地 Agent 的 TypeScript 内核（运行于 JavaScriptCore） |
+| `DSH-Mizar-LiveActivity/` | Widget Extension：锁屏与灵动岛实时活动 |
+| `DSH-MizarTests/` | 单元与快照测试（不启动模拟器 App） |
+| `DSH-MizarUITests/` | XCUITest 套件与 `ScreenshotTour` |
+| `protocol/fixtures/` | 真主机录制的协议 Golden Frames，与桌面端共享 |
+| `media/` | README 展示截图（浅色 / 深色 / iPad） |
+| `scripts/` | 编译、测试、模拟主机、打包与门禁脚本 |
 
-**CI**（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）：每个 PR 跑内核校验、单元套件和快照；UI 套件要 PR 带 `ui` 标签才跑。本地等价物是 `scripts/pre-merge.sh`。
-
-协议本身在桌面端仓库：[`docs/protocol-v1.md`](https://github.com/ShirazuNagisa/AGI-Mizar/blob/main/docs/protocol-v1.md)。
+**CI**（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在每个 PR 上自动执行内核校验、单元测试与快照套件；添加 `ui` 标签后运行 UI 套件。协议规范详见桌面端 [`docs/protocol-v1.md`](https://github.com/ShirazuNagisa/AGI-Mizar/blob/main/docs/protocol-v1.md)。
 
 </details>
 
+<br>
+
 <a id="license"></a>
 
-## 许可
+## 许可协议
 
-本项目以 **GNU General Public License v3.0**（GPLv3，SPDX：`GPL-3.0-only`）发布，全文见 [LICENSE](LICENSE)。
+本项目以 **GNU General Public License v3.0**（GPLv3，SPDX：`GPL-3.0-only`）开源发布，全文见 [LICENSE](LICENSE)。
 
-另附一条 **App Store 额外许可**（GPLv3 第 7 条）：允许通过 Apple App Store / TestFlight 分发本程序及其衍生作品，以化解 GPLv3 与商店条款、DRM 以及第 6 条「安装信息」要求之间的冲突；源码仍须按 GPLv3 提供。全文见 [LICENSE-EXCEPTION](LICENSE-EXCEPTION)。
+另附一条 **App Store 额外许可**（GPLv3 第 7 条）：允许通过 Apple App Store / TestFlight 分发本程序及其衍生作品，以化解 GPLv3 与商店条款、DRM 以及第 6 条「安装信息」要求之间的冲突；完整对应源码仍须按 GPLv3 提供。全文见 [LICENSE-EXCEPTION](LICENSE-EXCEPTION)。

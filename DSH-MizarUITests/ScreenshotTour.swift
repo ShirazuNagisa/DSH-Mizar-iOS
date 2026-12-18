@@ -607,6 +607,250 @@ final class ScreenshotTour: XCTestCase {
         app.terminate()
     }
 
+    // MARK: - README Apple Design Showcase
 
+    private static let showcasePairing =
+        "mizar://pair?h=127.0.0.1%3A\(mockPort)&c=MOCK-CODE&n=MacBook%20Pro&v=1"
+
+    private var shotSuffix: String {
+        ProcessInfo.processInfo.environment["MIZAR_SHOT_SUFFIX"] ?? ""
+    }
+
+    private func resetShowcase(pending: Bool) {
+        let query = "showcase=1&balance=ready&postChange=1&pending=\(pending ? 1 : 0)"
+        let url = URL(string: "http://127.0.0.1:\(Self.mockPort)/reset?\(query)")!
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        let done = expectation(description: "reset-showcase")
+        URLSession.shared.dataTask(with: request) { _, _, _ in done.fulfill() }.resume()
+        wait(for: [done], timeout: 6)
+    }
+
+    private func launchShowcase(
+        session: String?,
+        pending: Bool,
+        freshAccount: Bool = false,
+    ) -> XCUIApplication {
+        resetShowcase(pending: pending)
+        let app = XCUIApplication()
+        var arguments = [
+            "-mizarPairURI", Self.showcasePairing,
+            "-mizarFreshStart",
+            "-mizarSkipPermissionPrompts",
+            "-mizarSkipLoginGate",
+            "-mizarSkipOnboarding",
+            "-mizarSkipSplash",
+            "-mizarSkipNaming",
+            "-mizarDirectConnection",
+            "-mizarLocalNetworkRoute",
+            "-mizarLocalNetwork",
+            "-mizarMockPaid",
+            "-mizarCreditsFixture",
+            "-mizar.interfaceTour.completed", "YES",
+            "-mizarAccountURL", "http://127.0.0.1:\(Self.mockPort)",
+            "-AppleLanguages", "(zh-Hans)",
+            "-AppleLocale", "zh_CN",
+        ]
+        if freshAccount {
+            arguments.append("-mizarAccountFreshStart")
+        }
+        if let session {
+            arguments += ["-mizarSelectSession", session]
+        }
+        app.launchArguments = arguments
+        app.launch()
+        let tourSkip = app.buttons["interfaceTour.skip"]
+        if tourSkip.waitForExistence(timeout: 2), tourSkip.isHittable {
+            tourSkip.tap()
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        let skip = app.buttons["rename.skip"]
+        if skip.waitForExistence(timeout: 2) {
+            settled(skip)
+            skip.tap()
+        }
+        return app
+    }
+
+    /// Sign in with the mock host's built-in fixture account if not already signed in,
+    /// then return to the Settings directory root.
+    private func ensureShowcaseSignedIn(in app: XCUIApplication) {
+        let accountRow = app.descendants(matching: .any)["settings.account"].firstMatch
+        guard accountRow.waitForExistence(timeout: 8) else { return }
+        let name = app.descendants(matching: .any)["settings.account.name"].firstMatch
+        if name.exists && name.label == "shirazu" {
+            return
+        }
+        settled(accountRow)
+        accountRow.tap()
+        let identifier = app.textFields["account.identifier"]
+        if identifier.waitForExistence(timeout: 6) {
+            settled(identifier)
+            identifier.tap()
+            identifier.typeText("shirazu")
+            let password = app.secureTextFields["account.password"]
+            if settled(password) {
+                password.tap()
+                password.typeText("mizar-test-password")
+            }
+            let submit = app.buttons["account.submit"]
+            if settled(submit) {
+                submit.tap()
+            }
+            _ = app.descendants(matching: .any)["account.username"].firstMatch
+                .waitForExistence(timeout: 10)
+            Thread.sleep(forTimeInterval: 0.6)
+        }
+        let back = app.navigationBars.buttons.element(boundBy: 0)
+        if back.waitForExistence(timeout: 4), back.isHittable {
+            back.tap()
+            _ = app.buttons["settings.done"].waitForExistence(timeout: 6)
+        }
+    }
+
+    private func openShowcaseSettings(in app: XCUIApplication) {
+        let tourSkip = app.buttons["interfaceTour.skip"]
+        if tourSkip.waitForExistence(timeout: 1.5), tourSkip.isHittable {
+            tourSkip.tap()
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        if app.buttons["shell.sidebarToggle"].waitForExistence(timeout: 6),
+           app.buttons["shell.sidebarToggle"].isHittable {
+            app.buttons["shell.sidebarToggle"].tap()
+            Thread.sleep(forTimeInterval: 0.8)
+            if tourSkip.waitForExistence(timeout: 1.5), tourSkip.isHittable {
+                tourSkip.tap()
+                Thread.sleep(forTimeInterval: 0.4)
+            }
+        }
+        for _ in 0..<3 {
+            let gear = app.buttons["sidebar.settings"]
+            if settled(gear) { gear.tap() }
+            let openItem = app.buttons["sidebar.settings.open"]
+            if openItem.waitForExistence(timeout: 2.5), openItem.isHittable {
+                openItem.tap()
+            }
+            if app.buttons["settings.done"].waitForExistence(timeout: 4) { break }
+        }
+    }
+
+    /// Captures the full Apple Design README showcase on iPhone.
+    ///
+    /// Invoke once in Light mode and once in Dark mode (with `xcrun simctl ui ... appearance`
+    /// and `TEST_RUNNER_MIZAR_SHOT_SUFFIX=-light` / `-dark`).
+    func testReadmeShowcasePhone() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("an iPhone tour") }
+
+        // 1. Launch on Home, open Settings, sign in cleanly, capture Settings + Appearance + Home.
+        var app = launchShowcase(session: nil, pending: false, freshAccount: true)
+        _ = app.descendants(matching: .any)["home.heatmap"].firstMatch.waitForExistence(timeout: 20)
+        openShowcaseSettings(in: app)
+        ensureShowcaseSignedIn(in: app)
+        shoot("settings\(shotSuffix)", settle: 1.2)
+
+        let appearance = app.buttons["settings.topic.appearance"]
+        if settled(appearance) {
+            appearance.tap()
+            _ = app.descendants(matching: .any)["settings.page.appearance"].firstMatch
+                .waitForExistence(timeout: 8)
+            shoot("appearance\(shotSuffix)", settle: 1.6)
+        }
+
+        let done = app.buttons["settings.done"]
+        if settled(done) { done.tap() }
+        // Close sidebar if it stayed open behind settings.
+        let dismiss = app.buttons["shell.dismissSidebar"]
+        if dismiss.waitForExistence(timeout: 2), dismiss.isHittable {
+            dismiss.tap()
+        }
+        _ = app.descendants(matching: .any)["home.heatmap"].firstMatch.waitForExistence(timeout: 10)
+        shoot("home\(shotSuffix)", settle: 2.0)
+
+        // 2. Main rich conversation + Liquid Glass sidebar + delivered file preview + composer morph.
+        app.terminate()
+        app = launchShowcase(session: "session-mock-0001", pending: false)
+        _ = app.textViews["composer.field"].waitForExistence(timeout: 20)
+        let deliverable = app.buttons.matching(
+            NSPredicate(format: "identifier ENDSWITH '.deliverable.0'"),
+        ).firstMatch
+        _ = deliverable.waitForExistence(timeout: 12)
+        shoot("conversation\(shotSuffix)", settle: 2.2)
+
+        // Sidebar with tucked conversation card on the right.
+        if settled(app.buttons["shell.sidebarToggle"]) {
+            app.buttons["shell.sidebarToggle"].tap()
+            Thread.sleep(forTimeInterval: 0.9)
+            shoot("sidebar\(shotSuffix)", settle: 1.0)
+            if settled(app.buttons["shell.dismissSidebar"]) {
+                app.buttons["shell.dismissSidebar"].tap()
+                Thread.sleep(forTimeInterval: 0.7)
+            }
+        }
+
+        // Delivered Markdown file preview sheet.
+        if settled(deliverable) {
+            deliverable.tap()
+            _ = app.descendants(matching: .any)["preview.markdown"].firstMatch
+                .waitForExistence(timeout: 10)
+            shoot("preview\(shotSuffix)", settle: 1.5)
+            if settled(app.buttons["preview.close"]) {
+                app.buttons["preview.close"].tap()
+                Thread.sleep(forTimeInterval: 0.7)
+            }
+        }
+
+        // Active composer floating rail + in-place Liquid Glass Model/Effort morph card.
+        let field = app.textViews["composer.field"]
+        if settled(field) {
+            field.tap()
+            Thread.sleep(forTimeInterval: 1.0)
+            let modelChip = app.buttons["composer.model"]
+            if settled(modelChip) {
+                modelChip.tap()
+                shoot("composer-morph\(shotSuffix)", settle: 1.2)
+            }
+        }
+
+        // 3. Docked interactive approval above the Liquid Glass composer.
+        app.terminate()
+        app = launchShowcase(session: "session-mock-0001", pending: true)
+        _ = app.textViews["composer.field"].waitForExistence(timeout: 20)
+        shoot("approval\(shotSuffix)", settle: 2.5)
+        app.terminate()
+    }
+
+    /// Captures the landscape multi-pane Apple Design README showcase on iPad.
+    func testReadmeShowcasePad() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("an iPad tour") }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        Thread.sleep(forTimeInterval: 0.5)
+
+        var app = launchShowcase(session: "session-mock-0001", pending: false)
+        _ = app.textViews["composer.field"].waitForExistence(timeout: 20)
+        // Ensure signed in so avatar + balance + workspaces look complete.
+        let gear = app.buttons["sidebar.settings"]
+        if settled(gear) {
+            gear.tap()
+            let openItem = app.buttons["sidebar.settings.open"]
+            if openItem.waitForExistence(timeout: 2.5), openItem.isHittable {
+                openItem.tap()
+            }
+            if app.buttons["settings.done"].waitForExistence(timeout: 6) {
+                ensureShowcaseSignedIn(in: app)
+                app.buttons["settings.done"].tap()
+                Thread.sleep(forTimeInterval: 0.8)
+            }
+        }
+        // Relaunch cleanly into the session so sidebar + conversation + turn index settle cleanly.
+        app.terminate()
+        app = launchShowcase(session: "session-mock-0001", pending: false)
+        _ = app.textViews["composer.field"].waitForExistence(timeout: 20)
+        let toggle = app.buttons["shell.turnIndexToggle"]
+        if settled(toggle) {
+            toggle.tap()
+        }
+        shoot("ipad\(shotSuffix)", settle: 2.2)
+        app.terminate()
+    }
 
 }

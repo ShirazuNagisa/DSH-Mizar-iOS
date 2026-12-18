@@ -1,7 +1,7 @@
 {
   "version": 1,
   "uiTestDir": "DSH-MizarUITests",
-  "expectedUiTests": 156,
+  "expectedUiTests": 158,
   "impactMap": "test/impact-map.json",
   "unitCommand": "scripts/swift.sh test",
   "forceFull": [
@@ -31,6 +31,7 @@
     "README.md",
     "AGENTS.md",
     "docs/**",
+    "media/**",
     "**/*.md",
     "LICENSE",
     "LICENSE-EXCEPTION",
