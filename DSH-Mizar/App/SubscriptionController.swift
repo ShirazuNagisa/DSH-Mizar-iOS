@@ -115,9 +115,12 @@ struct StoreKitSubscriptionStore: SubscriptionStore {
         }
         switch try await product.purchase(options: options) {
         case .success(let verification):
+            // The server verifies Apple's signature against the pinned root
+            // certificates, so it needs the signed JWS — not the decoded
+            // transaction JSON, which carries no signature.
+            let signed = verification.jwsRepresentation
             switch verification {
             case .verified(let transaction):
-                let signed = Self.signed(transaction)
                 // Finished even when the relay will sync later: an unfinished
                 // transaction is redelivered on every launch, and the server is
                 // idempotent by transaction id.
@@ -149,7 +152,7 @@ struct StoreKitSubscriptionStore: SubscriptionStore {
             // buys a pointless round trip.
             if transaction.revocationDate != nil { continue }
             if let expiry = transaction.expirationDate, expiry <= Date() { continue }
-            out.append(Self.signed(transaction))
+            out.append(result.jwsRepresentation)
         }
         return out
     }
@@ -159,9 +162,8 @@ struct StoreKitSubscriptionStore: SubscriptionStore {
             let task = Task {
                 for await result in Transaction.updates {
                     guard case .verified(let transaction) = result else { continue }
-                    if transaction.productID == productId,
-                       let signed = Self.signedData(transaction) {
-                        continuation.yield(signed)
+                    if transaction.productID == productId {
+                        continuation.yield(result.jwsRepresentation)
                     }
                     // Every update is finished, including another product's:
                     // an unfinished one is redelivered forever.
@@ -171,15 +173,6 @@ struct StoreKitSubscriptionStore: SubscriptionStore {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
-    }
-
-    /// A transaction as the JWS string the relay verifies.
-    private static func signed(_ transaction: Transaction) -> String {
-        signedData(transaction) ?? ""
-    }
-
-    private static func signedData(_ transaction: Transaction) -> String? {
-        String(data: transaction.jsonRepresentation, encoding: .utf8)
     }
 }
 
@@ -448,7 +441,11 @@ final class SubscriptionController {
         if applied {
             notice = String(localized: "Purchases restored.")
         } else {
-            lastError = String(localized: "The App Store subscription was found, but the account server could not be reached. Try again later.")
+            // Keep the server's actual failure (unverifiable receipt, account
+            // mismatch, unreachable network, ...) instead of collapsing every
+            // rejection into "could not be reached".
+            lastError = account.lastError
+                ?? String(localized: "The App Store subscription was found, but the account server could not be reached. Try again later.")
         }
         return applied
     }

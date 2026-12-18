@@ -26,4 +26,15 @@ final class AccountWiringTests: XCTestCase {
             in: "DSH-Mizar/App/AccountController.swift",
         )
     }
+
+    /// The account server verifies Apple's signature over the transaction JWS.
+    /// `Transaction.jsonRepresentation` is only the decoded payload JSON and
+    /// carries no signature, so sending it makes every purchase and restore fail
+    /// verification (APPSTORE_TOKEN_INVALID) and never grants the paid plan.
+    func testSubscriptionStoreSendsTheSignedJWS() throws {
+        let source = try AppSourceContract.text(at: "DSH-Mizar/App/SubscriptionController.swift")
+        XCTAssertTrue(source.contains("verification.jwsRepresentation"))
+        XCTAssertTrue(source.contains("result.jwsRepresentation"))
+        XCTAssertFalse(source.contains("transaction.jsonRepresentation"))
+    }
 }

@@ -421,7 +421,8 @@ public struct AccountClient: Sendable {
     ///
     /// - Parameters:
     ///   - token: the bearer token.
-    ///   - signedTransaction: the JWS from `Transaction.jsonRepresentation`.
+    ///   - signedTransaction: the JWS from `VerificationResult.jwsRepresentation`
+    ///     (the signed transaction, not the decoded `Transaction.jsonRepresentation`).
     /// - Returns: the updated profile.
     public func appStoreTransaction(token: String, signedTransaction: String) async throws -> AccountUser {
         try await post(
