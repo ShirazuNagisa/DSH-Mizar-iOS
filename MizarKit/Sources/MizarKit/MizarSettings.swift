@@ -250,6 +250,229 @@ extension NotificationPreferences: Codable {
     }
 }
 
+// MARK: - Appearance
+
+/// Which appearance the app draws in.
+public enum AppearanceTheme: String, CaseIterable, Identifiable, Sendable, Codable, Hashable {
+    /// Follow the system. The default, and what every build before this one did.
+    case system
+    case light
+    case dark
+
+    public var id: String { rawValue }
+}
+
+/// Which accent tint the app uses.
+public enum AccentTint: String, CaseIterable, Identifiable, Sendable, Codable, Hashable {
+    /// The asset catalogue's own accent. Leaving it untouched keeps the default
+    /// look identical to every build before this one.
+    case mizar
+    case indigo
+    case emerald
+    case coral
+    case graphite
+
+    public var id: String { rawValue }
+}
+
+/// How large reading text is drawn.
+public enum ReadingTextScale: String, CaseIterable, Identifiable, Sendable, Codable, Hashable {
+    case compact
+    case standard
+    case comfortable
+
+    public var id: String { rawValue }
+
+    /// The multiplier applied to reading font sizes. `standard` is exactly 1,
+    /// so the default drawing is byte-for-byte the same as before.
+    public var scaleFactor: Double {
+        switch self {
+        case .compact: 0.92
+        case .standard: 1.0
+        case .comfortable: 1.12
+        }
+    }
+}
+
+// MARK: - Per-agent notifications
+
+/// Which agents may send notifications.
+///
+/// Stored as the set that is *muted*, not the set that is enabled: an agent
+/// this build has never heard of has no entry, and an absent entry means "show
+/// it". A future agent therefore defaults on rather than shipping silently off.
+public struct AgentNotificationPreferences: Equatable, Sendable, Codable, Hashable {
+    /// The muted engine raw values, normalised lowercase and trimmed.
+    private var muted: Set<String>
+
+    /// Every agent enabled. What a fresh install has.
+    public static let allEnabled = AgentNotificationPreferences()
+
+    /// Build a preference set from the engines that are muted.
+    public init(muted: Set<String> = []) {
+        self.muted = Set(
+            muted
+                .map { Self.normalize($0) }
+                .filter { !$0.isEmpty },
+        )
+    }
+
+    private static func normalize(_ engine: String) -> String {
+        engine.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// Whether a notification from this agent should be shown.
+    public func isEnabled(for engine: String) -> Bool {
+        !muted.contains(Self.normalize(engine))
+    }
+
+    /// Mute or unmute one agent.
+    public mutating func set(_ enabled: Bool, for engine: String) {
+        let key = Self.normalize(engine)
+        guard !key.isEmpty else { return }
+        if enabled { muted.remove(key) } else { muted.insert(key) }
+    }
+
+    /// The agents currently muted, for a log line or a diagnosis.
+    public var mutedEngines: Set<String> { muted }
+
+    /// Work out which agent a push came from.
+    ///
+    /// Preferences an explicit `engine` in the payload, then a `sessionId` whose
+    /// prefix names a known engine, and falls back to `dsh` -- the host's own
+    /// default.
+    public static func extractEngine(sessionId: String?, explicitEngine: String?) -> String {
+        if let explicitEngine {
+            let trimmed = explicitEngine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed.lowercased() }
+        }
+        if let sessionId {
+            let trimmed = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let colon = trimmed.firstIndex(of: ":") {
+                let prefix = trimmed[..<colon]
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+                if ["claude", "codex", "opencode", "grok", "dsh"].contains(prefix) {
+                    return prefix
+                }
+            }
+        }
+        return "dsh"
+    }
+
+    private struct CodingKeys: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    /// Written as a sorted array of muted engine names.
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(muted.sorted())
+    }
+
+    /// Reads a sorted array of muted engine names, or an object with a `muted`
+    /// key for a file written by an earlier draft.
+    public init(from decoder: any Decoder) throws {
+        if let container = try? decoder.singleValueContainer(),
+           let names = try? container.decode([String].self) {
+            self.init(muted: Set(names))
+            return
+        }
+        let keyed = try decoder.container(keyedBy: CodingKeys.self)
+        let names = try keyed.decodeIfPresent([String].self, forKey: CodingKeys(stringValue: "muted")!) ?? []
+        self.init(muted: Set(names))
+    }
+}
+
+// MARK: - Notification content filter
+
+/// How notification content is filtered before it is presented.
+public enum NotificationContentFilterMode: String, CaseIterable, Identifiable, Sendable, Codable, Hashable {
+    /// Show everything. The default, and the existing behaviour.
+    case all
+    /// Hide anything that looks like it carries a credential.
+    case hideSensitive
+    /// Hide anything containing one of the operator's muted keywords.
+    case mutedKeywords
+
+    public var id: String { rawValue }
+}
+
+/// What the content filter does.
+public struct NotificationContentFilter: Equatable, Sendable, Codable, Hashable {
+    /// Which rule to apply.
+    public var mode: NotificationContentFilterMode
+    /// Words that suppress a notification in `.mutedKeywords` mode.
+    public var mutedKeywords: [String]
+
+    /// Show everything. What a fresh install has.
+    public static let allowAll = NotificationContentFilter()
+
+    /// Substrings that suggest a notification carries a credential.
+    public static let sensitivePatterns: [String] = [
+        "token", "secret", "password", "api_key", "apikey",
+        "bearer ", "sk-", "-----begin",
+    ]
+
+    public init(
+        mode: NotificationContentFilterMode = .all,
+        mutedKeywords: [String] = [],
+    ) {
+        self.mode = mode
+        self.mutedKeywords = mutedKeywords
+    }
+
+    /// Whether a notification with this title and body should be presented.
+    public func shouldPresent(title: String, body: String) -> Bool {
+        let haystack = "\(title)\n\(body)".lowercased()
+        switch mode {
+        case .all:
+            return true
+        case .hideSensitive:
+            return !Self.sensitivePatterns.contains { haystack.contains($0) }
+        case .mutedKeywords:
+            for keyword in mutedKeywords {
+                let needle = keyword.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !needle.isEmpty else { continue }
+                if haystack.contains(needle) { return false }
+            }
+            return true
+        }
+    }
+
+    /// Add a keyword, trimming and ignoring empty or case-insensitive
+    /// duplicates.
+    public mutating func addKeyword(_ raw: String) {
+        let keyword = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else { return }
+        let lowered = keyword.lowercased()
+        guard !mutedKeywords.contains(where: { $0.lowercased() == lowered }) else { return }
+        mutedKeywords.append(keyword)
+    }
+
+    /// Remove a keyword, matching case-insensitively.
+    public mutating func removeKeyword(_ keyword: String) {
+        let needle = keyword.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return }
+        mutedKeywords.removeAll { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == needle }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case mode
+        case mutedKeywords
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let mode = try container.decodeIfPresent(NotificationContentFilterMode.self, forKey: .mode) ?? .all
+        let keywords = try container.decodeIfPresent([String].self, forKey: .mutedKeywords) ?? []
+        self.init(mode: mode, mutedKeywords: keywords)
+    }
+}
+
 // MARK: - Where it is remembered
 
 /// Somewhere a `Bool` can be kept.
@@ -432,6 +655,43 @@ public struct MizarSettings: Equatable, Sendable, Codable {
     /// The self-hosted relay's PIN, empty when it does not require one.
     public var selfHostedPin: String
 
+    // MARK: Appearance and reading
+
+    /// Which appearance the app draws in. Defaults to following the system.
+    public var appearanceTheme: AppearanceTheme
+    /// Which accent tint the app uses. Defaults to the asset's own accent.
+    public var accentTint: AccentTint
+    /// How large reading text is drawn. Defaults to standard.
+    public var readingScale: ReadingTextScale
+    /// Whether a finished turn's process starts unfolded. Defaults to folded.
+    public var expandThinkingByDefault: Bool
+    /// Whether code blocks wrap instead of scrolling sideways. Defaults to the
+    /// existing horizontal scroll.
+    public var wrapCodeBlocks: Bool
+    /// Whether a live answer reveals itself character by character. Defaults
+    /// to the existing typewriter.
+    public var typewriterStreaming: Bool
+
+    // MARK: Composer and interaction
+
+    /// Whether holding the resting composer starts dictation. Defaults on.
+    public var holdToDictateEnabled: Bool
+    /// Whether a finished dictation transcript is sent without a tap on send.
+    public var dictationAutoSend: Bool
+    /// Whether dragging the conversation dismisses the keyboard. Defaults on.
+    public var scrollDismissesKeyboard: Bool
+    /// Whether opening a live session puts the keyboard in the composer.
+    public var autoFocusComposerOnOpen: Bool
+    /// Whether a horizontal swipe from the resting closed shell opens a drawer.
+    public var swipeToOpenDrawers: Bool
+
+    // MARK: Notifications
+
+    /// Which agents may send notifications.
+    public var agentNotifications: AgentNotificationPreferences
+    /// Which content is filtered out of notifications.
+    public var notificationContentFilter: NotificationContentFilter
+
     /// Everything at its default: notifications on, live activity on, the local
     /// network looked for only when the operator asks for it, the punched
     /// route off until it has a success rate, a send into a running turn
@@ -446,6 +706,19 @@ public struct MizarSettings: Equatable, Sendable, Codable {
         serverMode: ServerMode = .official,
         selfHostedOrigin: String = "",
         selfHostedPin: String = "",
+        appearanceTheme: AppearanceTheme = .system,
+        accentTint: AccentTint = .mizar,
+        readingScale: ReadingTextScale = .standard,
+        expandThinkingByDefault: Bool = false,
+        wrapCodeBlocks: Bool = false,
+        typewriterStreaming: Bool = true,
+        holdToDictateEnabled: Bool = true,
+        dictationAutoSend: Bool = false,
+        scrollDismissesKeyboard: Bool = true,
+        autoFocusComposerOnOpen: Bool = false,
+        swipeToOpenDrawers: Bool = true,
+        agentNotifications: AgentNotificationPreferences = .allEnabled,
+        notificationContentFilter: NotificationContentFilter = .allowAll,
     ) {
         self.liveActivitiesEnabled = liveActivitiesEnabled
         self.notifications = notifications
@@ -456,6 +729,19 @@ public struct MizarSettings: Equatable, Sendable, Codable {
         self.serverMode = serverMode
         self.selfHostedOrigin = selfHostedOrigin
         self.selfHostedPin = selfHostedPin
+        self.appearanceTheme = appearanceTheme
+        self.accentTint = accentTint
+        self.readingScale = readingScale
+        self.expandThinkingByDefault = expandThinkingByDefault
+        self.wrapCodeBlocks = wrapCodeBlocks
+        self.typewriterStreaming = typewriterStreaming
+        self.holdToDictateEnabled = holdToDictateEnabled
+        self.dictationAutoSend = dictationAutoSend
+        self.scrollDismissesKeyboard = scrollDismissesKeyboard
+        self.autoFocusComposerOnOpen = autoFocusComposerOnOpen
+        self.swipeToOpenDrawers = swipeToOpenDrawers
+        self.agentNotifications = agentNotifications
+        self.notificationContentFilter = notificationContentFilter
     }
 
     /// The server choice as one value.
@@ -503,6 +789,35 @@ public struct MizarSettings: Equatable, Sendable, Codable {
 
     /// The key the self-hosted server PIN is stored under.
     public static let selfHostedPinKey = "mizar.settings.selfHostedPin"
+
+    /// Storage key for ``appearanceTheme``.
+    public static let appearanceThemeKey = "mizar.settings.appearanceTheme"
+    /// Storage key for ``accentTint``.
+    public static let accentTintKey = "mizar.settings.accentTint"
+    /// Storage key for ``readingScale``.
+    public static let readingScaleKey = "mizar.settings.readingScale"
+    /// Storage key for ``expandThinkingByDefault``.
+    public static let expandThinkingKey = "mizar.settings.expandThinking"
+    /// Storage key for ``wrapCodeBlocks``.
+    public static let wrapCodeBlocksKey = "mizar.settings.wrapCodeBlocks"
+    /// Storage key for ``typewriterStreaming``.
+    public static let typewriterStreamingKey = "mizar.settings.typewriterStreaming"
+    /// Storage key for ``holdToDictateEnabled``.
+    public static let holdToDictateKey = "mizar.settings.holdToDictate"
+    /// Storage key for ``dictationAutoSend``.
+    public static let dictationAutoSendKey = "mizar.settings.dictationAutoSend"
+    /// Storage key for ``scrollDismissesKeyboard``.
+    public static let scrollDismissesKeyboardKey = "mizar.settings.scrollDismissesKeyboard"
+    /// Storage key for ``autoFocusComposerOnOpen``.
+    public static let autoFocusComposerKey = "mizar.settings.autoFocusComposer"
+    /// Storage key for ``swipeToOpenDrawers``.
+    public static let swipeToOpenDrawersKey = "mizar.settings.swipeToOpenDrawers"
+    /// Storage key for the muted agents, as a JSON-encoded string array.
+    public static let agentNotificationMutedKey = "mizar.settings.agentNotifications.muted"
+    /// Storage key for the content filter mode.
+    public static let notificationFilterModeKey = "mizar.settings.notificationFilter.mode"
+    /// Storage key for the muted keywords, as a JSON-encoded string array.
+    public static let notificationFilterKeywordsKey = "mizar.settings.notificationFilter.keywords"
 
     /// The key one notification kind is stored under.
     /// - Parameter kind: the kind.
@@ -557,6 +872,28 @@ public struct MizarSettings: Equatable, Sendable, Codable {
                 .trimmingCharacters(in: .whitespacesAndNewlines),
             selfHostedPin: (storage.string(forKey: selfHostedPinKey) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines),
+            appearanceTheme: AppearanceTheme(
+                rawValue: storage.string(forKey: appearanceThemeKey) ?? "",
+            ) ?? .system,
+            accentTint: AccentTint(rawValue: storage.string(forKey: accentTintKey) ?? "") ?? .mizar,
+            readingScale: ReadingTextScale(rawValue: storage.string(forKey: readingScaleKey) ?? "") ?? .standard,
+            expandThinkingByDefault: storage.bool(forKey: expandThinkingKey) ?? false,
+            wrapCodeBlocks: storage.bool(forKey: wrapCodeBlocksKey) ?? false,
+            typewriterStreaming: storage.bool(forKey: typewriterStreamingKey) ?? true,
+            holdToDictateEnabled: storage.bool(forKey: holdToDictateKey) ?? true,
+            dictationAutoSend: storage.bool(forKey: dictationAutoSendKey) ?? false,
+            scrollDismissesKeyboard: storage.bool(forKey: scrollDismissesKeyboardKey) ?? true,
+            autoFocusComposerOnOpen: storage.bool(forKey: autoFocusComposerKey) ?? false,
+            swipeToOpenDrawers: storage.bool(forKey: swipeToOpenDrawersKey) ?? true,
+            agentNotifications: AgentNotificationPreferences(
+                muted: Set(Self.decodeStrings(storage.string(forKey: agentNotificationMutedKey))),
+            ),
+            notificationContentFilter: NotificationContentFilter(
+                mode: NotificationContentFilterMode(
+                    rawValue: storage.string(forKey: notificationFilterModeKey) ?? "",
+                ) ?? .all,
+                mutedKeywords: Self.decodeStrings(storage.string(forKey: notificationFilterKeywordsKey)),
+            ),
         )
     }
 
@@ -571,8 +908,113 @@ public struct MizarSettings: Equatable, Sendable, Codable {
         storage.set(serverMode.rawValue, forKey: Self.serverModeKey)
         storage.set(selfHostedOrigin, forKey: Self.selfHostedOriginKey)
         storage.set(selfHostedPin, forKey: Self.selfHostedPinKey)
+        storage.set(appearanceTheme.rawValue, forKey: Self.appearanceThemeKey)
+        storage.set(accentTint.rawValue, forKey: Self.accentTintKey)
+        storage.set(readingScale.rawValue, forKey: Self.readingScaleKey)
+        storage.set(expandThinkingByDefault, forKey: Self.expandThinkingKey)
+        storage.set(wrapCodeBlocks, forKey: Self.wrapCodeBlocksKey)
+        storage.set(typewriterStreaming, forKey: Self.typewriterStreamingKey)
+        storage.set(holdToDictateEnabled, forKey: Self.holdToDictateKey)
+        storage.set(dictationAutoSend, forKey: Self.dictationAutoSendKey)
+        storage.set(scrollDismissesKeyboard, forKey: Self.scrollDismissesKeyboardKey)
+        storage.set(autoFocusComposerOnOpen, forKey: Self.autoFocusComposerKey)
+        storage.set(swipeToOpenDrawers, forKey: Self.swipeToOpenDrawersKey)
+        storage.set(
+            Self.encodeStrings(agentNotifications.mutedEngines.sorted()),
+            forKey: Self.agentNotificationMutedKey,
+        )
+        storage.set(notificationContentFilter.mode.rawValue, forKey: Self.notificationFilterModeKey)
+        storage.set(
+            Self.encodeStrings(notificationContentFilter.mutedKeywords),
+            forKey: Self.notificationFilterKeywordsKey,
+        )
         for kind in NotificationKind.allCases {
             storage.set(notifications.isEnabled(kind), forKey: Self.notificationsKey(kind))
         }
+    }
+
+    /// JSON-encode a string array for storage, where the storage protocol only
+    /// carries booleans and strings.
+    private static func encodeStrings(_ values: [String]) -> String {
+        guard let data = try? JSONEncoder().encode(values),
+              let text = String(data: data, encoding: .utf8)
+        else { return "[]" }
+        return text
+    }
+
+    /// Decode a JSON string array written by ``encodeStrings(_:)``. Anything
+    /// unreadable reads as an empty array, which is the all-enabled default.
+    private static func decodeStrings(_ raw: String?) -> [String] {
+        guard let raw, let data = raw.data(using: .utf8),
+              let values = try? JSONDecoder().decode([String].self, from: data)
+        else { return [] }
+        return values
+    }
+
+    /// Which notification kinds the host should be told to skip for this agent.
+    ///
+    /// An agent the operator muted suppresses every kind; otherwise the
+    /// operator's per-kind switches decide.
+    public func effectiveMutedKinds(for engine: String?) -> [String] {
+        if let engine, !agentNotifications.isEnabled(for: engine) {
+            return ["approval", "question", "turn_end"]
+        }
+        return notifications.mutedKinds
+    }
+
+    /// Whether a notification should be presented at all.
+    ///
+    /// The kind switch, the per-agent switch and the content filter all have to
+    /// agree. An unknown kind is shown, the same rule ``NotificationKind``
+    /// states.
+    public func shouldPresentNotification(
+        kind: NotificationKind?,
+        engine: String,
+        title: String,
+        body: String,
+    ) -> Bool {
+        (kind.map(notifications.isEnabled) ?? true)
+            && agentNotifications.isEnabled(for: engine)
+            && notificationContentFilter.shouldPresent(title: title, body: body)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case liveActivitiesEnabled, notifications, localNetworkFirst, directConnection
+        case guidedSendByDefault, enhanceWithDesktopModel
+        case serverMode, selfHostedOrigin, selfHostedPin
+        case appearanceTheme, accentTint, readingScale
+        case expandThinkingByDefault, wrapCodeBlocks, typewriterStreaming
+        case holdToDictateEnabled, dictationAutoSend, scrollDismissesKeyboard
+        case autoFocusComposerOnOpen, swipeToOpenDrawers
+        case agentNotifications, notificationContentFilter
+    }
+
+    /// Reads every field, defaulting any absent one to the current behaviour.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            liveActivitiesEnabled: try container.decodeIfPresent(Bool.self, forKey: .liveActivitiesEnabled) ?? true,
+            notifications: try container.decodeIfPresent(NotificationPreferences.self, forKey: .notifications) ?? .allEnabled,
+            localNetworkFirst: try container.decodeIfPresent(Bool.self, forKey: .localNetworkFirst) ?? false,
+            directConnection: try container.decodeIfPresent(Bool.self, forKey: .directConnection) ?? false,
+            guidedSendByDefault: try container.decodeIfPresent(Bool.self, forKey: .guidedSendByDefault) ?? false,
+            enhanceWithDesktopModel: try container.decodeIfPresent(Bool.self, forKey: .enhanceWithDesktopModel) ?? false,
+            serverMode: try container.decodeIfPresent(ServerMode.self, forKey: .serverMode) ?? .official,
+            selfHostedOrigin: try container.decodeIfPresent(String.self, forKey: .selfHostedOrigin) ?? "",
+            selfHostedPin: try container.decodeIfPresent(String.self, forKey: .selfHostedPin) ?? "",
+            appearanceTheme: try container.decodeIfPresent(AppearanceTheme.self, forKey: .appearanceTheme) ?? .system,
+            accentTint: try container.decodeIfPresent(AccentTint.self, forKey: .accentTint) ?? .mizar,
+            readingScale: try container.decodeIfPresent(ReadingTextScale.self, forKey: .readingScale) ?? .standard,
+            expandThinkingByDefault: try container.decodeIfPresent(Bool.self, forKey: .expandThinkingByDefault) ?? false,
+            wrapCodeBlocks: try container.decodeIfPresent(Bool.self, forKey: .wrapCodeBlocks) ?? false,
+            typewriterStreaming: try container.decodeIfPresent(Bool.self, forKey: .typewriterStreaming) ?? true,
+            holdToDictateEnabled: try container.decodeIfPresent(Bool.self, forKey: .holdToDictateEnabled) ?? true,
+            dictationAutoSend: try container.decodeIfPresent(Bool.self, forKey: .dictationAutoSend) ?? false,
+            scrollDismissesKeyboard: try container.decodeIfPresent(Bool.self, forKey: .scrollDismissesKeyboard) ?? true,
+            autoFocusComposerOnOpen: try container.decodeIfPresent(Bool.self, forKey: .autoFocusComposerOnOpen) ?? false,
+            swipeToOpenDrawers: try container.decodeIfPresent(Bool.self, forKey: .swipeToOpenDrawers) ?? true,
+            agentNotifications: try container.decodeIfPresent(AgentNotificationPreferences.self, forKey: .agentNotifications) ?? .allEnabled,
+            notificationContentFilter: try container.decodeIfPresent(NotificationContentFilter.self, forKey: .notificationContentFilter) ?? .allowAll,
+        )
     }
 }
