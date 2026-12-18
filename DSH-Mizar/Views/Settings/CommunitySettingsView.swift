@@ -23,14 +23,11 @@ struct CommunitySettingsView: View {
     /// Whether a tap on the QQ row had to fall back to copying the group
     /// number, because this phone has no QQ to open.
     @State private var qqNumberCopied = false
-    @AppStorage(ComposerStyle.storageKey) private var designStyle: ComposerStyle = .appleDesign
 
     var body: some View {
         SettingsPage(title: "Community", onDone: onDone) {
             List {
-                if designStyle == .appleDesign {
-                    SettingsFeatureHeader(topic: .community)
-                }
+                SettingsFeatureHeader(topic: .community)
                 Section {
                     Button {
                         openWebsite()
@@ -73,6 +70,7 @@ struct CommunitySettingsView: View {
                     SettingsSectionHeader("Community")
                 }
             }
+            .appleSettingsListStyle(enabled: true)
         }
     }
 

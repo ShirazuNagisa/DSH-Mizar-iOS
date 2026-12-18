@@ -4,16 +4,14 @@
 //
 //  The settings sheet: a directory of shelves, one page behind each of them.
 //
-//  Two drawings share this file, and the Appearance shelf picks which one is
-//  on screen. Apple Design is the system's own Settings page: a large title,
-//  a search field, an account card, and four groups of colour-badged rows.
-//  Classic is the directory this app shipped before that pass: the icon
-//  header, one accent-coloured list, and a summary under every title.
-//  Appearance is the first row of both, so the operator can always get back.
+//  Settings always draws the Apple Design directory: the system's own
+//  Settings page with a large title, a bottom Liquid Glass search capsule, an
+//  account card, and four groups of colour-badged rows. The interface-style
+//  choice applies only to the conversation view and the left sidebar.
 //
-//  The account row stays on the front page in both drawings, because "who is
-//  signed in, and what plan is that" is not a preference. A self-hosted
-//  server has no account service, so the card is absent there.
+//  The account row stays on the front page, because "who is signed in, and
+//  what plan is that" is not a preference. A self-hosted server has no
+//  account service, so the card is absent there.
 //
 
 import MizarKit
@@ -39,13 +37,7 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            Group {
-                if designStyle == .appleDesign {
-                    appleDirectory
-                } else {
-                    classicDirectory
-                }
-            }
+            appleDirectory
             .navigationDestination(for: SettingsTopic.self) { topic in
                 topic.page(onDone: onDone, animationToken: animationToken)
             }
@@ -84,21 +76,21 @@ struct SettingsView: View {
                 }
             }
         }
+        .appleSettingsListStyle(enabled: true)
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.large)
         .scrollDismissesKeyboard(.interactively)
         .safeAreaBar(edge: .bottom, spacing: 0) {
             appleSearchBar
         }
-        .scrollEdgeEffectStyle(.soft, for: .bottom)
         .toolbar { doneToolbar }
     }
 
     /// The system Settings search field, floated at the bottom in Liquid Glass
     /// so it rises with the keyboard instead of sitting above the content.
     private var appleSearchBar: some View {
-        GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 8) {
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
                 searchField
                 if searchFocused || !query.isEmpty {
                     Button {
@@ -109,10 +101,11 @@ struct SettingsView: View {
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 16, weight: .semibold))
-                            .frame(width: 44, height: 44)
+                            .frame(width: 48, height: 48)
                             .contentShape(.circle)
                     }
                     .buttonStyle(.plain)
+                    .frame(width: 48, height: 48)
                     .liquidSurface(in: Circle(), interactive: true)
                     .accessibilityLabel(Text("Cancel search"))
                     .accessibilityIdentifier("settings.search.cancel")
@@ -121,14 +114,15 @@ struct SettingsView: View {
             }
             .animation(Motion.pick(.mizarSnappy), value: searchFocused || !query.isEmpty)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 20)
+        .padding(.top, 6)
+        .padding(.bottom, 10)
     }
 
     private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             TextField("Search settings", text: $query)
@@ -154,8 +148,8 @@ struct SettingsView: View {
                 .transition(.scale(scale: 0.8).combined(with: .opacity))
             }
         }
-        .padding(.horizontal, 14)
-        .frame(height: 44)
+        .padding(.horizontal, 16)
+        .frame(height: 48)
         .liquidCapsule(interactive: true)
         .animation(Motion.pick(.mizarSnappy), value: query.isEmpty)
     }
@@ -193,90 +187,6 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Classic
-
-    /// The directory as it was: icon, account, one section of titled rows.
-    private var classicDirectory: some View {
-        List {
-            classicHeader
-            if !model.isSelfHosted {
-                classicAccountSection
-            }
-            Section {
-                ForEach(SettingsTopic.allCases) { topic in
-                    NavigationLink(value: topic) {
-                        SettingsTopicRow(topic: topic)
-                    }
-                    .accessibilityIdentifier("settings.topic.\(topic.rawValue)")
-                }
-            }
-        }
-        .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                Text("Settings")
-                    .font(.headline)
-                    .foregroundStyle(Theme.accentText)
-            }
-            doneToolbar
-        }
-    }
-
-    /// What this is, before what it does: the icon, the name, the pairing.
-    private var classicHeader: some View {
-        Section {
-            HStack(spacing: 16) {
-                MizarIconTile(size: 64, motion: .assembling, animationToken: animationToken)
-                    .shadow(color: Theme.navy.opacity(0.22), radius: 8, y: 3)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: "DSH-Mizar")
-                        .font(.title2.weight(.bold))
-                        .foregroundStyle(Theme.accentText)
-                    Text(pairingLine)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            .padding(.vertical, 6)
-            .listRowBackground(Color.clear)
-        }
-    }
-
-    /// The account row Classic has always drawn, summary and all.
-    private var classicAccountSection: some View {
-        Section {
-            NavigationLink {
-                AccountScreen(onDone: onDone)
-            } label: {
-                HStack(spacing: 14) {
-                    AccountAvatarView(user: model.account.user, image: model.account.customAvatar, size: 44)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(accountName)
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(Theme.accentText)
-                            .accessibilityIdentifier("settings.account.name")
-                        Text(accountPlanName)
-                            .font(.caption)
-                            .foregroundStyle(model.account.isPaid ? Theme.accentText : Color.secondary)
-                            .accessibilityIdentifier("settings.account.plan")
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-            .accessibilityIdentifier("settings.account")
-        } header: {
-            SettingsSectionHeader("Account")
-        } footer: {
-            if !model.account.isLoggedIn {
-                Text("A Mizar account is required to use the app. It keeps every relay session attributable to one person.")
-            } else if let notice = model.account.noticeMessage {
-                Text(verbatim: notice)
-            }
-        }
-    }
-
     // MARK: - Shared
 
     @ToolbarContentBuilder
@@ -284,7 +194,6 @@ struct SettingsView: View {
         if let onDone {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Done", action: onDone)
-                    .settingsAccentTint(enabled: designStyle == .classic)
                     .accessibilityIdentifier("settings.done")
             }
         }
@@ -302,13 +211,9 @@ struct SettingsView: View {
         model.account.isLoggedIn ? model.account.displayName : String(localized: "Not signed in")
     }
 
-    private var accountPlanName: String {
-        model.account.isPaid ? String(localized: "Paid account") : String(localized: "Free account")
-    }
-
     /// Plan and pairing on one line: "Paid account · Paired with MacBook Pro".
     private var accountSubtitle: String {
-        "\(accountPlanName) · \(pairingLine)"
+        "\((model.account.isPaid ? String(localized: "Paid account") : String(localized: "Free account"))) · \(pairingLine)"
     }
 
     private var pairingLine: String {

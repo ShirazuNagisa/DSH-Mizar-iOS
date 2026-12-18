@@ -278,4 +278,35 @@ struct SidebarMorphLayoutTests {
         #expect(menuSize.width <= 256 + 1)
         #expect(menuSize.height > 80)
     }
+
+    @Test
+    func collapseForPresentationClearsMorphImmediatelyAndDefersSheetWhenOpen() async throws {
+        let store = SidebarMorphStore()
+        var immediateRuns = 0
+        store.collapseForPresentation { immediateRuns += 1 }
+        #expect(immediateRuns == 1)
+
+        store.expandedKind = .settingsMenu
+        store.agentExpanded = true
+        var presented = false
+        store.collapseForPresentation { presented = true }
+
+        // Collapsed synchronously without running a competing morph-out animation;
+        // sheet presentation waits one frame so CoreAnimation commits the resting avatar first.
+        #expect(store.expandedKind == nil)
+        #expect(!store.agentExpanded)
+        #expect(!presented)
+
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(presented)
+
+        try AppSourceContract.expectFragments(
+            [
+                "onOpenAccount: { morph.collapseForPresentation { openAccountSheet() } }",
+                "onOpenSettings: { morph.collapseForPresentation { openSettingsSheet(topic: nil) } }",
+            ],
+            in: "DSH-Mizar/Views/Shell/Sidebar.swift",
+            describing: "settings menu sheet presentation avoids competing morph-out",
+        )
+    }
 }

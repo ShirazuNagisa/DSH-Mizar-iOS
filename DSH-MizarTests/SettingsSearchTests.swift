@@ -37,7 +37,12 @@ struct SettingsSearchTests {
         #expect(SettingsTopic.appearance.matches("apple"))
         #expect(SettingsTopic.appearance.matches("经典"))
         #expect(SettingsTopic.appearance.matches("液态玻璃"))
-        #expect(SettingsTopic.notifications.matches("触感"))
+        #expect(SettingsTopic.sending.matches("触感"))
+        #expect(SettingsTopic.sending.matches("haptics"))
+        #expect(SettingsTopic.sending.matches("手势"))
+        #expect(SettingsTopic.sending.matches("交互"))
+        #expect(!SettingsTopic.notifications.matches("触感"))
+        #expect(!SettingsTopic.notifications.matches("haptics"))
         #expect(SettingsTopic.sending.matches("排队"))
         #expect(SettingsTopic.server.matches("自建"))
         #expect(SettingsTopic.transfer.matches("局域网"))
@@ -105,15 +110,18 @@ struct SettingsSearchTests {
     func searchCapsuleIsAtTheBottom() throws {
         let source = try AppSourceContract.text(at: "DSH-Mizar/Views/Settings/SettingsView.swift")
         #expect(!source.contains(".searchable("))
+        #expect(!source.contains(".scrollEdgeEffectStyle(.soft, for: .bottom)"))
         try AppSourceContract.expectFragments(
             [
                 ".safeAreaBar(edge: .bottom, spacing: 0)",
-                ".scrollEdgeEffectStyle(.soft, for: .bottom)",
                 ".scrollDismissesKeyboard(.interactively)",
                 "TextField(\"Search settings\", text: $query)",
                 "magnifyingglass",
+                ".font(.system(size: 16, weight: .medium))",
                 "xmark.circle.fill",
                 ".liquidCapsule(interactive: true)",
+                ".frame(height: 48)",
+                ".padding(.horizontal, 16)",
                 "ContentUnavailableView.search(text: query)",
                 "settings.search.field",
                 "settings.search.clear",
@@ -121,7 +129,12 @@ struct SettingsSearchTests {
                 "Cancel search",
                 "@FocusState private var searchFocused: Bool",
                 ".focused($searchFocused)",
-                "GlassEffectContainer(spacing: 8)",
+                "GlassEffectContainer(spacing: 10)",
+                "HStack(spacing: 10)",
+                ".padding(.horizontal, 20)",
+                ".padding(.top, 6)",
+                ".padding(.bottom, 10)",
+                ".frame(width: 48, height: 48)",
                 ".liquidSurface(in: Circle(), interactive: true)",
                 "settings.topic.",
             ],

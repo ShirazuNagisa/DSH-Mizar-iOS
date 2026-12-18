@@ -71,6 +71,8 @@ struct DSHMizarApp: App {
                         Task { await model.pair(with: target, deviceName: AppModel.deviceName) }
                     }
             }
+            .preferredColorScheme(model.settings.values.appearanceTheme.colorScheme)
+            .modifier(AppearanceTintModifier(tint: model.settings.values.accentTint))
         }
     }
 }

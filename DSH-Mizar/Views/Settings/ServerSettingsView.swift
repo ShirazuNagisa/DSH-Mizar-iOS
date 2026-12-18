@@ -4,12 +4,9 @@
 //
 //  Which relay this phone talks to, and where a self-hosted one lives.
 //
-//  A switch is not an address change: the two servers have different features
-//  (an account, a plan and push on the official one; none of them on a
-//  self-hosted one), and a pairing's room exists on exactly one of them. So
-//  this page says both things before the operator saves, and the model keeps
-//  the account and the pairings while closing a connection that belonged to
-//  the server being left.
+//  Apple Settings-style single menu row: choosing the official server applies
+//  immediately, and a self-hosted choice applies automatically as soon as its
+//  address answers the probe. There is no separate Save button.
 //
 //  Verification is the guide's check, not a second rule: the same
 //  ``ServerProbe`` and the same PIN header. A self-hosted choice cannot be
@@ -36,7 +33,6 @@ struct ServerSettingsView: View {
     @State private var checkTask: Task<Void, Never>?
     /// What the last save said, until the page is left.
     @State private var notice: String?
-    @AppStorage(ComposerStyle.storageKey) private var designStyle: ComposerStyle = .appleDesign
 
     private enum ServerCheck: Equatable {
         case idle
@@ -48,32 +44,31 @@ struct ServerSettingsView: View {
     var body: some View {
         SettingsPage(title: "Server", onDone: onDone) {
             List {
-                if designStyle == .appleDesign {
-                    SettingsFeatureHeader(topic: .server)
-                }
-                currentSection
-                modeSection
+                SettingsFeatureHeader(topic: .server)
+                serverSection
                 if mode == .selfHosted {
                     addressSection
                 }
-                saveSection
             }
+            .appleSettingsListStyle(enabled: true)
         }
         .onAppear(perform: loadCurrentSelection)
+        .onChange(of: mode) { _, newMode in
+            handleModeChange(newMode)
+        }
     }
 
     // MARK: - Sections
 
-    /// What the app is using right now, as opposed to what is being edited.
-    private var currentSection: some View {
+    /// The one Apple Settings menu row: which server this phone talks to.
+    private var serverSection: some View {
         Section {
-            LabeledContent("Current server") {
-                Text(verbatim: model.isSelfHosted
-                    ? (model.selfHostedOrigin ?? String(localized: "Self-hosted server"))
-                    : String(localized: "Official server"))
-                    .foregroundStyle(designStyle == .appleDesign ? Color.secondary : Theme.accentText)
+            Picker("Select server", selection: $mode) {
+                Text("Official server").tag(ServerMode.official)
+                Text("Self-hosted server").tag(ServerMode.selfHosted)
             }
-            .accessibilityIdentifier("settings.server.current")
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("settings.server.mode")
 
             if let notice {
                 Text(verbatim: PublicErrorPresenter.message(
@@ -87,27 +82,12 @@ struct ServerSettingsView: View {
             }
         } header: {
             SettingsSectionHeader("Server")
-        }
-    }
-
-    /// The official/self-hosted choice, and what it changes.
-    private var modeSection: some View {
-        Section {
-            Picker("Server", selection: $mode) {
-                Text("Official server").tag(ServerMode.official)
-                Text("Self-hosted server").tag(ServerMode.selfHosted)
-            }
-            .pickerStyle(.inline)
-            .accessibilityIdentifier("settings.server.mode")
-        } header: {
-            SettingsSectionHeader("Server type")
         } footer: {
-            SettingsFootnote(
-                apple: "Switching keeps your account and pairings. Plans and push exist only on the official server.",
-                classic: String(
-                    localized: "Switching keeps your account and your pairings, but changes what is available: an official account, its plan and background push exist only on the official server.",
-                ),
-            )
+            if requiresRepair {
+                Text("Pair your computer again after switching servers.")
+            } else {
+                Text("Plans and push are official-server only.")
+            }
         }
     }
 
@@ -132,7 +112,7 @@ struct ServerSettingsView: View {
             } label: {
                 HStack(spacing: 8) {
                     if check == .checking { ProgressView().controlSize(.small) }
-                    Text(check == .checking ? "Verifying…" : "Verify connection")
+                    Text(check == .checking ? "Verifying…" : "Verify & Connect")
                 }
             }
             .disabled(origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || check == .checking)
@@ -142,27 +122,9 @@ struct ServerSettingsView: View {
         } header: {
             SettingsSectionHeader("Self-hosted server")
         } footer: {
-            Text("A domain or host:port. https:// is added when it is missing. The PIN is only sent to this server's computer list.")
-        }
-    }
-
-    /// The save button, and the sentence about re-pairing.
-    private var saveSection: some View {
-        Section {
-            Button {
-                save()
-            } label: {
-                Text("Save")
-                    .frame(maxWidth: .infinity)
-            }
-            .disabled(!canSave)
-            .accessibilityIdentifier("settings.server.save")
-        } footer: {
-            if requiresRepair {
-                Text(
-                    "The pairings on your phone belong to the server they were made through. After saving this switch, pair your computer again for the new server; the account and the old pairings are kept.",
-                )
-            }
+            SettingsFootnote(
+                apple: "A host:port; https:// is added automatically.",
+            )
         }
     }
 
@@ -225,13 +187,8 @@ struct ServerSettingsView: View {
         return verifiedOrigin == normalized && verifiedPin == pin
     }
 
-    private var canSave: Bool {
-        guard mode == .selfHosted else { return true }
-        return verificationMatches
-    }
-
-    /// Whether saving would move the phone to a server that cannot answer for
-    /// the pairings it already has.
+    /// Whether applying the current choice would move the phone to a server
+    /// that cannot answer for the pairings it already has.
     private var requiresRepair: Bool {
         if mode != model.serverSelection.mode { return true }
         guard mode == .selfHosted else { return false }
@@ -243,12 +200,34 @@ struct ServerSettingsView: View {
     private func loadCurrentSelection() {
         mode = model.serverSelection.mode
         origin = model.serverSelection.origin
-        pin = model.serverSelection.pin
+        self.pin = model.serverSelection.pin
         notice = nil
         if model.serverSelection.isSelfHosted {
             verifiedOrigin = model.serverSelection.normalizedOrigin
             verifiedPin = model.serverSelection.pin
         }
+    }
+
+    /// Auto-apply the server menu choice. A self-hosted selection waits for the
+    /// probe; the official server needs no address and applies at once.
+    private func handleModeChange(_ newMode: ServerMode) {
+        guard newMode != model.serverSelection.mode else { return }
+        switch newMode {
+        case .official:
+            applyOfficial()
+        case .selfHosted:
+            checkTask?.cancel()
+            check = .idle
+            verifiedOrigin = nil
+            verifiedPin = ""
+            notice = nil
+        }
+    }
+
+    private func applyOfficial() {
+        guard model.updateServerSelection(.official) else { return }
+        notice = model.serverChangeNotice ?? String(localized: "Saved.")
+        model.clearServerChangeNotice()
     }
 
     private func verify() {
@@ -267,7 +246,7 @@ struct ServerSettingsView: View {
                 }
                 verifiedOrigin = normalized
                 verifiedPin = pin
-                check = .success
+                applySelfHosted(normalizedOrigin: normalized, pin: pin)
             case .failure(let error):
                 verifiedOrigin = nil
                 verifiedPin = ""
@@ -277,25 +256,23 @@ struct ServerSettingsView: View {
         }
     }
 
-    private func save() {
-        let selection: ServerSelection
-        if mode == .official {
-            selection = .official
-        } else {
-            guard let normalized = normalizedDraftOrigin else { return }
-            selection = ServerSelection(mode: .selfHosted, origin: normalized, pin: pin)
-        }
+    /// Auto-save a verified self-hosted server and apply it immediately.
+    private func applySelfHosted(normalizedOrigin: String, pin: String) {
+        let selection = ServerSelection(mode: .selfHosted, origin: normalizedOrigin, pin: pin)
         guard model.updateServerSelection(selection) else {
+            verifiedOrigin = nil
+            verifiedPin = ""
             check = .failure(String(localized: "Enter the server's address, for example relay.example.com."))
             return
         }
+        check = .success
         notice = model.serverChangeNotice ?? String(localized: "Saved.")
         model.clearServerChangeNotice()
         // Show what was actually stored: normalisation may have changed the
-        // text, and a successful save is also a successful verification.
+        // text.
         mode = model.serverSelection.mode
         origin = model.serverSelection.origin
-        pin = model.serverSelection.pin
+        self.pin = model.serverSelection.pin
         if model.serverSelection.isSelfHosted {
             verifiedOrigin = model.serverSelection.normalizedOrigin
             verifiedPin = model.serverSelection.pin

@@ -22,19 +22,41 @@ struct DesignStyleSwitchTests {
     func sourceKeepsBothDrawingsAndTheMorphReset() throws {
         try AppSourceContract.expectFragments(
             [
-                "composerStyleOverride",
-                "designStyle == .classic",
-                "ClassicHomePage(",
                 "HomeYearCard(",
+                "HomeRecentCard(",
                 "padding(.horizontal, 16)",
                 ".scrollIndicators(.hidden)",
                 ".scrollBounceBehavior(.basedOnSize)",
             ],
             in: "DSH-Mizar/Views/Shell/HomeView.swift",
-            describing: "the home style switch",
+            describing: "the Apple Design home dashboard",
         )
         let home = try AppSourceContract.text(at: "DSH-Mizar/Views/Shell/HomeView.swift")
         #expect(!home.contains("arrow.uturn.backward"))
+        #expect(
+            !home.contains("ClassicHomePage(") && !home.contains("designStyle"),
+            "Classic still changes the home page",
+        )
+
+        let settings = try AppSourceContract.text(at: "DSH-Mizar/Views/Settings/SettingsView.swift")
+        try AppSourceContract.expectFragments(
+            [
+                "appleDirectory",
+                ".appleSettingsListStyle(enabled: true)",
+            ],
+            in: "DSH-Mizar/Views/Settings/SettingsView.swift",
+            describing: "the always-Apple Settings directory",
+        )
+        #expect(
+            !settings.contains("classicDirectory"),
+            "Classic still changes the Settings directory",
+        )
+
+        let account = try AppSourceContract.text(at: "DSH-Mizar/Views/Account/AccountScreen.swift")
+        #expect(
+            !account.contains("designStyle"),
+            "Classic still changes the Account screen",
+        )
 
         try AppSourceContract.expectFragments(
             [
@@ -48,6 +70,7 @@ struct DesignStyleSwitchTests {
             describing: "the sidebar style switch",
         )
         let sidebar = try AppSourceContract.text(at: "DSH-Mizar/Views/Shell/Sidebar.swift")
+        #expect(sidebar.contains("designStyle == .classic"))
         #expect(!sidebar.contains("NewSessionView()"))
         #expect(!sidebar.contains("BalanceView()"))
         #expect(!sidebar.contains("ConnectionPanel()"))

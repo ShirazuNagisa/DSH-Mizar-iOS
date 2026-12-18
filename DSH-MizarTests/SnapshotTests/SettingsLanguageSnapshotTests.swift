@@ -84,7 +84,7 @@ struct SettingsLanguageSnapshotTests {
         )
         try AppSourceContract.expectFragments(
             [
-                #"localized: "Off is a rule, not a preference: this phone does not use the computer's local address at all. An open local link is closed at once and reconnects use the relay, which also makes every reconnect faster.""#,
+                #"Text("Prefer local network or direct links before relay.")"#,
             ],
             in: "DSH-Mizar/Views/Settings/TransferSettingsView.swift",
             describing: "the transfer footer the language UI test asserted",

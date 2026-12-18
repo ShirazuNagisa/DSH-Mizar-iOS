@@ -33,19 +33,16 @@ struct AboutSettingsView: View {
     @State private var developerMode = DeveloperRelay.isEnabled()
     /// The warning between the tap and the change.
     @State private var showingDeveloperModeWarning = false
-    @AppStorage(ComposerStyle.storageKey) private var designStyle: ComposerStyle = .appleDesign
-
     var body: some View {
         SettingsPage(title: "About & More", onDone: onDone) {
             List {
-                if designStyle == .appleDesign {
-                    brandHero
-                }
+                brandHero
                 aboutSection
                 surveysSection
                 creditsSection
                 developerSection
             }
+            .appleSettingsListStyle(enabled: true)
             .refreshable { await model.credits.refresh() }
             .task { await model.credits.start() }
             .alert(
@@ -231,14 +228,12 @@ struct AboutSettingsView: View {
             Toggle(isOn: developerModeBinding) {
                 SettingsRowLabel("Developer Mode", systemImage: "hammer")
             }
-            .settingsAccentTint(enabled: designStyle == .classic)
             .accessibilityIdentifier("settings.about.developerMode")
             .accessibilityValue(developerMode ? Text("On") : Text("Off"))
             if AppModel.showsManualPairing {
                 Button("Pair a computer") {
                     showingPairing = true
                 }
-                .settingsAccentTint(enabled: designStyle == .classic)
                 .accessibilityIdentifier("settings.pair")
             }
         } header: {

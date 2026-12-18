@@ -228,7 +228,7 @@ final class AccountUITests: XCTestCase {
         let explanation = element("account.subscription.detail.text", in: app)
         expect(explanation, "the 详情 row did not open the plan's detail page")
         XCTAssertTrue(
-            explanation.label.contains("Mizar Paid"),
+            explanation.label.contains("open source"),
             "the detail page does not explain the plan: \(explanation.label)",
         )
         app.buttons["BackButton"].tap()

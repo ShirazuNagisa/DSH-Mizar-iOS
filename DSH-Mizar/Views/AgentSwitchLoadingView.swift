@@ -132,6 +132,7 @@ struct AgentSwitchLoadingView: View {
     private var retryButton: some View {
         Button(action: onRetry) {
             Label("Try again", systemImage: "arrow.clockwise")
+                .foregroundStyle(Theme.onAccent)
         }
         .buttonStyle(.borderedProminent)
         .accessibilityIdentifier("agentSwitch.retry")

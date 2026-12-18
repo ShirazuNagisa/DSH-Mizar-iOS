@@ -213,9 +213,9 @@ enum SettingsTopic: String, CaseIterable, Identifiable {
 
     private var englishSummary: String {
         switch self {
-        case .appearance: "Apple Design or Classic, for the whole app."
-        case .notifications: "Notification kinds, the Live Activity and haptics."
-        case .sending: "What happens to a message sent while a turn is running."
+        case .appearance: "Apple Design or Classic for the conversation and sidebar."
+        case .notifications: "Notification kinds and the Live Activity."
+        case .sending: "Sending, gestures, and haptic feedback."
         case .server: "The official relay, or a server you run yourself."
         case .transfer: "Local network first, and the P2P direct connection."
         case .localAgent: "Model configuration, and the sessions it keeps on this phone."
@@ -228,9 +228,9 @@ enum SettingsTopic: String, CaseIterable, Identifiable {
 
     private var chineseSummary: String {
         switch self {
-        case .appearance: "整机使用 Apple Design 或经典风格。"
-        case .notifications: "通知类型、实时活动与触感。"
-        case .sending: "执行中再发一条消息会怎么处理。"
+        case .appearance: "会话页与左侧栏使用 Apple Design 或经典风格。"
+        case .notifications: "通知类型与实时活动。"
+        case .sending: "消息发送、手势与触感反馈。"
         case .server: "官方中继服务器，或你自己搭建的服务器。"
         case .transfer: "局域网优先与 P2P 直连。"
         case .localAgent: "模型配置，以及它在这台手机上保存的会话。"
@@ -243,9 +243,9 @@ enum SettingsTopic: String, CaseIterable, Identifiable {
 
     private var englishBlurb: String {
         switch self {
-        case .appearance: "Choose Apple Design or Classic for the whole phone."
-        case .notifications: "Notifications, the Live Activity, and haptics."
-        case .sending: "What a message does while a turn is still running."
+        case .appearance: "Choose the style for the conversation view and sidebar."
+        case .notifications: "Notifications and the Live Activity."
+        case .sending: "Sending behavior, gestures, and haptic feedback."
         case .server: "The official relay, or a server you run."
         case .transfer: "Local network first, with an optional direct path."
         case .localAgent: "The agent on this phone, only while the app is open."
@@ -259,19 +259,41 @@ enum SettingsTopic: String, CaseIterable, Identifiable {
     private var keywords: [String] {
         switch self {
         case .appearance:
-            ["interface style", "界面风格", "composer", "输入框", "apple design", "classic", "经典", "liquid glass", "液态玻璃", "外观"]
+            [
+                "interface style", "界面风格", "composer", "输入框",
+                "apple design", "classic", "经典", "liquid glass", "液态玻璃", "外观",
+                "theme", "主题", "dark", "light", "深色", "浅色", "自动", "颜色",
+                "accent", "强调色", "color", "reading", "font", "text size", "阅读",
+                "字号", "字体", "大小", "换行", "code", "typewriter", "打字", "动画",
+            ]
         case .notifications:
-            ["notifications", "通知", "haptics", "触感", "live activity", "实时活动", "bell"]
+            [
+                "notifications", "通知", "live activity", "实时活动", "bell",
+                "agent", "Agent", "按 agent", "filter", "过滤", "keyword", "关键词",
+                "mute", "静音", "sensitive", "敏感", "内容", "content",
+            ]
         case .sending:
-            ["sending", "发送", "guided", "引导", "queue", "排队", "prompt", "增强"]
+            [
+                "sending", "发送", "guided", "引导", "queue", "排队", "prompt", "增强",
+                "voice", "语音", "语音输入", "dictation", "dictate", "听写",
+                "gesture", "手势", "swipe", "左右滑", "侧栏", "sidebar", "drawer",
+                "keyboard", "键盘", "focus", "自动聚焦",
+                "haptics", "触感", "交互",
+            ]
         case .server:
             ["server", "服务器", "official", "官方", "self-hosted", "自建", "relay", "中继"]
         case .transfer:
-            ["transfer", "传输", "lan", "局域网", "p2p", "wifi", "direct", "直连"]
+            [
+                "transfer", "传输", "lan", "局域网", "p2p", "wifi", "direct", "直连",
+                "route", "路径", "relay", "中继",
+            ]
         case .localAgent:
             ["on-device", "本机", "本地", "agent", "model", "模型", "experimental", "实验"]
         case .files:
-            ["files", "文件", "cache", "缓存", "session", "会话", "rebuild", "重建"]
+            [
+                "files", "文件", "cache", "缓存", "session", "会话", "rebuild", "重建",
+                "storage", "储存", "存储", "space", "空间", "clear", "清理", "占用",
+            ]
         case .logs:
             ["logs", "日志", "export", "导出", "diagnostic", "诊断"]
         case .community:

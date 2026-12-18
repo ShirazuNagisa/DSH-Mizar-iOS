@@ -235,6 +235,13 @@ final class DrawerPanRecognizer: UIPanGestureRecognizer {
             fail()
             return
         }
+        // A drawer that is already out may always be swiped back; a closed
+        // shell only opens one when the operator allows swipe-to-open.
+        let alreadyOpen = abs(coordinator.shell.progress) > 0.01 || coordinator.shell.settled != nil
+        if !alreadyOpen, !AppSettings.shared.swipeToOpenDrawers {
+            fail()
+            return
+        }
         // A horizontal code block or table gets the drag while it still has
         // somewhere to go. At its edge the drawer takes over, which is the
         // behaviour a reader expects: keep scrolling the code until it stops,

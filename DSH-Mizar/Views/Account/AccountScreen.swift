@@ -192,10 +192,6 @@ struct AccountScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openURL) private var openURL
 
-    /// Apple Design centres the profile and keeps primary type. Classic keeps
-    /// the accent column this screen shipped with.
-    @AppStorage(ComposerStyle.storageKey) private var designStyle: ComposerStyle = .appleDesign
-
     /// Closes the settings sheet that pushed this screen.
     ///
     /// The settings popover's Done button lives on the navigation stack's root;
@@ -480,38 +476,22 @@ struct AccountScreen: View {
         let accountAvatar = model.account.customAvatar
         let plan = model.account.isPaid ? String(localized: "Paid account") : String(localized: "Free account")
         return Section {
-            if designStyle == .appleDesign {
-                VStack(spacing: 10) {
-                    avatarPicker(user: accountUser, image: accountAvatar, size: 72)
-                    VStack(spacing: 3) {
-                        Text(model.account.displayName)
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .multilineTextAlignment(.center)
-                            .accessibilityIdentifier("account.username")
-                        Text(plan)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("account.plan")
-                    }
+            VStack(spacing: 10) {
+                avatarPicker(user: accountUser, image: accountAvatar, size: 72)
+                VStack(spacing: 3) {
+                    Text(model.account.displayName)
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("account.username")
+                    Text(plan)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("account.plan")
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-            } else {
-                HStack(spacing: 16) {
-                    avatarPicker(user: accountUser, image: accountAvatar, size: 58)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(model.account.displayName)
-                            .font(.title3.weight(.semibold))
-                            .accessibilityIdentifier("account.username")
-                        Text(plan)
-                            .font(.subheadline)
-                            .foregroundStyle(model.account.isPaid ? Theme.accentText : Color.secondary)
-                            .accessibilityIdentifier("account.plan")
-                    }
-                }
-                .padding(.vertical, 4)
             }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
 
             if let user = model.account.user {
                 if let email = user.email {
@@ -808,7 +788,6 @@ struct AccountScreen: View {
                     showingResetForm = true
                 }
                 .font(.footnote.weight(.medium))
-                .settingsAccentTint(enabled: designStyle == .classic)
                 .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
                 .accessibilityIdentifier("account.forgot")
             }
@@ -921,7 +900,7 @@ struct AccountScreen: View {
             LabeledContent {
                 Text("Details")
                     .font(.footnote.weight(.medium))
-                    .foregroundStyle(designStyle == .appleDesign ? Color.secondary : Theme.accentText)
+                    .foregroundStyle(.secondary)
             } label: {
                 label()
             }
@@ -1123,7 +1102,7 @@ struct AccountScreen: View {
             } else if device.current {
                 Text("Current")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(designStyle == .appleDesign ? Color.primary : Theme.accentText)
+                    .foregroundStyle(.primary)
             }
         }
         .accessibilityIdentifier("account.device.\(device.id)")
@@ -1157,11 +1136,7 @@ struct AccountScreen: View {
                         Text(desktop.name)
                         Text(desktop.online ? String(localized: "Online") : String(localized: "Offline"))
                             .font(.caption)
-                            .foregroundStyle(
-                                desktop.online
-                                    ? (designStyle == .appleDesign ? Color.primary : Theme.accentText)
-                                    : Color.secondary,
-                            )
+                            .foregroundStyle(desktop.online ? Color.primary : Color.secondary)
                     }
                     Spacer(minLength: 8)
                     if removingDeviceId == desktop.deviceId {
@@ -1175,7 +1150,6 @@ struct AccountScreen: View {
                                 connect(to: desktop)
                             }
                             .buttonStyle(.borderless)
-                            .settingsAccentTint(enabled: designStyle == .classic)
                             .accessibilityIdentifier("account.computer.connect.\(desktop.deviceId)")
                         }
                     }
@@ -1324,7 +1298,7 @@ struct AccountScreen: View {
                 }
             } icon: {
                 Image(systemName: "server.rack")
-                    .foregroundStyle(designStyle == .appleDesign ? Color.primary : Theme.accentText)
+                    .foregroundStyle(.primary)
             }
             .accessibilityIdentifier("account.selfHosted")
         } header: {

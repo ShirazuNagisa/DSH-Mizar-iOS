@@ -19,13 +19,11 @@ struct TransferSettingsView: View {
     /// Closes the settings sheet this page was pushed in.
     var onDone: (() -> Void)?
 
-    @AppStorage(ComposerStyle.storageKey) private var designStyle: ComposerStyle = .appleDesign
-
     var body: some View {
         SettingsPage(title: "Transfer", onDone: onDone) {
             List {
-                if designStyle == .appleDesign {
-                    SettingsFeatureHeader(topic: .transfer)
+                Section {
+                    SettingsDemoCatalog.transferRoute(localNetworkFirst: model.settings.values.localNetworkFirst, directConnection: model.settings.values.directConnection)
                 }
                 Section {
                     Toggle(isOn: Binding(
@@ -56,24 +54,10 @@ struct TransferSettingsView: View {
                 } header: {
                     SettingsSectionHeader("Transfer")
                 } footer: {
-                    if designStyle == .appleDesign {
-                        Text("Off is a rule: this phone leaves the local network at once and uses the relay. P2P is optional and falls back when the networks will not allow it.")
-                    } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(
-                                String(
-                                    localized: "Off is a rule, not a preference: this phone does not use the computer's local address at all. An open local link is closed at once and reconnects use the relay, which also makes every reconnect faster.",
-                                ),
-                            )
-                            Text(
-                                String(
-                                    localized: "P2P direct connection asks this computer and your phone to reach each other without the relay, falling back to the relay when the two networks will not allow it. Off closes a punched link and never attempts another.",
-                                ),
-                            )
-                        }
-                    }
+                    Text("Prefer local network or direct links before relay.")
                 }
             }
+            .appleSettingsListStyle(enabled: true)
         }
     }
 }

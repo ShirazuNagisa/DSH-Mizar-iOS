@@ -12273,7 +12273,8 @@ final class AppModel {
         // thing, and leaving the key out is what an older host -- which has no
         // such field -- already accepts, plus a smaller frame on the common
         // path where the operator has changed nothing.
-        let mutedKinds = settings.values.notifications.mutedKinds
+        let activePushEngine = engineScope?.rawValue ?? host.engine ?? AgentEngine.dsh.rawValue
+        let mutedKinds = settings.effectiveMutedKinds(for: activePushEngine)
         if !mutedKinds.isEmpty {
             fields["mutedKinds"] = .array(mutedKinds.map { JSONValue.string($0) })
         }

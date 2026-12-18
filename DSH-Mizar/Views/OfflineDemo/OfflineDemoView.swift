@@ -167,6 +167,7 @@ private struct OfflineDemoConversation: View {
             } label: {
                 Image(systemName: "arrow.up")
                     .font(.body.weight(.semibold))
+                    .foregroundStyle(Theme.onAccent)
                     .frame(width: 44, height: 44)
             }
             .buttonStyle(.borderedProminent)
@@ -280,6 +281,7 @@ private struct OfflineDemoQuestion: View {
                 if let answer { submit(answer) }
             } label: {
                 Text("Send answers")
+                    .foregroundStyle(Theme.onAccent)
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.glassProminent)

@@ -179,11 +179,32 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
         )
         let described = kind?.rawValue ?? (userInfo["kind"] as? String ?? "unknown")
         // Read off the notification before the hop: `userInfo` is not `Sendable`,
-        // and only a `String` needs to cross.
+        // and only `String`s need to cross.
         let sessionID = userInfo["sessionId"] as? String
+        let title = content.title
+        let body = content.body
+        let engine = AgentNotificationPreferences.extractEngine(
+            sessionId: sessionID,
+            explicitEngine: userInfo["engine"] as? String,
+        )
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
-                let wanted = kind.map(AppSettings.shared.isEnabled) ?? true
+                let wanted = AppSettings.shared.shouldPresentNotification(
+                    kind: kind,
+                    engine: engine,
+                    title: title,
+                    body: body,
+                )
+                let suppressionReason: String? = {
+                    guard !wanted else { return nil }
+                    if kind.map(AppSettings.shared.isEnabled) == false {
+                        return "switched off in settings"
+                    }
+                    if !AppSettings.shared.isAgentNotificationEnabled(engine) {
+                        return "agent \(engine) muted"
+                    }
+                    return "blocked by content filter"
+                }()
                 // The host no longer leaves out a phone that reported itself on
                 // screen -- iOS suspends the process before that report can be
                 // corrected, and the exclusion was swallowing the only wake-up
@@ -199,7 +220,7 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
                 ActivityLog.shared.add(
                     .push,
                     !wanted
-                        ? "suppressed \(described): switched off in settings"
+                        ? "suppressed \(described): \(suppressionReason ?? "filtered")"
                         : covered
                             ? "suppressed \(described): already on screen"
                             : "presented \(described)",

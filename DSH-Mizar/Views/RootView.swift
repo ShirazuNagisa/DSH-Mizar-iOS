@@ -314,6 +314,16 @@ struct RootView: View {
                 interfaceTour?.suppressForExternalRoute()
                 model.selectedSessionId = waiting
             }
+            AppearanceSync.apply(
+                theme: model.settings.values.appearanceTheme,
+                tint: model.settings.values.accentTint,
+            )
+        }
+        .onChange(of: model.settings.values.appearanceTheme, initial: true) { _, theme in
+            AppearanceSync.apply(theme: theme, tint: model.settings.values.accentTint)
+        }
+        .onChange(of: model.settings.values.accentTint, initial: true) { _, tint in
+            AppearanceSync.apply(theme: model.settings.values.appearanceTheme, tint: tint)
         }
         // Keep the switch above every shell hosted by the root. The opaque
         // cover is owned here so a host change cannot expose an intermediate

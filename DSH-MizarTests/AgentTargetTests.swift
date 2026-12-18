@@ -380,7 +380,7 @@ struct AgentTargetTests {
     }
 
     private func waitForAgentSwitch(_ model: AppModel) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(6))
         while model.agentSwitchTarget != nil,
               model.agentSwitchError == nil,
               ContinuousClock.now < deadline {

@@ -44,6 +44,10 @@ struct ClassicSidebarView: View {
     @State private var agentCapsuleFrame: CGRect = .zero
     @State private var showingConnection = false
     @State private var showingSettings = false
+    /// When provided, the outer sidebar owns the single settings sheet.
+    var onOpenSettings: (() -> Void)? = nil
+    /// When provided, the outer sidebar owns the account sheet.
+    var onOpenAccount: (() -> Void)? = nil
 
     private static let pageSize = 10
 
@@ -74,7 +78,12 @@ struct ClassicSidebarView: View {
             pinned
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            ClassicSidebarFooter(showingConnection: $showingConnection, showingSettings: $showingSettings)
+            ClassicSidebarFooter(
+                showingConnection: $showingConnection,
+                showingSettings: $showingSettings,
+                onOpenSettings: onOpenSettings,
+                onOpenAccount: onOpenAccount,
+            )
         }
         .scrollEdgeEffectStyle(.soft, for: .vertical)
         .background(Theme.sidebarBackground)
@@ -630,6 +639,8 @@ struct ClassicSidebarView: View {
 private struct ClassicSidebarFooter: View {
     @Binding var showingConnection: Bool
     @Binding var showingSettings: Bool
+    var onOpenSettings: (() -> Void)? = nil
+    var onOpenAccount: (() -> Void)? = nil
     /// Bumped on every open so the header's icon starts a fresh load rather
     /// than finishing behind the sheet presentation.
     @State private var settingsAnimationToken = 0
@@ -717,66 +728,7 @@ private struct ClassicSidebarFooter: View {
                 }
             }
 
-            Button {
-                settingsAnimationToken += 1
-                showingSettings = true
-            } label: {
-                // Signed in, the button is the account's avatar: who is signed
-                // in is the first thing settings answers, and the gear can say
-                // it without opening anything. Signed out, it stays a gear.
-                if model.account.isLoggedIn {
-                    GlassAvatarLabel(
-                        user: model.account.user,
-                        image: model.account.customAvatar,
-                        size: 54,
-                        ringInset: 3.5,
-                    )
-                } else {
-                    GlassCircleLabel(size: 54) {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: 19, weight: .medium))
-                            .rotationEffect(.degrees(showingSettings ? 60 : 0))
-                            .animation(.mizarBouncy, value: showingSettings)
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("Settings"))
-            .accessibilityIdentifier("sidebar.settings")
-            .interfaceTourAnchor(.settings)
-            // The one window that is a sheet rather than a popover: settings is
-            // a place, not a note about the button, and the system's own pages
-            // of this kind pull up as a card that leaves the screen behind it
-            // visible along the top.
-            // Reported to the shell so the preview sheet does not try to come
-            // up on top of this one: two sheets from two hosting roots are two
-            // windows the system will not stack.
-            .onChange(of: showingSettings) { _, presented in
-                shell.settingsPresented = presented
-            }
-            .sheet(isPresented: $showingSettings) {
-                SettingsView(
-                    onDone: { showingSettings = false },
-                    animationToken: settingsAnimationToken,
-                    initialTopic: settingsInitialTopic,
-                )
-                    // One identity per request: a banner that asks for a page
-                    // while the sheet is already open must land on that page,
-                    // and a fresh stack is the smallest way to say so.
-                    .id(settingsAnimationToken)
-                    .presentationDetents([.large])
-                    .presentationDragIndicator(.visible)
-            }
-            // The gear is not the only way in any more: a banner's button can
-            // ask for one page, and this is what turns that request into the
-            // sheet the operator sees.
-            .onChange(of: model.settingsRequest) { _, request in
-                guard let request else { return }
-                settingsInitialTopic = request.topic
-                settingsAnimationToken += 1
-                showingSettings = true
-                model.consumeSettingsRequest()
-            }
+            settingsButton
         }
         .padding(.horizontal, 12)
         .padding(.top, 8)
@@ -789,6 +741,83 @@ private struct ClassicSidebarFooter: View {
         if model.isConnected { return String(localized: "Connected") }
         if model.reconnecting { return String(localized: "Connecting…") }
         return String(localized: "Offline")
+    }
+
+    /// The gear. When the outer sidebar supplies `onOpenSettings`, this is a
+    /// plain button that asks it to present the one persistent sheet; the
+    /// nested sheet below is kept only for standalone previews and tests that
+    /// instantiate the classic chrome on its own.
+    private var settingsButtonBase: some View {
+        Button {
+            if let onOpenSettings {
+                onOpenSettings()
+            } else {
+                settingsAnimationToken += 1
+                showingSettings = true
+            }
+        } label: {
+            // Signed in, the button is the account's avatar: who is signed
+            // in is the first thing settings answers, and the gear can say
+            // it without opening anything. Signed out, it stays a gear.
+            if model.account.isLoggedIn {
+                GlassAvatarLabel(
+                    user: model.account.user,
+                    image: model.account.customAvatar,
+                    size: 54,
+                    ringInset: 3.5,
+                )
+            } else {
+                GlassCircleLabel(size: 54) {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 19, weight: .medium))
+                        .rotationEffect(.degrees(showingSettings ? 60 : 0))
+                        .animation(.mizarBouncy, value: showingSettings)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Settings"))
+        .accessibilityIdentifier("sidebar.settings")
+        .interfaceTourAnchor(.settings)
+    }
+
+    @ViewBuilder
+    private var settingsButton: some View {
+        if onOpenSettings == nil {
+            settingsButtonBase
+                // Reported to the shell so the preview sheet does not try to
+                // come up on top of this one: two sheets from two hosting
+                // roots are two windows the system will not stack.
+                .onChange(of: showingSettings) { _, presented in
+                    shell.settingsPresented = presented
+                }
+                .sheet(isPresented: $showingSettings) {
+                    SettingsView(
+                        onDone: { showingSettings = false },
+                        animationToken: settingsAnimationToken,
+                        initialTopic: settingsInitialTopic,
+                    )
+                        // One identity per request: a banner that asks for a
+                        // page while the sheet is already open must land on
+                        // that page, and a fresh stack is the smallest way to
+                        // say so.
+                        .id(settingsAnimationToken)
+                        .presentationDetents([.large])
+                        .presentationDragIndicator(.visible)
+                }
+                // The gear is not the only way in any more: a banner's button
+                // can ask for one page, and this is what turns that request
+                // into the sheet the operator sees.
+                .onChange(of: model.settingsRequest) { _, request in
+                    guard let request else { return }
+                    settingsInitialTopic = request.topic
+                    settingsAnimationToken += 1
+                    showingSettings = true
+                    model.consumeSettingsRequest()
+                }
+        } else {
+            settingsButtonBase
+        }
     }
 
     private var route: String {
@@ -1007,4 +1036,3 @@ private struct ClassicExperimentalBadge: View {
             .fixedSize()
     }
 }
-

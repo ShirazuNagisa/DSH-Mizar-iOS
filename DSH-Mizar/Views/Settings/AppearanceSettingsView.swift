@@ -11,19 +11,27 @@
 //  make them sound like themes, and they are shapes.
 //
 
+import MizarKit
 import SwiftUI
 
 struct AppearanceSettingsView: View {
+    /// The optional environment keeps previews and layout tests that draw the
+    /// page on its own working; the app always supplies the live model.
+    @Environment(AppModel.self) private var model: AppModel?
     /// Closes the settings sheet this page was pushed in.
     var onDone: (() -> Void)?
 
     @AppStorage(ComposerStyle.storageKey) private var composerStyle: ComposerStyle = .appleDesign
 
+    private var settings: AppSettings {
+        model?.settings ?? AppSettings.shared
+    }
+
     var body: some View {
         SettingsPage(title: "Appearance", onDone: onDone) {
             List {
-                if composerStyle == .appleDesign {
-                    SettingsFeatureHeader(topic: .appearance)
+                Section {
+                    SettingsDemoCatalog.appearance(style: composerStyle)
                 }
                 Section {
                     ComposerStylePicker(selection: $composerStyle)
@@ -32,12 +40,272 @@ struct AppearanceSettingsView: View {
                 } header: {
                     SettingsSectionHeader("Interface style")
                 } footer: {
-                    Text(
-                        "Apple Design is liquid glass for the whole app. Classic restores the sidebar, home, composer, settings and conversation. Changes apply right away. You can switch back to Classic at any time.",
+                    SettingsFootnote(
+                        apple: "Applies to the conversation view and sidebar.",
                     )
+                }
+                themeSection
+                readingSection
+            }
+            .appleSettingsListStyle(enabled: true)
+        }
+    }
+
+    // MARK: - Theme
+
+    private var themeSection: some View {
+        Section {
+            AppearanceThemePicker(selection: binding(\.appearanceTheme, default: .system))
+                .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
+            AccentColorPicker(selection: binding(\.accentTint, default: .mizar))
+                .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 12, trailing: 12))
+        } header: {
+            SettingsSectionHeader("Theme")
+        }
+    }
+
+    // MARK: - Reading
+
+    private var readingSection: some View {
+        Section {
+            Picker(
+                "Text size",
+                selection: binding(\.readingScale, default: .standard),
+            ) {
+                ForEach(ReadingTextScale.allCases) { scale in
+                    Text(scale.title)
+                        .tag(scale)
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("settings.appearance.readingScale")
+
+            Toggle(isOn: binding(\.expandThinkingByDefault, default: false)) {
+                SettingsRowLabel("Expand thinking by default", systemImage: "brain")
+            }
+            .accessibilityIdentifier("settings.appearance.expandThinking")
+
+            Toggle(isOn: binding(\.wrapCodeBlocks, default: false)) {
+                SettingsRowLabel("Wrap code blocks", systemImage: "text.alignleft")
+            }
+            .accessibilityIdentifier("settings.appearance.wrapCode")
+
+            Toggle(isOn: binding(\.typewriterStreaming, default: true)) {
+                SettingsRowLabel("Streaming typewriter effect", systemImage: "character.cursor.ibeam")
+            }
+            .accessibilityIdentifier("settings.appearance.typewriter")
+        } header: {
+            SettingsSectionHeader("Reading")
+        } footer: {
+            SettingsFootnote(
+                apple: "Adjusts message text, code layout, and reply streaming.",
+                classic: String(localized: "Adjusts message text, code layout, and reply streaming."),
+            )
+        }
+    }
+
+    private func binding<T: Equatable>(
+        _ keyPath: WritableKeyPath<MizarSettings, T>,
+        default defaultValue: T,
+    ) -> Binding<T> {
+        Binding(
+            get: { settings.values[keyPath: keyPath] },
+            set: { newValue in
+                guard settings.values[keyPath: keyPath] != newValue else { return }
+                settings.values[keyPath: keyPath] = newValue
+            },
+        )
+    }
+}
+
+// MARK: - Theme cards
+
+extension AppearanceTheme {
+    var title: LocalizedStringKey {
+        switch self {
+        case .system: "Auto"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+}
+
+extension AccentTint {
+    var title: LocalizedStringKey {
+        switch self {
+        case .mizar: "Mizar"
+        case .indigo: "Indigo"
+        case .emerald: "Emerald"
+        case .coral: "Coral"
+        case .graphite: "Graphite"
+        }
+    }
+
+    var swatchColor: Color {
+        color ?? Color.accentColor
+    }
+}
+
+extension ReadingTextScale {
+    var title: LocalizedStringKey {
+        switch self {
+        case .compact: "Compact"
+        case .standard: "Standard"
+        case .comfortable: "Comfortable"
+        }
+    }
+}
+
+/// Three miniature phone cards: Auto, Light, Dark.
+struct AppearanceThemePicker: View {
+    @Binding var selection: AppearanceTheme
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(AppearanceTheme.allCases) { theme in
+                Button {
+                    withMizarAnimation(.mizarSnappy) { selection = theme }
+                } label: {
+                    VStack(spacing: 6) {
+                        AppearanceThemeThumbnail(theme: theme)
+                            .frame(height: 40)
+                        Text(theme.title)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                        Image(systemName: selection == theme ? "checkmark.circle.fill" : "circle")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(
+                                selection == theme
+                                    ? Color.accentColor
+                                    : Color.secondary.opacity(0.35),
+                            )
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                    .padding(.vertical, 7)
+                    .padding(.horizontal, 5)
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Color.primary.opacity(selection == theme ? 0.05 : 0.02)),
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(
+                                selection == theme ? Color.accentColor : Color.primary.opacity(0.12),
+                                lineWidth: selection == theme ? 1.6 : 0.8,
+                            )
+                    }
+                    .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(theme.title))
+                .accessibilityAddTraits(selection == theme ? [.isButton, .isSelected] : .isButton)
+                .accessibilityIdentifier("settings.appearance.theme.\(theme.rawValue)")
+            }
+        }
+        .mizarFeedback(.selection, trigger: selection)
+    }
+}
+
+private struct AppearanceThemeThumbnail: View {
+    let theme: AppearanceTheme
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(background)
+            if theme == .system {
+                HStack(spacing: 0) {
+                    Color.white
+                    Color(red: 0.13, green: 0.14, blue: 0.18)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(symbolColor)
+                .shadow(color: Color.black.opacity(theme == .light ? 0.12 : 0.25), radius: 1, y: 0.5)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.6)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var background: Color {
+        switch theme {
+        case .system: Color.white
+        case .light: Color(red: 0.96, green: 0.97, blue: 0.99)
+        case .dark: Color(red: 0.13, green: 0.14, blue: 0.18)
+        }
+    }
+
+    private var symbol: String {
+        switch theme {
+        case .system: "circle.lefthalf.filled"
+        case .light: "sun.max.fill"
+        case .dark: "moon.stars.fill"
+        }
+    }
+
+    private var symbolColor: Color {
+        switch theme {
+        case .system: .blue
+        case .light: .orange
+        case .dark: .indigo
+        }
+    }
+}
+
+/// Five circular accent swatches with an animated selection ring.
+struct AccentColorPicker: View {
+    @Binding var selection: AccentTint
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Accent color")
+                .font(.body)
+                .foregroundStyle(.primary)
+            HStack(spacing: 10) {
+                ForEach(AccentTint.allCases) { tint in
+                    Button {
+                        withMizarAnimation(.mizarSnappy) { selection = tint }
+                    } label: {
+                        Circle()
+                            .fill(tint.swatchColor)
+                            .frame(width: 26, height: 26)
+                            .overlay {
+                                if selection == tint {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(tint == .mizar ? Theme.onAccent : Color.white)
+                                }
+                            }
+                            .padding(4)
+                            .overlay {
+                                Circle()
+                                    .strokeBorder(
+                                        tint.swatchColor.opacity(selection == tint ? 0.95 : 0),
+                                        lineWidth: 2,
+                                    )
+                            }
+                            .frame(width: 36, height: 36)
+                            .contentShape(.circle)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(tint.title))
+                    .accessibilityAddTraits(selection == tint ? [.isButton, .isSelected] : .isButton)
+                    .accessibilityIdentifier("settings.appearance.accent.\(tint.rawValue)")
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .mizarFeedback(.selection, trigger: selection)
     }
 }
 
@@ -80,16 +348,23 @@ private struct ComposerStyleChoice: View {
     let selected: Bool
 
     private let radius: CGFloat = 20
+    private let cardInset: CGFloat = 7
+    private var thumbnailRadius: CGFloat { radius - cardInset }
 
     var body: some View {
         VStack(spacing: 8) {
             thumbnail
                 .frame(maxWidth: .infinity)
-                .frame(height: 108)
+                .frame(height: 112)
                 .background(
                     Color.primary.opacity(0.035),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous),
+                    in: RoundedRectangle(cornerRadius: thumbnailRadius, style: .continuous),
                 )
+                .clipShape(RoundedRectangle(cornerRadius: thumbnailRadius, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: thumbnailRadius, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6)
+                }
             Text(style.title)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.primary)
@@ -100,8 +375,8 @@ private struct ComposerStyleChoice: View {
                 .foregroundStyle(selected ? Color.accentColor : Color.secondary.opacity(0.38))
                 .contentTransition(.symbolEffect(.replace))
         }
-        .padding(.top, 8)
-        .padding(.horizontal, 8)
+        .padding(.top, cardInset)
+        .padding(.horizontal, cardInset)
         .padding(.bottom, 10)
         .frame(maxWidth: .infinity)
         .background(
@@ -120,126 +395,9 @@ private struct ComposerStyleChoice: View {
 
     @ViewBuilder private var thumbnail: some View {
         switch style {
-        case .appleDesign: AppleDesignThumbnail()
-        case .classic: ClassicInterfaceThumbnail()
+        case .appleDesign: AppleDesignInterfaceDemo()
+        case .classic: ClassicInterfaceDemo()
         }
-    }
-}
-
-/// The whole Apple Design phone: a floating rail, a glass card, a capsule field.
-private struct AppleDesignThumbnail: View {
-    var body: some View {
-        VStack(spacing: 6) {
-            HStack(alignment: .top, spacing: 5) {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.blue.opacity(0.22))
-                    .frame(width: 22)
-                    .overlay {
-                        VStack(spacing: 4) {
-                            Circle()
-                                .fill(Color.white.opacity(0.92))
-                                .frame(width: 8, height: 8)
-                            Capsule().fill(Color.white.opacity(0.7)).frame(width: 12, height: 3)
-                            Capsule().fill(Color.white.opacity(0.45)).frame(width: 12, height: 3)
-                        }
-                    }
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color.primary.opacity(0.06))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.65), lineWidth: 0.8)
-                    }
-                    .overlay(alignment: .topLeading) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Capsule().fill(Color.primary.opacity(0.28)).frame(width: 44, height: 5)
-                            Capsule().fill(Color.primary.opacity(0.14)).frame(width: 30, height: 4)
-                            Capsule().fill(Color.blue.opacity(0.35)).frame(width: 36, height: 10)
-                                .padding(.top, 4)
-                        }
-                        .padding(7)
-                    }
-            }
-            .frame(maxHeight: .infinity)
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(Color.white.opacity(0.92))
-                    .frame(width: 16, height: 16)
-                    .overlay {
-                        Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.6)
-                        Image(systemName: "plus")
-                            .font(.system(size: 7, weight: .bold))
-                            .foregroundStyle(.secondary)
-                    }
-                Capsule()
-                    .fill(Color.white.opacity(0.88))
-                    .overlay {
-                        Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.6)
-                    }
-                    .frame(height: 16)
-            }
-        }
-        .padding(8)
-        .background(
-            LinearGradient(
-                colors: [Color.blue.opacity(0.16), Color.cyan.opacity(0.08)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing,
-            ),
-        )
-        .accessibilityHidden(true)
-    }
-}
-
-/// The classic phone: a solid brand row, a flat list, and the two-storey field.
-private struct ClassicInterfaceThumbnail: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(Color.accentColor.opacity(0.9))
-                    .frame(width: 14, height: 14)
-                VStack(alignment: .leading, spacing: 2) {
-                    Capsule().fill(Color.primary.opacity(0.45)).frame(width: 42, height: 4)
-                    Capsule().fill(Color.primary.opacity(0.18)).frame(width: 28, height: 3)
-                }
-                Spacer(minLength: 0)
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(0..<3, id: \.self) { _ in
-                    HStack(spacing: 4) {
-                        Circle().fill(Color.accentColor.opacity(0.75)).frame(width: 5, height: 5)
-                        Capsule().fill(Color.primary.opacity(0.28)).frame(height: 3)
-                    }
-                }
-            }
-            VStack(spacing: 0) {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.primary.opacity(0.07))
-                    .overlay(alignment: .topLeading) {
-                        Capsule().fill(Color.primary.opacity(0.2)).frame(width: 36, height: 3).padding(5)
-                    }
-                    .frame(height: 22)
-                HStack(spacing: 4) {
-                    ForEach(0..<3, id: \.self) { _ in
-                        Circle().fill(Color.primary.opacity(0.3)).frame(width: 5, height: 5)
-                    }
-                    Spacer(minLength: 0)
-                    Circle()
-                        .fill(Color.accentColor)
-                        .frame(width: 10, height: 10)
-                        .overlay {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 5, weight: .bold))
-                                .foregroundStyle(.white)
-                        }
-                }
-                .padding(.top, 4)
-            }
-            .padding(5)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-        .padding(8)
-        .accessibilityHidden(true)
     }
 }
 

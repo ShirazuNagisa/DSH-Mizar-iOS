@@ -10,10 +10,10 @@
 //  idioms (`SettingsSectionHeader`, `SettingsRowLabel`). They live here so
 //  the pages cannot drift into different versions of the same screen.
 //
-//  Apple Design uses the system's own title colour, a plain Done button, and
-//  secondary section headers. Classic keeps the accent column the directory
-//  shipped with. Both read `ComposerStyle.storageKey`, so the Appearance
-//  shelf changes this chrome on the next draw.
+//  Settings always uses the Apple Design presentation: the system's own title
+//  colour, a plain Done button, secondary section headers, and primary row
+//  labels. The interface-style choice only applies to the conversation view
+//  and the left sidebar.
 //
 
 import SwiftUI
@@ -34,8 +34,6 @@ struct SettingsPage<Content: View>: View {
     /// presented by something that owns its own dismissal.
     var onDone: (() -> Void)?
     private let content: Content
-
-    @AppStorage(ComposerStyle.storageKey) private var designStyle: ComposerStyle = .appleDesign
 
     /// - Parameters:
     ///   - title: the navigation bar's title.
@@ -59,7 +57,6 @@ struct SettingsPage<Content: View>: View {
                 if let onDone {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done", action: onDone)
-                            .settingsAccentTint(enabled: designStyle == .classic)
                             .accessibilityIdentifier("settings.done")
                     }
                 }
@@ -71,12 +68,9 @@ struct SettingsPage<Content: View>: View {
 
 /// A settings section header.
 ///
-/// Classic keeps the readable cut of the icon's cyan. Apple Design uses the
-/// system's secondary header colour: the cyan was a brand column, and a
-/// native Settings page does not dye its headers.
+/// The system's secondary header colour; Settings never dyes its headers.
 struct SettingsSectionHeader: View {
     private let title: LocalizedStringKey
-    @AppStorage(ComposerStyle.storageKey) private var designStyle: ComposerStyle = .appleDesign
 
     /// - Parameter title: the section's name.
     init(_ title: LocalizedStringKey) {
@@ -85,21 +79,18 @@ struct SettingsSectionHeader: View {
 
     var body: some View {
         Text(title)
-            .foregroundStyle(designStyle == .appleDesign ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.accentText))
+            .foregroundStyle(.secondary)
     }
 }
 
 /// A settings row's label.
 ///
-/// Classic draws the symbol and the title in the same accent as the
-/// directory. Apple Design draws the title alone, in the primary label
-/// colour: a toggle that also carries a tinted symbol is the noise the
-/// native page does not have. The symbol stays in the call so the classic
-/// row and the source contracts keep their shape.
+/// Settings draws the title alone, in the primary label colour: the system
+/// Settings row does not carry a tinted symbol. The symbol stays in the call
+/// so the source contracts keep their shape.
 struct SettingsRowLabel: View {
     private let title: LocalizedStringKey
     private let systemImage: String
-    @AppStorage(ComposerStyle.storageKey) private var designStyle: ComposerStyle = .appleDesign
 
     /// - Parameters:
     ///   - title: what the row is called.
@@ -110,13 +101,8 @@ struct SettingsRowLabel: View {
     }
 
     var body: some View {
-        if designStyle == .appleDesign {
-            Text(title)
-                .foregroundStyle(.primary)
-        } else {
-            Label(title, systemImage: systemImage)
-                .foregroundStyle(Theme.accentText)
-        }
+        Text(title)
+            .foregroundStyle(.primary)
     }
 }
 
@@ -194,37 +180,24 @@ struct SettingsFeatureHeader: View {
     }
 }
 
-/// A footer that keeps the long Classic sentence and shows a short one in
-/// Apple Design.
-///
-/// The classic string is already localized by the caller, so it is drawn
-/// verbatim: looking it up again would search for the translation.
+/// A settings page footer. Settings always shows the concise Apple Design
+/// sentence; `classic` remains in the initializer so existing call sites and
+/// source contracts stay valid.
 struct SettingsFootnote: View {
-    @AppStorage(ComposerStyle.storageKey) private var designStyle: ComposerStyle = .appleDesign
     var apple: LocalizedStringKey
-    var classic: String
+    var classic: String = ""
 
     var body: some View {
-        if designStyle == .appleDesign {
-            Text(apple)
-        } else {
-            Text(verbatim: classic)
-        }
+        Text(apple)
     }
 }
 
-/// Classic dyes a control with `Theme.accentText`. Apple Design leaves the
-/// system button alone.
+/// Kept for source compatibility; Settings leaves the system button alone.
 struct SettingsAccentTint: ViewModifier {
     var enabled: Bool
 
-    @ViewBuilder
     func body(content: Content) -> some View {
-        if enabled {
-            content.tint(Theme.accentText)
-        } else {
-            content
-        }
+        content
     }
 }
 
@@ -232,6 +205,20 @@ extension View {
     /// Apply the classic settings accent when `enabled` is true.
     func settingsAccentTint(enabled: Bool) -> some View {
         modifier(SettingsAccentTint(enabled: enabled))
+    }
+
+    /// The converged iOS 26 settings list: inset grouped, narrower 20pt
+    /// horizontal content margin, and breathing room between sections. Settings
+    /// always calls this with `true`.
+    @ViewBuilder
+    func appleSettingsListStyle(enabled: Bool) -> some View {
+        if enabled {
+            listStyle(.insetGrouped)
+                .contentMargins(.horizontal, 20, for: .scrollContent)
+                .listSectionSpacing(18)
+        } else {
+            self
+        }
     }
 }
 

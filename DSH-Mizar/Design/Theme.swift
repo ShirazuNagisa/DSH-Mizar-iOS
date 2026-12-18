@@ -17,6 +17,7 @@
 
 import SwiftUI
 import UIKit
+import MizarKit
 
 enum Theme {
     /// Corner radii, smallest to largest. Nest them concentrically: a surface
@@ -136,4 +137,102 @@ enum Theme {
             ? UIColor(white: 0, alpha: 0.45)
             : UIColor(white: 0, alpha: 0.20)
     })
+}
+
+// MARK: - Appearance preferences
+
+extension AppearanceTheme {
+    /// The SwiftUI colour scheme to force, or `nil` to follow the system.
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+
+    /// The UIKit interface style applied to every window.
+    var userInterfaceStyle: UIUserInterfaceStyle {
+        switch self {
+        case .system: .unspecified
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
+extension AccentTint {
+    /// The tint as UIKit, or `nil` for `.mizar` so the asset catalogue's own
+    /// accent stays what every screen has always used.
+    var uiColor: UIColor? {
+        switch self {
+        case .mizar:
+            return nil
+        case .indigo:
+            return UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.56, green: 0.55, blue: 0.98, alpha: 1)
+                    : UIColor(red: 0.35, green: 0.34, blue: 0.84, alpha: 1)
+            }
+        case .emerald:
+            return UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.28, green: 0.80, blue: 0.63, alpha: 1)
+                    : UIColor(red: 0.06, green: 0.55, blue: 0.42, alpha: 1)
+            }
+        case .coral:
+            return UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.98, green: 0.53, blue: 0.46, alpha: 1)
+                    : UIColor(red: 0.86, green: 0.35, blue: 0.30, alpha: 1)
+            }
+        case .graphite:
+            return UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.70, green: 0.73, blue: 0.78, alpha: 1)
+                    : UIColor(red: 0.36, green: 0.39, blue: 0.44, alpha: 1)
+            }
+        }
+    }
+
+    /// The tint as SwiftUI, or `nil` for `.mizar` so the default accent
+    /// environment stays untouched.
+    var color: Color? {
+        uiColor.map(Color.init(_:))
+    }
+}
+
+/// Applies the appearance choices to every UIKit window the app has.
+///
+/// The shell hosts its surfaces in child `UIHostingController`s and presents
+/// sheets from them; a window-level override is what makes those inherit the
+/// theme immediately rather than only the root SwiftUI tree.
+@MainActor
+enum AppearanceSync {
+    static func apply(theme: AppearanceTheme, tint: AccentTint) {
+        let style = theme.userInterfaceStyle
+        let windowTint = tint.uiColor ?? UIColor(named: "AccentColor") ?? .systemBlue
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                window.overrideUserInterfaceStyle = style
+                window.tintColor = windowTint
+            }
+        }
+    }
+}
+
+/// Applies the chosen accent tint.
+///
+/// `content.tint(tint.color)` is unconditional on purpose: a conditional
+/// branch changes the root view type when the operator toggles between the
+/// default accent and a colour, which tears down the mounted Settings sheet
+/// and drops the app back on Home. Passing the optional colour through keeps
+/// the view identity stable (`nil` restores the asset's own accent).
+struct AppearanceTintModifier: ViewModifier {
+    let tint: AccentTint
+
+    func body(content: Content) -> some View {
+        content.tint(tint.color)
+    }
 }

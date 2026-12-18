@@ -188,7 +188,24 @@ struct SidebarMorphPlacement: Equatable {
 @MainActor
 @Observable
 final class SidebarMorphStore {
-    var expandedKind: SidebarMorphKind?
+    var expandedKind: SidebarMorphKind? {
+        didSet {
+            let previousRefresh: SidebarMorphKind? =
+                (oldValue == .syncProgress || oldValue == .refreshUnreachable) ? oldValue : nil
+            let currentRefresh: SidebarMorphKind? =
+                (expandedKind == .syncProgress || expandedKind == .refreshUnreachable) ? expandedKind : nil
+            if previousRefresh != currentRefresh {
+                refreshExpandedKind = currentRefresh
+            }
+            let create = expandedKind == .newSession
+            if createExpanded != create {
+                createExpanded = create
+            }
+        }
+    }
+    /// Narrowed mirrors so opening a bottom card does not invalidate the top slots.
+    private(set) var refreshExpandedKind: SidebarMorphKind?
+    private(set) var createExpanded = false
     var pinnedFrames: [SidebarMorphKind: CGRect] = [:]
     var agentExpanded: Bool = false
     var agentCapsuleFrame: CGRect = .zero
@@ -251,6 +268,34 @@ final class SidebarMorphStore {
             expandedKind = nil
         } completion: { }
         after?()
+    }
+
+    /// Dismisses any open sidebar card without running a competing morph-out
+    /// animation, then invokes `action` on a fresh frame.
+    ///
+    /// Presenting a UIKit `.sheet` on the same frame as a Liquid Glass
+    /// `.matchedGeometry` collapse makes sheet construction fight the spring
+    /// animation and freezes a half-shrunk card behind the rising sheet.
+    func collapseForPresentation(then action: @escaping () -> Void) {
+        if expandedKind?.resignsKeyboardOnDismiss == true {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+
+        guard expandedKind != nil || agentExpanded else {
+            action()
+            return
+        }
+
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            expandedKind = nil
+            agentExpanded = false
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16)) {
+            action()
+        }
     }
 
     func collapseAll() {
@@ -351,7 +396,6 @@ struct SidebarBalanceLabel: View {
 /// Draws each sidebar control and its expanded Liquid Glass card inside its own
 /// dedicated `GlassEffectContainer(spacing: 0)` so buttons never bleed together.
 struct SidebarMorphOverlay: View {
-    @Environment(AppModel.self) private var model
     let store: SidebarMorphStore
     let refreshing: Bool
     let connectionStatus: String
@@ -361,16 +405,14 @@ struct SidebarMorphOverlay: View {
     let onOpenSettings: () -> Void
 
     nonisolated private static let spaceName = "sidebar.morph.space"
+    @State private var safeTop: CGFloat = 0
+    @State private var safeBottom: CGFloat = 0
 
     var body: some View {
-        GeometryReader { safeProxy in
-            let safeTop = safeProxy.safeAreaInsets.top
-            let safeBottom = safeProxy.safeAreaInsets.bottom
-
+        ZStack {
             GeometryReader { fullProxy in
                 let origin = fullProxy.frame(in: .global).origin
                 let size = fullProxy.size
-                let bottomCardExpanded = store.expandedKind?.verticalAnchor == .bottom
 
                 ZStack(alignment: .topLeading) {
                     if let refreshGlobal = store.pinnedFrames[.syncProgress] {
@@ -395,19 +437,17 @@ struct SidebarMorphOverlay: View {
                             safeBottom: safeBottom,
                             status: connectionStatus,
                             route: connectionRoute,
-                            bottomCardExpanded: bottomCardExpanded,
                             spaceName: Self.spaceName,
                         )
                     }
 
-                    if model.agentTarget?.engine == .dsh, let balanceGlobal = store.pinnedFrames[.balance] {
+                    if let balanceGlobal = store.pinnedFrames[.balance] {
                         BalanceMorphSlot(
                             store: store,
                             anchorLocal: localRect(balanceGlobal, origin: origin),
                             containerSize: size,
                             safeTop: safeTop,
                             safeBottom: safeBottom,
-                            bottomCardExpanded: bottomCardExpanded,
                             spaceName: Self.spaceName,
                         )
                     }
@@ -419,7 +459,6 @@ struct SidebarMorphOverlay: View {
                             containerSize: size,
                             safeTop: safeTop,
                             safeBottom: safeBottom,
-                            bottomCardExpanded: bottomCardExpanded,
                             spaceName: Self.spaceName,
                             onOpenAccount: onOpenAccount,
                             onOpenSettings: onOpenSettings,
@@ -439,20 +478,18 @@ struct SidebarMorphOverlay: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .coordinateSpace(name: Self.spaceName)
-                .mizarFeedback(.impact(flexibility: .soft), trigger: store.expandedKind)
                 .background {
-                    OutsideWindowTouchObserver(
-                        excludedLocalRectProvider: { store.expandedCardLocalRect },
-                        isActive: store.expandedKind != nil,
-                    ) {
-                        store.collapse()
-                    }
+                    SidebarOverlayTouchAndFeedback(store: store)
                 }
             }
             // Ignore container safe areas so global frames map directly into local
             // coordinates, while keeping keyboard safe area active so input cards
             // shift above the keyboard automatically.
             .ignoresSafeArea(.container, edges: .all)
+        }
+        .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { insets in
+            if abs(insets.top - safeTop) > 0.5 { safeTop = insets.top }
+            if abs(insets.bottom - safeBottom) > 0.5 { safeBottom = insets.bottom }
         }
     }
 
@@ -463,6 +500,23 @@ struct SidebarMorphOverlay: View {
             width: global.width,
             height: global.height,
         )
+    }
+}
+
+private struct SidebarOverlayTouchAndFeedback: View {
+    let store: SidebarMorphStore
+
+    var body: some View {
+        Color.clear
+            .mizarFeedback(.impact(flexibility: .soft), trigger: store.expandedKind)
+            .background {
+                OutsideWindowTouchObserver(
+                    excludedLocalRectProvider: { store.expandedCardLocalRect },
+                    isActive: store.expandedKind != nil,
+                ) {
+                    store.collapse()
+                }
+            }
     }
 }
 
@@ -482,8 +536,9 @@ private struct RefreshMorphSlot: View {
     @Namespace private var glass
 
     var body: some View {
-        let activeKind: SidebarMorphKind = store.expandedKind == .refreshUnreachable ? .refreshUnreachable : .syncProgress
-        let isExpanded = store.expandedKind == .syncProgress || store.expandedKind == .refreshUnreachable
+        let activeKind: SidebarMorphKind =
+            store.refreshExpandedKind == .refreshUnreachable ? .refreshUnreachable : .syncProgress
+        let isExpanded = store.refreshExpandedKind != nil
         let placement = SidebarMorphPlacement.compute(
             kind: activeKind,
             anchorLocal: anchorLocal,
@@ -548,13 +603,13 @@ private struct ConnectionMorphSlot: View {
     let safeBottom: CGFloat
     let status: String
     let route: String
-    let bottomCardExpanded: Bool
     let spaceName: String
 
     @Namespace private var glass
 
     var body: some View {
         let isExpanded = store.expandedKind == .connection
+        let bottomCardExpanded = store.expandedKind?.verticalAnchor == .bottom
         let isOccluded = !isExpanded && bottomCardExpanded
         let placement = SidebarMorphPlacement.compute(
             kind: .connection,
@@ -614,18 +669,26 @@ private struct ConnectionMorphSlot: View {
 }
 
 private struct BalanceMorphSlot: View {
+    @Environment(AppModel.self) private var model
     let store: SidebarMorphStore
     let anchorLocal: CGRect
     let containerSize: CGSize
     let safeTop: CGFloat
     let safeBottom: CGFloat
-    let bottomCardExpanded: Bool
     let spaceName: String
 
     @Namespace private var glass
 
     var body: some View {
+        if model.agentTarget?.engine == .dsh {
+            card
+        }
+    }
+
+    @ViewBuilder
+    private var card: some View {
         let isExpanded = store.expandedKind == .balance
+        let bottomCardExpanded = store.expandedKind?.verticalAnchor == .bottom
         let isOccluded = !isExpanded && bottomCardExpanded
         let placement = SidebarMorphPlacement.compute(
             kind: .balance,
@@ -682,7 +745,6 @@ private struct SettingsMorphSlot: View {
     let containerSize: CGSize
     let safeTop: CGFloat
     let safeBottom: CGFloat
-    let bottomCardExpanded: Bool
     let spaceName: String
     let onOpenAccount: () -> Void
     let onOpenSettings: () -> Void
@@ -691,6 +753,7 @@ private struct SettingsMorphSlot: View {
 
     var body: some View {
         let isExpanded = store.expandedKind == .settingsMenu
+        let bottomCardExpanded = store.expandedKind?.verticalAnchor == .bottom
         let isOccluded = !isExpanded && bottomCardExpanded
         let placement = SidebarMorphPlacement.compute(
             kind: .settingsMenu,
@@ -763,7 +826,7 @@ private struct CreateMorphSlot: View {
     @Namespace private var glass
 
     var body: some View {
-        let isExpanded = store.expandedKind == .newSession
+        let isExpanded = store.createExpanded
         let placement = SidebarMorphPlacement.compute(
             kind: .newSession,
             anchorLocal: anchorLocal,

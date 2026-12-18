@@ -57,7 +57,10 @@ struct SidebarView: View {
     var body: some View {
         Group {
             if designStyle == .classic {
-                ClassicSidebarView()
+                ClassicSidebarView(
+                    onOpenSettings: { openSettingsSheet(topic: nil) },
+                    onOpenAccount: { openAccountSheet() }
+                )
             } else {
                 appleSidebar
             }
@@ -66,6 +69,44 @@ struct SidebarView: View {
         // morph away in the same update that swaps the chrome.
         .onChange(of: designStyle) { _, _ in
             morph.collapseAll()
+        }
+        .onChange(of: settingsSheet != nil) { _, presented in
+            shell.settingsPresented = presented
+        }
+        .sheet(item: $settingsSheet) { destination in
+            switch destination {
+            case .account(let token):
+                NavigationStack {
+                    AccountScreen(onDone: { settingsSheet = nil })
+                }
+                .id(token)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+            case .settings(let token, let topic):
+                SettingsView(
+                    onDone: { settingsSheet = nil },
+                    animationToken: token,
+                    initialTopic: topic,
+                )
+                // One identity per request: a banner that asks for a page
+                // while the sheet is already open must land on that page,
+                // and a fresh stack is the smallest way to say so.
+                .id(token)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+            }
+        }
+        // The gear is not the only way in any more: a banner's button can
+        // ask for one page, and this is what turns that request into the
+        // sheet the operator sees. It lives above the style branch so
+        // switching Apple Design <-> Classic never tears down the sheet.
+        .onChange(of: model.settingsRequest, initial: true) { _, request in
+            guard let request else { return }
+            let topic = request.topic
+            model.consumeSettingsRequest()
+            morph.collapseForPresentation {
+                openSettingsSheet(topic: topic)
+            }
         }
     }
 
@@ -111,8 +152,8 @@ struct SidebarView: View {
                 connectionStatus: SidebarConnectionCopy.status(for: model),
                 connectionRoute: SidebarConnectionCopy.route(for: model),
                 onTapRefresh: handleRefreshTap,
-                onOpenAccount: { morph.collapse { openAccountSheet() } },
-                onOpenSettings: { morph.collapse { openSettingsSheet(topic: nil) } },
+                onOpenAccount: { morph.collapseForPresentation { openAccountSheet() } },
+                onOpenSettings: { morph.collapseForPresentation { openSettingsSheet(topic: nil) } },
             )
         }
         .background {
@@ -126,44 +167,6 @@ struct SidebarView: View {
                 settingsPresented: settingsSheet != nil,
                 scenePhase: scenePhase,
             )
-        }
-        // Reported to the shell so the preview sheet does not try to come
-        // up on top of this one: two sheets from two hosting roots are two
-        // windows the system will not stack.
-        .onChange(of: settingsSheet != nil) { _, presented in
-            shell.settingsPresented = presented
-        }
-        .sheet(item: $settingsSheet) { destination in
-            switch destination {
-            case .account(let token):
-                NavigationStack {
-                    AccountScreen(onDone: { settingsSheet = nil })
-                }
-                .id(token)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-            case .settings(let token, let topic):
-                SettingsView(
-                    onDone: { settingsSheet = nil },
-                    animationToken: token,
-                    initialTopic: topic,
-                )
-                // One identity per request: a banner that asks for a page
-                // while the sheet is already open must land on that page,
-                // and a fresh stack is the smallest way to say so.
-                .id(token)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-            }
-        }
-        // The gear is not the only way in any more: a banner's button can
-        // ask for one page, and this is what turns that request into the
-        // sheet the operator sees.
-        .onChange(of: model.settingsRequest) { _, request in
-            guard let request else { return }
-            morph.collapseAll()
-            openSettingsSheet(topic: request.topic)
-            model.consumeSettingsRequest()
         }
         .onChange(of: model.selectedSessionId, initial: true) { _, selected in
             revealSelection(selected)
@@ -893,4 +896,10 @@ struct NamingWindow: View {
             }
         }
     }
+}
+
+#Preview("Classic Sidebar") {
+    ClassicSidebarView()
+        .environment(AppModel())
+        .environment(ShellState())
 }

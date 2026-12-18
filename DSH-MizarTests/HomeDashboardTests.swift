@@ -191,6 +191,11 @@ struct HomeDashboardTests {
             [
                 ".accessibilityIdentifier(\"home.computer\")",
                 ".accessibilityIdentifier(\"home.recent.title\")",
+                ".accessibilityIdentifier(\"home.status.pill\")",
+                "HomeYearCard(",
+                "HomeRecentCard(",
+                "HomeInsightsBento(",
+                "HomeNewSessionMorphOverlay()",
                 "padding(.horizontal, 16)",
                 ".scrollIndicators(.hidden)",
                 ".scrollBounceBehavior(.basedOnSize)",
@@ -203,27 +208,210 @@ struct HomeDashboardTests {
             [
                 ".accessibilityIdentifier(\"home.reading.Active days\")",
                 ".accessibilityIdentifier(\"home.reading.Messages\")",
-                ".accessibilityIdentifier(\"home.readings\")",
                 ".accessibilityIdentifier(\"home.heatmap\")",
                 ".accessibilityIdentifier(\"home.lastSession\")",
-                "id: \"Sessions\"",
-                "id: \"Busiest hour\"",
-                "id: \"Top model\"",
                 "DragGesture(minimumDistance: 0)",
                 "scaleEffect(selected ? 1.35 : 1)",
                 "AgentMark(engine: engine, size: 18)",
                 "AgentMark(engine: engine, size: 16)",
+                "HomeHeatmapRange",
+                "monthLabels(",
             ],
             in: "DSH-Mizar/Views/Shell/HomeDashboard.swift",
             describing: "the year card",
         )
-        for path in [
+        try AppSourceContract.expectFragments(
+            [
+                ".accessibilityIdentifier(\"home.readings\")",
+                ".accessibilityIdentifier(\"home.reading.Sessions\")",
+                ".accessibilityIdentifier(\"home.reading.Busiest hour\")",
+                ".accessibilityIdentifier(\"home.reading.Top model\")",
+                ".accessibilityIdentifier(\"home.running.card\")",
+                ".accessibilityIdentifier(\"home.bento.rhythm\")",
+                ".accessibilityIdentifier(\"home.bento.models\")",
+                ".accessibilityIdentifier(\"home.newSession\")",
+                "HomeHourlyRhythmChart",
+                "OutsideWindowTouchObserver",
+            ],
+            in: "DSH-Mizar/Views/Shell/HomeInsightsCards.swift",
+            describing: "the home insight cards",
+        )
+        let paths = [
             "DSH-Mizar/Views/Shell/HomeView.swift",
             "DSH-Mizar/Views/Shell/HomeDashboard.swift",
-        ] {
+            "DSH-Mizar/Views/Shell/HomeInsightsCards.swift",
+        ]
+        for path in paths {
             let text = try AppSourceContract.text(at: path)
             #expect(!text.contains("arrow.uturn.backward"), "\(path) still draws the generic back arrow")
         }
+        let combined = try paths.map { try AppSourceContract.text(at: $0) }.joined(separator: "\n")
+        for identifier in [
+            "home.computer",
+            "home.recent.title",
+            "home.readings",
+            "home.reading.Active days",
+            "home.reading.Messages",
+            "home.heatmap",
+            "home.lastSession",
+            "home.reading.Sessions",
+            "home.reading.Busiest hour",
+            "home.reading.Top model",
+        ] {
+            #expect(
+                combined.contains(".accessibilityIdentifier(\"\(identifier)\")"),
+                "the home UI contract lost \(identifier)",
+            )
+        }
+        let home = try AppSourceContract.text(at: "DSH-Mizar/Views/Shell/HomeView.swift")
+        #expect(!home.contains("ClassicHomePage(") && !home.contains("designStyle"))
+    }
+
+    @Test("the insights fold 24 hours, three models, tokens and the streak from the host rows")
+    func insightsFoldTheHistory() {
+        let overview = UsageOverview(sessions: 5, days: [
+            UsageDay(
+                date: "2026-12-14",
+                messages: 4,
+                inputTokens: 100,
+                outputTokens: 50,
+                hours: hours([10: 3, 14: 7]),
+                models: [
+                    ModelUsage(model: "provider/deepseek-v4.1", messages: 3, inputTokens: 70, outputTokens: 35),
+                    ModelUsage(model: "gpt-mini", messages: 1, inputTokens: 30, outputTokens: 15),
+                ],
+            ),
+            UsageDay(
+                date: "2026-12-15",
+                messages: 6,
+                inputTokens: 200,
+                outputTokens: 80,
+                hours: hours([9: 2, 14: 5]),
+                models: [
+                    ModelUsage(model: "provider/deepseek-v4.1", messages: 4, inputTokens: 120, outputTokens: 50),
+                    ModelUsage(model: "claude-sonnet", messages: 2, inputTokens: 80, outputTokens: 30),
+                ],
+            ),
+            UsageDay(
+                date: "2026-12-16",
+                messages: 10,
+                inputTokens: 300,
+                outputTokens: 70,
+                hours: hours([9: 1]),
+                models: [
+                    ModelUsage(model: "gpt-mini", messages: 3, inputTokens: 100, outputTokens: 25),
+                    ModelUsage(model: "claude-sonnet", messages: 1, inputTokens: 100, outputTokens: 20),
+                    ModelUsage(model: "other-model", messages: 2, inputTokens: 100, outputTokens: 25),
+                ],
+            ),
+        ])
+        let insights = HomeInsightsData.make(
+            overview: overview,
+            today: date("2026-12-16"),
+            calendar: calendar(),
+        )
+        #expect(insights.hourlyBuckets.count == 24)
+        #expect(insights.hourlyBuckets[14] == 12)
+        #expect(insights.hourlyBuckets[9] == 3)
+        #expect(insights.peakHour == 14)
+        #expect(insights.inputTokens == 600)
+        #expect(insights.outputTokens == 200)
+        #expect(insights.currentStreakDays == 3)
+        #expect(insights.topModels.count == 3)
+        #expect(insights.topModels.map(\.messages) == [7, 4, 3])
+        #expect(insights.topModels.first?.displayName == "deepseek-v4.1")
+        #expect(abs((insights.topModels.first?.share ?? 0) - 7.0 / 16.0) < 0.0001)
+        #expect(abs(insights.topModels.map(\.share).reduce(0, +) - 14.0 / 16.0) < 0.0001)
+
+        let yesterday = HomeInsightsData.make(
+            overview: UsageOverview(sessions: 1, days: [
+                UsageDay(date: "2026-12-14", messages: 1, inputTokens: 1, outputTokens: 1),
+                UsageDay(date: "2026-12-15", messages: 1, inputTokens: 1, outputTokens: 1),
+            ]),
+            today: date("2026-12-16"),
+            calendar: calendar(),
+        )
+        #expect(yesterday.currentStreakDays == 2)
+
+        let broken = HomeInsightsData.make(
+            overview: UsageOverview(sessions: 1, days: [
+                UsageDay(date: "2026-12-14", messages: 1, inputTokens: 1, outputTokens: 1),
+                UsageDay(date: "2026-12-16", messages: 1, inputTokens: 1, outputTokens: 1),
+            ]),
+            today: date("2026-12-16"),
+            calendar: calendar(),
+        )
+        #expect(broken.currentStreakDays == 1)
+
+        let stale = HomeInsightsData.make(
+            overview: UsageOverview(sessions: 1, days: [
+                UsageDay(date: "2026-12-10", messages: 1, inputTokens: 1, outputTokens: 1),
+            ]),
+            today: date("2026-12-16"),
+            calendar: calendar(),
+        )
+        #expect(stale.currentStreakDays == 0)
+        #expect(HomeInsightsData.make(overview: nil).topModels.isEmpty)
+        #expect(HomeInsightsData.make(overview: nil).hourlyBuckets.count == 24)
+    }
+
+    @Test("compact token labels and short model names stay tidy")
+    func compactFiguresFormat() {
+        #expect(HomeInsightsData.compactTokens(0) == "0")
+        #expect(HomeInsightsData.compactTokens(842) == "842")
+        #expect(HomeInsightsData.compactTokens(1_000) == "1K")
+        #expect(HomeInsightsData.compactTokens(12_400) == "12.4K")
+        #expect(HomeInsightsData.compactTokens(999_000) == "999K")
+        #expect(HomeInsightsData.compactTokens(1_200_000) == "1.2M")
+        #expect(HomeInsightsData.compactTokens(14_000_000) == "14M")
+        #expect(HomeInsightsData.shortModelName("opencode-go/deepseek-v4.1") == "deepseek-v4.1")
+        #expect(HomeInsightsData.shortModelName("deepseek-v4.1") == "deepseek-v4.1")
+        #expect(HomeInsightsData.shortModelName("vendor/family/model") == "model")
+    }
+
+    @Test("heatmap ranges keep their geometry and month ticks never crowd")
+    func rangesAndMonthLabels() {
+        #expect(HomeHeatmapRange.allCases.map(\.days) == [112, 182, 371])
+        #expect(HomeHeatmapRange.allCases.first == .quarter)
+        #expect(HomeHeatmapRange.quarter.maxCellSide == 20)
+        #expect(HomeHeatmapRange.quarter.gap == 4)
+        #expect(HomeHeatmapRange.halfYear.days == 182)
+        #expect(HomeHeatmapRange.halfYear.maxCellSide == 14)
+        #expect(HomeHeatmapRange.halfYear.gap == 3)
+        #expect(HomeHeatmapRange.year.days == 371)
+        #expect(HomeHeatmapRange.year.maxCellSide == 9)
+        #expect(HomeHeatmapRange.year.gap == 2)
+
+        #expect(UsageHeatmapGeometry.cellSide(width: 800, columnCount: 10, gap: 3.5, maxSide: 15) == 15)
+        #expect(UsageHeatmapGeometry.gridHeight(side: 15, gap: 3.5) == 126)
+        #expect(UsageHeatmapGeometry.index(along: 16.5, side: 15, count: 10, gap: 3.5) == 0)
+        #expect(UsageHeatmapGeometry.index(along: 18, side: 15, count: 10, gap: 3.5) == 1)
+
+        let model = UsageHeatmapModel.make(
+            days: [],
+            span: HomeHeatmapRange.quarter.days,
+            today: date("2026-12-16"),
+            calendar: calendar(),
+        )
+        let english = model.monthLabels(
+            calendar: calendar(),
+            locale: Locale(identifier: "en_US"),
+        )
+        #expect(!english.isEmpty)
+        #expect(english.contains { $0.title == "Dec" })
+        #expect(zip(english, english.dropFirst()).allSatisfy { $0.column + 3 <= $1.column })
+        let chinese = model.monthLabels(
+            calendar: calendar(),
+            locale: Locale(identifier: "zh_Hans_CN"),
+        )
+        #expect(!chinese.isEmpty)
+        #expect(chinese.allSatisfy { $0.title.contains("月") })
+        let spaced = model.monthLabels(
+            calendar: calendar(),
+            locale: Locale(identifier: "en_US"),
+            minColumnGap: 5,
+        )
+        #expect(zip(spaced, spaced.dropFirst()).allSatisfy { $0.column + 5 <= $1.column })
     }
 
     private func hours(_ pairs: [Int: Int]) -> [Int] {
@@ -272,11 +460,67 @@ struct HomeDashboardRenderingTests {
         #expect(inkPixels(of: recent) > 200, "the recent card painted \(inkPixels(of: recent)) ink pixels")
     }
 
-    private func session(_ id: String, title: String, cwd: String?) -> SessionRow {
+    @Test("the bento readings and the running card paint")
+    func bentoAndRunningPaint() throws {
+        let overview = UsageOverview(sessions: 3, days: [
+            UsageDay(
+                date: "2026-12-14",
+                messages: 4,
+                inputTokens: 1_200,
+                outputTokens: 800,
+                hours: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 7],
+                models: [
+                    ModelUsage(model: "deepseek-v4.1", messages: 3, inputTokens: 900, outputTokens: 600),
+                    ModelUsage(model: "claude-sonnet", messages: 1, inputTokens: 300, outputTokens: 200),
+                ],
+            ),
+        ])
+        let figures = HomeUsageFigures.make(overview: overview, loading: false)
+        let insights = HomeInsightsData.make(overview: overview)
+        let bento = try SnapshotHarness.render(
+            HomeInsightsBento(
+                overview: overview,
+                loading: false,
+                figures: figures,
+                insights: insights,
+            )
+            .padding(16),
+            size: CGSize(width: 360, height: 220),
+            scale: 2,
+        )
+        #expect(inkPixels(of: bento) > 400, "the bento painted \(inkPixels(of: bento)) ink pixels")
+
+        let running = try SnapshotHarness.render(
+            HomeRunningCard(
+                sessions: [
+                    session(
+                        "claude:running",
+                        title: "Ship the redesign",
+                        cwd: "/work/DSH-Mizar",
+                        running: true,
+                    ),
+                ],
+                titles: [:],
+                fallbackEngine: .dsh,
+                open: { _ in },
+            )
+            .padding(16),
+            size: CGSize(width: 360, height: 180),
+            scale: 2,
+        )
+        #expect(inkPixels(of: running) > 200, "the running card painted \(inkPixels(of: running)) ink pixels")
+    }
+
+    private func session(
+        _ id: String,
+        title: String,
+        cwd: String?,
+        running: Bool = false,
+    ) -> SessionRow {
         SessionRow(
             sessionId: id,
             updatedAt: Date().timeIntervalSince1970 * 1000 - 180_000,
-            running: false,
+            running: running,
             blank: false,
             agentAvailable: true,
             cwd: cwd,

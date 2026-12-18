@@ -122,6 +122,61 @@ final class AppSettings {
             || ProcessInfo.processInfo.arguments.contains("-mizarDesktopEnhance")
     }
 
+    // MARK: - New preferences
+
+    /// Which appearance the app draws in.
+    var appearanceTheme: AppearanceTheme { values.appearanceTheme }
+
+    /// Which accent tint the app uses.
+    var accentTint: AccentTint { values.accentTint }
+
+    /// How large reading text is drawn.
+    var readingScale: ReadingTextScale { values.readingScale }
+
+    /// Whether a finished turn's process starts unfolded.
+    var expandThinkingByDefault: Bool { values.expandThinkingByDefault }
+
+    /// Whether code blocks wrap instead of scrolling sideways.
+    var wrapCodeBlocks: Bool { values.wrapCodeBlocks }
+
+    /// Whether a live answer reveals itself character by character.
+    var typewriterStreaming: Bool { values.typewriterStreaming }
+
+    /// Whether holding the resting composer starts dictation.
+    var holdToDictateEnabled: Bool { values.holdToDictateEnabled }
+
+    /// Whether a finished dictation transcript is sent automatically.
+    var dictationAutoSend: Bool { values.dictationAutoSend }
+
+    /// Whether dragging the conversation dismisses the keyboard.
+    var scrollDismissesKeyboard: Bool { values.scrollDismissesKeyboard }
+
+    /// Whether opening a live session puts the keyboard in the composer.
+    var autoFocusComposerOnOpen: Bool { values.autoFocusComposerOnOpen }
+
+    /// Whether a horizontal swipe from the closed shell opens a drawer.
+    var swipeToOpenDrawers: Bool { values.swipeToOpenDrawers }
+
+    /// Whether one agent may send notifications.
+    func isAgentNotificationEnabled(_ engine: String) -> Bool {
+        values.agentNotifications.isEnabled(for: engine)
+    }
+
+    /// Which notification kinds the host should skip for this agent.
+    func effectiveMutedKinds(for engine: String?) -> [String] {
+        values.effectiveMutedKinds(for: engine)
+    }
+
+    /// Whether a notification should be presented at all.
+    func shouldPresentNotification(
+        kind: NotificationKind?,
+        engine: String,
+        title: String,
+        body: String,
+    ) -> Bool {
+        values.shouldPresentNotification(kind: kind, engine: engine, title: title, body: body)
+    }
+
     /// Write a change to the log.
     ///
     /// One line per switch that moved, and none for the ones that did not: this
@@ -155,6 +210,61 @@ final class AppSettings {
                 "prompt enhancement \(values.enhanceWithDesktopModel ? "desktop" : "on-device")",
             )
         }
+        if old.appearanceTheme != values.appearanceTheme {
+            ActivityLog.shared.add(.settings, "appearance \(values.appearanceTheme.rawValue)")
+        }
+        if old.accentTint != values.accentTint {
+            ActivityLog.shared.add(.settings, "accent \(values.accentTint.rawValue)")
+        }
+        if old.readingScale != values.readingScale {
+            ActivityLog.shared.add(.settings, "reading scale \(values.readingScale.rawValue)")
+        }
+        if old.expandThinkingByDefault != values.expandThinkingByDefault {
+            ActivityLog.shared.add(
+                .settings,
+                "expand thinking \(values.expandThinkingByDefault ? "on" : "off")",
+            )
+        }
+        if old.wrapCodeBlocks != values.wrapCodeBlocks {
+            ActivityLog.shared.add(.settings, "wrap code blocks \(values.wrapCodeBlocks ? "on" : "off")")
+        }
+        if old.typewriterStreaming != values.typewriterStreaming {
+            ActivityLog.shared.add(.settings, "typewriter streaming \(values.typewriterStreaming ? "on" : "off")")
+        }
+        if old.holdToDictateEnabled != values.holdToDictateEnabled {
+            ActivityLog.shared.add(.settings, "hold to dictate \(values.holdToDictateEnabled ? "on" : "off")")
+        }
+        if old.dictationAutoSend != values.dictationAutoSend {
+            ActivityLog.shared.add(.settings, "dictation auto send \(values.dictationAutoSend ? "on" : "off")")
+        }
+        if old.scrollDismissesKeyboard != values.scrollDismissesKeyboard {
+            ActivityLog.shared.add(
+                .settings,
+                "scroll dismisses keyboard \(values.scrollDismissesKeyboard ? "on" : "off")",
+            )
+        }
+        if old.autoFocusComposerOnOpen != values.autoFocusComposerOnOpen {
+            ActivityLog.shared.add(
+                .settings,
+                "auto focus composer \(values.autoFocusComposerOnOpen ? "on" : "off")",
+            )
+        }
+        if old.swipeToOpenDrawers != values.swipeToOpenDrawers {
+            ActivityLog.shared.add(.settings, "swipe to open drawers \(values.swipeToOpenDrawers ? "on" : "off")")
+        }
+        if old.agentNotifications != values.agentNotifications {
+            let muted = values.agentNotifications.mutedEngines.sorted()
+            ActivityLog.shared.add(
+                .settings,
+                "agent notifications muted: \(muted.isEmpty ? "none" : muted.joined(separator: ", "))",
+            )
+        }
+        if old.notificationContentFilter != values.notificationContentFilter {
+            ActivityLog.shared.add(
+                .settings,
+                "notification filter \(values.notificationContentFilter.mode.rawValue)",
+            )
+        }
         for kind in NotificationKind.allCases
         where old.notifications.isEnabled(kind) != values.notifications.isEnabled(kind) {
             let state = values.notifications.isEnabled(kind) ? "on" : "off"
@@ -165,7 +275,7 @@ final class AppSettings {
         // Once for the tap, not once per kind: one switch and four switches are
         // the same event as far as the host is concerned, and it is told the
         // whole set either way.
-        if old.notifications != values.notifications {
+        if old.notifications != values.notifications || old.agentNotifications != values.agentNotifications {
             onNotificationKindsChanged?()
         }
     }
