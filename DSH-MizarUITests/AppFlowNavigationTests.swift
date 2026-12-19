@@ -283,8 +283,19 @@ final class AppFlowNavigationTests: AppFlowTestBase {
 
     // MARK: - Model and permission switching
 
+    /// The model and permission rail lives above the capsule only while the
+    /// composer is focused (or expanded). A cold launch leaves it at rest, so
+    /// these tests have to enter the composer before they look for the rail.
+    private func revealComposerRail(_ app: XCUIApplication) {
+        let field = app.textViews["composer.field"]
+        expect(field, "the composer never opened")
+        field.tap()
+        expect(app.buttons["composer.model"], "the rail did not appear when the composer was focused")
+    }
+
     func testTheModelPickerListsTheHostsProviders() {
         let app = launch()
+        revealComposerRail(app)
         let opener = app.buttons["composer.model"]
         expect(opener, "there is no way to change the model")
         opener.tap()
@@ -307,6 +318,7 @@ final class AppFlowNavigationTests: AppFlowTestBase {
 
     func testChoosingAModelRevealsItsReasoningLevels() {
         let app = launch()
+        revealComposerRail(app)
         app.buttons["composer.model"].tap()
         // The four levels the host actually offers, as stops on the strip. The strip
         // must not invent its own, and must not offer a level the model rejects.

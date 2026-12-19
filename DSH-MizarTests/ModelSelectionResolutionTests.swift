@@ -92,4 +92,16 @@ struct ModelSelectionResolutionTests {
             describing: "the conversation screen's live-turn wiring",
         )
     }
+
+    @Test func aCatalogueFailureEndsTheStripSpinnerAndIsNotAModellessClaim() throws {
+        try AppSourceContract.expectFragments(
+            [
+                "loading: model.modelCatalog == nil && model.modelCatalogError == nil",
+                "failure: failure ?? model.modelCatalogError",
+                "else if failure != nil && efforts.isEmpty",
+            ],
+            in: "DSH-Mizar/Views/Composer/ComposerEffortStrip.swift",
+            describing: "the thinking strip's model-catalogue failure state",
+        )
+    }
 }

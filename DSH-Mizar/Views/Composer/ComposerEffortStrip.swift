@@ -90,8 +90,8 @@ struct ComposerEffortStrip: View {
             effortName: effortName,
             efforts: efforts,
             selectedIndex: selectedIndex,
-            loading: model.modelCatalog == nil,
-            failure: failure,
+            loading: model.modelCatalog == nil && model.modelCatalogError == nil,
+            failure: failure ?? model.modelCatalogError,
             enabled: canEdit,
             onTitle: onOpenDrawer,
             onCommit: commit,
@@ -191,6 +191,12 @@ struct ComposerEffortStripBody: View {
                 ProgressView().controlSize(.small)
             }
             .frame(height: EffortSlider.height)
+        } else if failure != nil && efforts.isEmpty {
+            // The title row already says what failed. An empty rail is honest;
+            // "This model has no thinking levels" would be a different (and
+            // false) claim about a model the phone could not read.
+            Capsule().fill(Color(.tertiarySystemFill))
+                .frame(height: EffortSlider.height)
         } else if efforts.isEmpty {
             ZStack {
                 Capsule().fill(Color(.tertiarySystemFill))
