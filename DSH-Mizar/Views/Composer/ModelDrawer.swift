@@ -33,6 +33,8 @@ struct ModelDrawer: View {
     @State private var applying: String?
     /// Why the last switch was refused. The drawer stays open so it can be read.
     @State private var switchError: String?
+    /// Whether the explicit catalogue retry is in flight.
+    @State private var retryingCatalogue = false
     /// How far the panel has been pulled down by the finger.
     @State private var dragOffset: CGFloat = 0
     @Namespace private var tick
@@ -67,6 +69,11 @@ struct ModelDrawer: View {
 
     private var stateLine: String? {
         guard isRemote else { return nil }
+        // A phase like `.confirmed` only says the host accepted whatever it was
+        // given. Without a resolved route that is not a model selection, and
+        // saying "confirmed" here was how the empty catalogue claimed it had
+        // already chosen something.
+        guard selection != nil else { return nil }
         if model.sessionSettingsCapability == .agentUnsupported {
             return conversationSettingsCopy("This agent does not support session settings")
         }
@@ -103,7 +110,7 @@ struct ModelDrawer: View {
     }
 
     private var modelName: String {
-        option?.name ?? selection?.model ?? String(localized: "Model")
+        option?.name ?? selection?.model ?? String(localized: "Choose a model")
     }
 
     private var effortName: String? {
@@ -222,13 +229,31 @@ struct ModelDrawer: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                    if let error = model.modelCatalogError {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(Theme.waiting)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("model.catalogueError")
+                    }
                     Button {
-                        Task { await model.loadCatalogs() }
+                        guard !retryingCatalogue else { return }
+                        retryingCatalogue = true
+                        Task {
+                            await model.loadCatalogs()
+                            retryingCatalogue = false
+                        }
                     } label: {
-                        Text(conversationSettingsCopy("Check again"))
+                        HStack(spacing: 6) {
+                            if retryingCatalogue {
+                                ProgressView().controlSize(.mini)
+                            }
+                            Text(conversationSettingsCopy("Check again"))
+                        }
                     }
                     .buttonStyle(.glass)
-                    .disabled(!model.isConnected)
+                    .disabled(!model.isConnected || retryingCatalogue)
                     .accessibilityIdentifier("model.retryCatalogue")
                 }
                 .padding(.horizontal, 28)

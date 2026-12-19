@@ -99,6 +99,13 @@ struct ComposerView: View {
     var onSlashTokenChanged: (Bool) -> Void = { _ in }
     /// Open the command and skill palette from the `+` window.
     var onBrowseCommands: () -> Void = {}
+    /// Whether the live turn seen by the conversation screen is still running.
+    ///
+    /// The session list's `running` flag arrives through a slower catalog read
+    /// than the state stream that draws "Completed". When the screen has a live
+    /// stream, its terminal frame is the fresher answer and the composer must
+    /// drop the stop button with it instead of several seconds later.
+    var liveTurnRunning: Bool? = nil
 
     @Environment(AppModel.self) private var model
     @State private var sending = false
@@ -1031,7 +1038,8 @@ struct ComposerView: View {
 
     /// Whether the session this composer belongs to has a turn in flight.
     private var running: Bool {
-        model.sessions.first { $0.sessionId == sessionId }
+        if let liveTurnRunning { return liveTurnRunning }
+        return model.sessions.first { $0.sessionId == sessionId }
             .map(model.sessionIsRunning) ?? false
     }
 

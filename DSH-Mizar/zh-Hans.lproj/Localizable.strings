@@ -1555,3 +1555,4 @@
 "More" = "多";
 "%lldd streak" = "连续 %lld 天";
 "Most used" = "最常用";
+"Could not load the model list" = "无法读取模型列表";

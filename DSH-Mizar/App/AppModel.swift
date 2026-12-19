@@ -1149,6 +1149,13 @@ final class AppModel {
     var modelCatalog: ModelCatalog? {
         sessionSettings.modelCatalog ?? modelCatalogState.value(for: currentTag)
     }
+    /// Why the last model-catalogue read failed, if it did.
+    ///
+    /// `loadCatalogs()` is called from several surfaces, so the failure lives
+    /// beside the catalogue instead of in each view: the picker must stop
+    /// pretending to load and say what went wrong, not silently retry the same
+    /// request on every tap.
+    private(set) var modelCatalogError: String?
     /// The permission presets this host offers, and which host said so.
     private var permissionCatalogState = HostScoped<PermissionCatalog>()
     /// See ``permissionCatalogState``.
@@ -4874,6 +4881,7 @@ final class AppModel {
         // tagged, so they could not be *read* after a switch -- dropping them
         // here is what keeps "what this phone holds" honest as well.
         modelCatalogState.clear()
+        modelCatalogError = nil
         permissionCatalogState.clear()
         pendingState.clear()
         recentHostEventState.clear()
@@ -5803,8 +5811,11 @@ final class AppModel {
     func loadCatalogs() async {
         guard let connection, let tag = currentTag else { return }
         if modelCatalog == nil {
-            if let read = try? await loggedCall("model.catalog", on: connection, as: ModelCatalog.self) {
+            modelCatalogError = nil
+            do {
+                let read = try await loggedCall("model.catalog", on: connection, as: ModelCatalog.self)
                 guard tag == currentTag else { return }
+                modelCatalogError = nil
                 modelCatalogState.publish(read, for: tag)
                 if let sessionId = selectedSessionId,
                    let scope = sessionSettingsScope(for: sessionId) {
@@ -5813,6 +5824,12 @@ final class AppModel {
                         modelCatalog: read,
                     )
                 }
+            } catch {
+                guard tag == currentTag, modelCatalog == nil else { return }
+                let detail = Self.describe(error)
+                modelCatalogError = detail.isEmpty
+                    ? String(localized: "Could not load the model list")
+                    : detail
             }
         }
         if permissionCatalog == nil {
@@ -5927,6 +5944,7 @@ final class AppModel {
     func reloadCatalogs() async {
         guard connection != nil else { return }
         modelCatalogState.clear()
+        modelCatalogError = nil
         permissionCatalogState.clear()
         await loadCatalogs()
     }
@@ -8455,6 +8473,7 @@ final class AppModel {
         modelChoice = [:]
         newSessionModel = nil
         modelCatalogState.clear()
+        modelCatalogError = nil
         permissionCatalogState.clear()
         pendingState.clear()
         recentHostEventState.clear()

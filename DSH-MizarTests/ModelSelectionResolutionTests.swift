@@ -71,4 +71,25 @@ struct ModelSelectionResolutionTests {
             describing: "model resolution",
         )
     }
+
+    @Test func anUnresolvedSelectionCannotClaimTheNextTurnIsConfirmed() throws {
+        try AppSourceContract.expectFragments(
+            ["guard selection != nil else { return nil }", "model.catalogueError"],
+            in: "DSH-Mizar/Views/Composer/ModelDrawer.swift",
+            describing: "the model drawer's empty-catalogue state",
+        )
+    }
+
+    @Test func theComposerPrefersTheLiveTurnsRunningState() throws {
+        try AppSourceContract.expectFragments(
+            ["if let liveTurnRunning { return liveTurnRunning }"],
+            in: "DSH-Mizar/Views/ComposerView.swift",
+            describing: "the stop button's running state",
+        )
+        try AppSourceContract.expectFragments(
+            ["liveTurnRunning: streamStartedAt == nil ? nil : streamIsRunning"],
+            in: "DSH-Mizar/Views/Conversation/SessionDetailView.swift",
+            describing: "the conversation screen's live-turn wiring",
+        )
+    }
 }

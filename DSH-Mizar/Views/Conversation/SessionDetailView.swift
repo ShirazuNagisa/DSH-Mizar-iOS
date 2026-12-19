@@ -1821,6 +1821,7 @@ struct SessionDetailView: View {
                                 paletteReplacesSlash = false
                                 showingSkillPalette = true
                             },
+                            liveTurnRunning: streamStartedAt == nil ? nil : streamIsRunning,
                         )
                         // Expanded, the composer fills the overlay up to just under
                         // the title; at rest it wraps its content.
