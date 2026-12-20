@@ -1965,6 +1965,10 @@ final class AppModel {
     /// Changes when the exact server/account/host/agent directory below the
     /// socket changes, including an A → B → A round trip on one connection.
     @ObservationIgnored private var sessionDirectoryGeneration: UInt64 = 0
+    /// When this session last went looking for a newest turn the host says has
+    /// stopped while the cache still draws it running. One timestamp per
+    /// session so a failed confirmation is not retried on every poll.
+    @ObservationIgnored private var newestRunRecoveryAttemptedAt: [String: Date] = [:]
     /// The newest request whose answer has been allowed to publish.
     @ObservationIgnored private var appliedSessionCatalogSequence: [SessionCatalogScope: UInt64] = [:]
     /// One checked write at a time. There is no main-actor polling loop while a
@@ -11359,6 +11363,7 @@ final class AppModel {
         delta: Bool? = nil,
         baseline: String? = nil,
         historyValidity: (@MainActor () -> Bool)? = nil,
+        newestRunRewind: Bool = false,
     ) async -> SyncedConversation {
         guard let cache = conversationCache(for: sessionId) else {
             return SyncedConversation(items: [], stats: nil, succeeded: false)
@@ -11403,7 +11408,12 @@ final class AppModel {
                 // reconnect and poll.
                 let known = await cache.load(sessionId: sessionId)
                 guard historyValidity?() ?? true else { throw CancellationError() }
-                let cursor = Self.nextCursor(for: known)
+                // A rewind deliberately drops the delivered high-water mark.
+                // When the host's own list says the session stopped while the
+                // newest cached turn still counts, the ending may sit at or
+                // below the watermark the phone already claimed. See
+                // ``recoverNewestRunningTurnIfHostStopped(for:historyValidity:)``.
+                let cursor = newestRunRewind ? .empty : Self.nextCursor(for: known)
                 isDelta = cursor.isDelta
                 baselineRevision = Self.literalRevision(known?.contentRevision)
                 result = try await messages(sessionId: sessionId, afterSeq: cursor, historyValidity: historyValidity)
@@ -11513,6 +11523,18 @@ final class AppModel {
             // ``repairStaleRunningTurns(for:)``.
             let repaired = await repairStaleRunningTurns(for: sessionId, historyValidity: historyValidity)
             guard historyValidity?() ?? true else { throw CancellationError() }
+            // A newest turn has no later turn to prove it ended, so the stale
+            // repair above leaves it alone. The host's own session list is the
+            // other witness: when it says this session is not running while
+            // the newest cached turn still counts, rewind once and, if the log
+            // still has no ending, settle the row from that host answer.
+            let recoveredNewest = newestRunRewind
+                ? false
+                : await recoverNewestRunningTurnIfHostStopped(
+                    for: sessionId,
+                    historyValidity: historyValidity,
+                )
+            guard historyValidity?() ?? true else { throw CancellationError() }
             // The other half of what the island shows just arrived: the running
             // turn's own clock and the instruction it is working on. Refreshed
             // here rather than at the end of a full pass so that the first page
@@ -11523,7 +11545,7 @@ final class AppModel {
             // A repair folded older records in, and the screen draws the cache:
             // return what is on disk now rather than the page before the repair,
             // so "what is on screen and what is stored" stay the same answer.
-            let refreshed = backfilled > 0 || repaired
+            let refreshed = backfilled > 0 || repaired || recoveredNewest
                 ? await cache.load(sessionId: sessionId)
                 : nil
             guard historyValidity?() ?? true else { throw CancellationError() }
@@ -11576,6 +11598,15 @@ final class AppModel {
     /// More than a couple means something other than a skipped window is wrong
     /// with this phone's history; the rest are settled rather than repaired.
     private static let staleRunRepairRounds = 2
+
+    /// How long a newest run may already be running before the host's
+    /// "stopped" list row is allowed to settle it. A prompt this phone has just
+    /// sent can have a list row that predates its turn; this grace keeps that
+    /// race from ending a turn that is genuinely running.
+    private static let newestRunRecoveryGrace: TimeInterval = 10
+
+    /// How often one session may re-confirm the same contradiction.
+    private static let newestRunRecoveryRetry: TimeInterval = 15
 
     /// Fetch the records an incremental page stepped over, when the merge proves
     /// one of them held a `turn/end`.
@@ -11774,6 +11805,121 @@ final class AppModel {
                 contentRevision: known?.contentRevision,
             )
         }
+    }
+
+    /// Whether the host's own session list says this session stopped.
+    ///
+    /// Only an explicit row counts. A missing row (archived, or another scope)
+    /// and a failed list read are not evidence about a turn.
+    private func hostSaysSessionStopped(_ sessionId: String) -> Bool {
+        hostSessions.first(where: { $0.sessionId == sessionId })?.running == false
+    }
+
+    /// Reconcile a newest cached turn that still counts with the host's own
+    /// "this session is not running" answer.
+    ///
+    /// The stale repair above needs a later turn to prove a run is over; the
+    /// newest turn has none, so it is left alone. The host's list is the other
+    /// witness. When it says the session stopped while the newest cached turn
+    /// still counts, the ending record may sit at or below the phone's
+    /// `deliveredSeq`: a page received while the turn was running moved that
+    /// watermark to the last record it carried, a later `turn/end` became
+    /// "nothing new", and every refresh since has asked only for records after
+    /// it. This is what keeps that shape from counting for ever.
+    ///
+    /// The answer is tried in order: confirm the stop with a fresh list read
+    /// (the row can be older than a prompt this phone has just sent), re-read
+    /// the head without the delivered watermark so the ending can come back,
+    /// and only if the log cannot produce it, settle the newest turn as an
+    /// inferred end from the host's own answer. Nothing is settled from a list
+    /// that was not just read or from a turn younger than
+    /// ``newestRunRecoveryGrace``.
+    ///
+    /// - Parameter sessionId: the session whose newest turn still counts.
+    /// - Returns: whether the conversation on disk changed; the caller re-reads
+    ///   it then.
+    @discardableResult
+    private func recoverNewestRunningTurnIfHostStopped(
+        for sessionId: String,
+        historyValidity: (@MainActor () -> Bool)? = nil,
+    ) async -> Bool {
+        guard !isHistoricalSession(sessionId),
+              hostSaysSessionStopped(sessionId),
+              let cache = conversationCache(for: sessionId),
+              let cached = await cache.load(sessionId: sessionId),
+              let newest = cached.turns?.last(where: \.isRunning)
+        else { return false }
+        guard historyValidity?() ?? true else { return false }
+
+        let now = Date()
+        if let attempted = newestRunRecoveryAttemptedAt[sessionId],
+           now.timeIntervalSince(attempted) < Self.newestRunRecoveryRetry {
+            return false
+        }
+        // A turn younger than the grace may be one this phone has just sent
+        // while the list is still the answer from before it. Do not spend a
+        // rewind on that race.
+        if let began = newest.beganAt,
+           now.timeIntervalSince(began) < Self.newestRunRecoveryGrace {
+            return false
+        }
+        // A background refresh is spending an assertion it must not outlive.
+        if let deadline = backgroundDeadline,
+           !BackgroundSync.mayStartRequest(now: now, expiresAt: deadline) {
+            return false
+        }
+        newestRunRecoveryAttemptedAt[sessionId] = now
+
+        // Ask the host again instead of trusting a list row that may predate
+        // the turn. Only a fresh, complete "stopped" is enough to act on.
+        let confirmed = await refreshSessions(
+            reconnectingIfNeeded: false,
+            historyValidity: historyValidity,
+        )
+        guard historyValidity?() ?? true else { return false }
+        guard confirmed, hostSaysSessionStopped(sessionId) else {
+            log.add(.cache, "session \(sessionId): host did not confirm the newest turn stopped")
+            return false
+        }
+        if let deadline = backgroundDeadline,
+           !BackgroundSync.mayStartRequest(now: Date(), expiresAt: deadline) {
+            return false
+        }
+        log.add(
+            .cache,
+            "session \(sessionId): host says stopped while the newest cached turn still runs; re-reading the head without the watermark",
+        )
+        _ = await syncConversation(
+            for: sessionId,
+            historyValidity: historyValidity,
+            newestRunRewind: true,
+        )
+        guard historyValidity?() ?? true else { return false }
+
+        guard let after = await cache.load(sessionId: sessionId),
+              after.turns?.contains(where: \.isRunning) == true
+        else {
+            newestRunRecoveryAttemptedAt.removeValue(forKey: sessionId)
+            log.add(.cache, "session \(sessionId): re-read recovered the newest turn's ending")
+            return true
+        }
+        // The host has now said "stopped" in a complete list read after the
+        // turn began, and the un-watermarked head page still has no ending.
+        // Trust the host over a log that cannot produce the record: an inferred
+        // end stops the clock without claiming a duration or an outcome.
+        let endedAt = Date()
+        let stored = await cache.update(sessionId: sessionId) { current in
+            guard let current, let turns = current.turns else { return current ?? after }
+            let settled = settlingConfirmedRuns(in: turns, at: endedAt)
+            return settled == turns ? current : current.replacingTurns(settled)
+        }
+        newestRunRecoveryAttemptedAt.removeValue(forKey: sessionId)
+        guard stored != after else { return false }
+        log.add(
+            .cache,
+            "session \(sessionId): settled the newest running turn from the host's stopped row",
+        )
+        return true
     }
 
     /// The last usage frame stored on this phone, if any.

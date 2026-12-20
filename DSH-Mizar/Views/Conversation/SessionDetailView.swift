@@ -3100,7 +3100,11 @@ struct SessionDetailView: View {
     ///
     /// - Parameter incoming: the turns the screen is about to draw.
     private func show(turns incoming: [ConversationTurn]) {
-        let turns = settlingStaleRuns(in: incoming)
+        // A chain that swallowed a turn which is also present on its own was
+        // folded from a page whose prompt had been cut away. Repair it before
+        // it draws, so a cache written before the merge learned the same rule
+        // still shows each answer once.
+        let turns = repairingOverfoldedChains(in: settlingStaleRuns(in: incoming))
         // `load()` shows the cache, the network answer and the cache again.
         // Republishing the same array invalidates the whole screen and the turn
         // index for nothing; a long conversation paid for that three times.

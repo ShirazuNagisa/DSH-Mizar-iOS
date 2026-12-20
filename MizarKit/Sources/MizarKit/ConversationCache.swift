@@ -120,6 +120,31 @@ public struct CachedConversation: Codable, Sendable, Equatable {
     }
 }
 
+extension CachedConversation {
+    /// The same entry with only its turn grouping replaced.
+    ///
+    /// Used by the repair that settles a turn from the host's own "stopped"
+    /// answer. The conversation items, cursors and usage frame are untouched:
+    /// this write is about the row on screen, not about the log this phone has
+    /// already read.
+    public func replacingTurns(_ turns: [ConversationTurn]?) -> CachedConversation {
+        CachedConversation(
+            sessionId: sessionId,
+            items: items,
+            throughSeq: throughSeq,
+            syncedAt: syncedAt,
+            hasMore: hasMore,
+            turns: turns,
+            oldestSeq: oldestSeq,
+            historyCursor: historyCursor,
+            stats: stats,
+            deliveredSeq: deliveredSeq,
+            syncedUpdatedAt: syncedUpdatedAt,
+            contentRevision: contentRevision,
+        )
+    }
+}
+
 /// Whether a stored conversation already covers a session row.
 ///
 /// Kept here rather than in the app so the rule is testable without a network:
@@ -622,15 +647,20 @@ public func mergeTurns(
                 : turn.merging(known)
             continue
         }
-        // A page-edge ending for a turn this phone does not hold *under that
+        // A page-edge record for a turn this phone does not hold *under that
         // number*. There is one place it can still belong: a chain of
-        // continuations keeps its first number as identity, so an ending that
+        // continuations keeps its first number as identity, so a record that
         // names the chain's last continuation arrives under a number no entry
         // has. ``ConversationTurn/lastTurn`` is the other end of that chain.
-        if turn.isEndOnly,
-           let id = byId.first(where: { $0.value.lastTurn == turn.turn })?.key,
+        //
+        // It is not only an ending: a later page can bring the turn's prompt
+        // or a step after the cache has already folded it in. Treating that copy
+        // as a new turn would draw the same request twice, so every copy that
+        // names the chain's last number joins the chain -- not only a sign-off.
+        if let number = turn.turn,
+           let id = byId.first(where: { $0.value.lastTurn == number })?.key,
            let known = byId[id] {
-            // `known` first: the ending is what the other copy brings, but the
+            // `known` first: the record is what the other copy brings, but the
             // identity and the prompt are the chain's and must stay so.
             byId[id] = known.merging(turn)
             continue
@@ -643,9 +673,10 @@ public func mergeTurns(
     // arrive without one -- see `reclaimStrandedPrompts` -- and ordering by
     // number put those at the end of the conversation regardless of when they
     // happened.
-    return collapseContinuations(
+    let collapsed = collapseContinuations(
         in: reclaimStrandedPrompts(in: byId.values.sorted(by: ConversationTurn.precedes)),
     )
+    return repairingOverfoldedChains(in: collapsed)
 }
 
 /// A turn this phone still holds as running, though a later turn exists.
@@ -786,13 +817,138 @@ private func nextTurn(
 public func collapseContinuations(in turns: [ConversationTurn]) -> [ConversationTurn] {
     var out: [ConversationTurn] = []
     for turn in turns {
-        if turn.prompts.isEmpty, let previous = out.last, !previous.prompts.isEmpty {
+        if turn.prompts.isEmpty,
+           let previous = out.last,
+           !previous.prompts.isEmpty,
+           continuationFollows(previous, turn) {
             out[out.count - 1] = previous.absorbing(turn)
             continue
         }
         out.append(turn)
     }
     return out
+}
+
+/// Whether a promptless turn is the next link of the chain above it.
+///
+/// DSH numbers its turns in order; a real continuation is therefore the very
+/// next number. A promptless turn with a different number is not a continuation:
+/// it is a page that started inside a turn whose prompt the cache has not seen
+/// yet. Folding it would put that turn's steps and ending on the wrong row and
+/// leave the real turn -- when its prompt comes back from an older page -- as a
+/// second, still-running entry.
+///
+/// An unnumbered group keeps the old behaviour: it has no number to compare and
+/// is the page-edge notice of the open turn above it. A zero turn number is the
+/// wire's placeholder for "the host did not number it", so it is treated the
+/// same way.
+private func continuationFollows(
+    _ previous: ConversationTurn,
+    _ next: ConversationTurn,
+) -> Bool {
+    guard let number = next.turn, number > 0 else { return true }
+    guard let previousNumber = previous.lastTurn ?? previous.turn else { return false }
+    return number == previousNumber + 1
+}
+
+/// Fold back a chain that absorbed a turn which is also present on its own.
+///
+/// `collapseContinuations` joins a promptless turn into the attempt above it.
+/// It cannot tell a real continuation from a turn whose prompt the page window
+/// cut away: a read that starts inside a turn arrives with the turn's number
+/// but no prompt. When an older page later supplies that prompt, the merged
+/// list can hold both the folded chain and a standalone turn with the chain's
+/// `lastTurn`. A chain exists to avoid drawing one instruction twice; once the
+/// prompt is back, those are two copies, not two turns.
+///
+/// The repair can recover what the chain kept: its first turn's own prompt and
+/// steps before the first standalone turn after it. Steps the chain borrowed
+/// from the turns now present are removed. Its ending is demoted to an inferred
+/// one at the next turn's start because the original `turn/end` was overwritten
+/// by the absorbed range. The standalone turns are untouched -- they are the
+/// source of truth for their own numbers. Only runs while such a duplicate
+/// exists, so a genuine chain (with no standalone copy) is never changed.
+///
+/// - Parameter turns: merged turns, oldest first.
+/// - Returns: the same turns with over-folded chains given their own steps back.
+public func repairingOverfoldedChains(in turns: [ConversationTurn]) -> [ConversationTurn] {
+    let numbers = turns.compactMap(\.turn)
+    guard !numbers.isEmpty else { return turns }
+    let hasOverfold = turns.contains { turn in
+        guard let first = turn.turn, let last = turn.lastTurn, last > first else { return false }
+        return numbers.contains { number in number > first && number <= last }
+    }
+    guard hasOverfold else { return turns }
+
+    var out: [ConversationTurn] = []
+    for (index, turn) in turns.enumerated() {
+        guard let first = turn.turn, let last = turn.lastTurn, last > first else {
+            out.append(turn)
+            continue
+        }
+        let absorbed = turns.dropFirst(index + 1).filter { candidate in
+            guard let number = candidate.turn else { return false }
+            return number > first && number <= last
+        }
+        guard let next = absorbed.min(by: { ($0.orderSeq ?? .max) < ($1.orderSeq ?? .max) }) else {
+            out.append(turn)
+            continue
+        }
+        let boundary = next.orderSeq
+        let borrowedSteps = Set(absorbed.flatMap(\.steps).map(\.id))
+        let borrowedPrompts = Set(absorbed.flatMap(\.prompts).map(\.id))
+        let keptSteps = turn.steps.filter { step in
+            if borrowedSteps.contains(step.id) { return false }
+            if let boundary, let seq = step.seq { return seq < boundary }
+            return true
+        }
+        out.append(
+            ConversationTurn(
+                turn: first,
+                prompts: turn.prompts.filter { !borrowedPrompts.contains($0.id) },
+                steps: keptSteps,
+                // The absorbed count is not a count of this turn's own work.
+                stepCount: nil,
+                startedAt: turn.startedAt,
+                endedAt: next.beganAt ?? turn.endedAt ?? turn.startedAt ?? Date(timeIntervalSince1970: 0),
+                endedReason: nil,
+                firstSeq: turn.firstSeq,
+                endInferred: true,
+                lastTurn: first,
+                endSeq: nil,
+                tokenUsage: nil,
+                branchUnavailable: nil,
+                deliverables: nil,
+            ),
+        )
+    }
+    return out
+}
+
+/// End every turn the host itself has said is no longer running.
+///
+/// ``settlingStaleRuns(in:)`` needs a later turn to prove a run is over and
+/// never touches the newest one, because that one may still be running. This
+/// is the other authority: the host's session list says the session is not
+/// running. When the log's ending cannot be recovered -- the high-water mark
+/// already stepped over it, or the host has none -- the row must stop counting.
+/// The end is inferred, not recorded: no duration or outcome is invented.
+///
+/// - Parameters:
+///   - turns: the cached turns.
+///   - end: when the host's stopped state was confirmed -- an upper bound.
+/// - Returns: the same turns with every running turn ended.
+public func settlingConfirmedRuns(
+    in turns: [ConversationTurn],
+    at end: Date,
+) -> [ConversationTurn] {
+    var out = turns
+    var changed = false
+    for index in out.indices where out[index].isRunning {
+        out[index] = out[index].settling(at: end)
+        changed = true
+    }
+    return changed ? out : turns
 }
 
 /// Give a page-edge prompt back to the turn it started.
