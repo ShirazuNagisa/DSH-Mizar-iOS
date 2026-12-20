@@ -982,6 +982,10 @@ final class InterfaceTourOverlayController: UIViewController {
         var passThroughRects: [CGRect] = []
 
         override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            // Never answer a touch after the chrome has stood down. The guard
+            // also holds when UIKit (or a test) calls this view directly rather
+            // than through the window's own hit test.
+            guard !isHidden, isUserInteractionEnabled, alpha > 0.01 else { return nil }
             if let cardView, cardView.frame.contains(point),
                let cardHit = cardView.hitTest(convert(point, to: cardView), with: event) {
                 return cardHit
@@ -1114,12 +1118,14 @@ final class InterfaceTourOverlayController: UIViewController {
         let anchorRects = coordinator.anchors.rects(for: coordinator.targetAnchors, in: window)
             .map { window.convert($0, to: root) }
             .filter { !$0.isEmpty }
-        guard !anchorRects.isEmpty else {
+        guard let target = anchorRects.first.map({
+            anchorRects.dropFirst().reduce($0) { $0.union($1) }
+        }), Self.targetIsOnScreen(target, in: root.bounds) else {
             hideChrome()
             return
         }
 
-        let cutout = anchorRects.dropFirst().reduce(anchorRects[0]) { $0.union($1) }
+        let cutout = target
             .insetBy(dx: -8, dy: -8)
             .intersection(root.bounds)
         guard !cutout.isEmpty else {
@@ -1313,6 +1319,23 @@ final class InterfaceTourOverlayController: UIViewController {
         CATransaction.setDisableActions(true)
         dimLayer.fillColor = color.cgColor
         CATransaction.commit()
+    }
+
+    /// Whether the tour's target is still somewhere the operator can see.
+    ///
+    /// The highlight is padded by eight points so the control has air around it.
+    /// When the target itself has left the window -- the sidebar pushed the
+    /// conversation card aside while the step's target lives on that card -- that
+    /// padding can still reach a few points into the window. Treating the padded
+    /// cutout as visible kept the dim mask and the card on screen over the
+    /// sidebar the operator had just opened, and the overlay then swallowed every
+    /// touch meant for the sidebar: the tour looked stuck and the app frozen.
+    /// Require the target itself to be on screen before the covering chrome is
+    /// shown; a target whose centre is outside the overlay is unreachable.
+    static func targetIsOnScreen(_ target: CGRect, in bounds: CGRect) -> Bool {
+        guard !target.isNull, target.width > 0, target.height > 0 else { return false }
+        let centre = CGPoint(x: target.midX, y: target.midY)
+        return bounds.contains(centre) && !target.intersection(bounds).isEmpty
     }
 
     private func animateDim(to path: CGPath, animated: Bool) {

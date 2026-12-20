@@ -84,6 +84,42 @@ struct InterfaceTourAppearanceTests {
         #expect(dimLayer.animation(forKey: Chrome.pathAnimationKey) == nil)
     }
 
+    @Test("an off-screen target hides the covering chrome instead of blocking the drawer")
+    func offscreenTargetHidesCoveringChrome() async throws {
+        let fixture = try await Fixture.make()
+        defer { fixture.tearDown() }
+        let overlay = fixture.attachOverlay()
+        overlay.render(reduceMotion: false)
+        #expect(!overlay.view.isHidden)
+
+        // The target has been pushed fully past the trailing edge, but its
+        // eight-point cutout halo still reaches into the window. That halo must
+        // not keep the dim mask and card on screen over the sidebar.
+        fixture.moveNavigationAnchor(to: CGRect(x: 407, y: 80, width: 120, height: 47))
+        overlay.render(reduceMotion: false)
+
+        #expect(overlay.view.isHidden, "an off-screen target left the blocking chrome up")
+        #expect(!overlay.view.isUserInteractionEnabled)
+        // The containing view's hit test must now fall through to what is
+        // underneath instead of landing on the hidden tour overlay.
+        let hit = overlay.view.superview?.hitTest(CGPoint(x: 20, y: 20), with: nil)
+        #expect(hit !== overlay.view)
+    }
+
+    @Test("a target whose centre is still on screen keeps the chrome visible")
+    func partiallyVisibleTargetKeepsChrome() async throws {
+        let fixture = try await Fixture.make()
+        defer { fixture.tearDown() }
+        let overlay = fixture.attachOverlay()
+        overlay.render(reduceMotion: false)
+
+        fixture.moveNavigationAnchor(to: CGRect(x: 370, y: 80, width: 44, height: 44))
+        overlay.render(reduceMotion: false)
+
+        #expect(!overlay.view.isHidden, "a mostly visible target lost its highlight")
+        #expect(overlay.view.isUserInteractionEnabled)
+    }
+
     @Test("a repeated layout does not replay the appearance")
     func repeatedLayoutDoesNotReplay() async throws {
         let fixture = try await Fixture.make()
