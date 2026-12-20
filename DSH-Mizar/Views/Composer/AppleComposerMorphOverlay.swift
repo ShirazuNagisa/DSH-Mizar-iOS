@@ -29,6 +29,17 @@ final class AppleComposerAnchorStore {
         frames[card] = frame
     }
 
+    /// Drop every measured composer anchor when the page becomes historical.
+    ///
+    /// The overlay is removed with the composer, but its measured frames used
+    /// to outlive it. A stale `commands` frame kept the floating `+` drawn over
+    /// the read-only notice at the foot of the page.
+    func clear() {
+        frames.removeAll()
+        cardRect = .zero
+        overlayReady = false
+    }
+
     func updateCardRect(_ frame: CGRect) {
         guard frame.width > 1, frame.height > 1 else { return }
         if cardRect != .zero, !Self.differs(cardRect, frame) { return }

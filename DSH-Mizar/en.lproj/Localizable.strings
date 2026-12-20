@@ -56,6 +56,7 @@
 "This session has no messages." = "This session has no messages.";
 "Archive this session" = "Archive this session";
 "The session was not archived." = "The session was not archived.";
+"This session is archived and is now read-only." = "This session is archived and is now read-only.";
 "No usage yet" = "No usage yet";
 "This session has not sent a request." = "This session has not sent a request.";
 "The turn ended without a response" = "The turn ended without a response";

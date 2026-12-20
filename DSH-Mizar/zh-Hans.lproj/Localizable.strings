@@ -57,6 +57,7 @@
 "This session has no messages." = "这个会话还没有消息。";
 "Archive this session" = "归档该会话";
 "The session was not archived." = "会话未能归档。";
+"This session is archived and is now read-only." = "该会话已归档，目前只读";
 "No usage yet" = "暂无用量";
 "This session has not sent a request." = "这个会话还没有发送过请求。";
 "The turn ended without a response" = "本轮没有产生回复";

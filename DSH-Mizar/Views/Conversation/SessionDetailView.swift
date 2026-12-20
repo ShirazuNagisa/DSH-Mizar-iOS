@@ -284,6 +284,8 @@ struct SessionDetailView: View {
     /// How tall the floating composer is, measured rather than guessed, so the
     /// scroll content reserves exactly the room it covers.
     @State private var composerHeight: CGFloat = 130
+    /// The historical notice's measured height, including its bottom inset.
+    @State private var historicalNoticeHeight: CGFloat = 0
     /// The last resting reservation, not the screen-height expanded composer.
     /// Until measured, reuse the existing initial composer height.
     @State private var composerReservedHeight: CGFloat?
@@ -739,7 +741,7 @@ struct SessionDetailView: View {
                 // under the model drawer like the rest.
                 .overlay {
                     ZStack(alignment: .top) {
-                        if composerStyle == .appleDesign {
+                        if composerStyle == .appleDesign, !isHistoricalSession {
                             AppleComposerOverlay(bridge: appleBridge)
                                 .zIndex(appleBridge.openCard != nil ? 20 : 10)
                         }
@@ -1085,6 +1087,12 @@ struct SessionDetailView: View {
             showingUnreachable = false
             composerFocused = false
             composerExpanded = false
+            appleBridge.showingCommands = false
+            appleBridge.showingModel = false
+            appleBridge.showingContext = false
+            appleBridge.showingPermission = false
+            appleBridge.showingEnhance = false
+            appleBridge.anchors.clear()
             openTopCard = nil
             goalEdit = nil
             setTopDockPresentation(.collapsed, animated: false)
@@ -1275,7 +1283,11 @@ struct SessionDetailView: View {
     /// every bottom aim names.
     private var endSpacer: some View {
         Color.clear
-            .frame(height: isHistoricalSession ? 72 : (composerReservedHeight ?? composerHeight) + 16)
+            .frame(
+                height: isHistoricalSession
+                    ? max(72, historicalNoticeHeight + 16)
+                    : (composerReservedHeight ?? composerHeight) + 16,
+            )
             .id(Self.endAnchor)
             .onGeometryChange(for: CGFloat.self) { [space = Self.space] geometry in
                 geometry.frame(in: .named(space)).minY
@@ -2125,14 +2137,21 @@ struct SessionDetailView: View {
         }
     }
 
-    /// The dock, the way back to the newest message, and the composer.
+    /// The dock, the way back to the newest message, and the composer -- or the
+    /// read-only notice in the historical page's foot.
     ///
     /// Only as tall as those controls. A reader that filled the screen took
     /// the drag that scrolls the conversation, so the page never moved.
     private func bottomStack(proxy: ScrollViewProxy) -> some View {
         ZStack(alignment: .bottom) {
             if isHistoricalSession {
-                historicalStatsFooter
+                HistoricalSessionNotice()
+                    .onGeometryChange(for: CGFloat.self) { geometry in
+                        geometry.size.height
+                    } action: { height in
+                        guard height.isFinite, height > 0 else { return }
+                        historicalNoticeHeight = height
+                    }
             } else {
             // Classic blurs the field under the thinking strip and needs a
             // full-screen tap to put it away. Apple Design morphs that strip
@@ -2477,43 +2496,6 @@ struct SessionDetailView: View {
         } else {
             composerReservedHeight = height
         }
-    }
-
-    /// The only bottom chrome a historical page gets: its saved figures.
-    private var historicalStatsFooter: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label("Read only", systemImage: "archivebox")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            if let line = historicalStatsLine {
-                Text(verbatim: line)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.bar)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("session.historicalStats")
-    }
-
-    private var historicalStatsLine: String? {
-        guard let stats = shownStats else { return nil }
-        var parts: [String] = []
-        if let name = stats.model?.lastUsed?.model, !name.isEmpty {
-            parts.append(String(format: String(localized: "Model, %@"), name))
-        }
-        if let percent = stats.context?.percent {
-            parts.append(String(format: String(localized: "Context %lld%"), Int64(percent)))
-        }
-        if let usage = stats.tokenUsage {
-            let total = usage.billedInputTokens + usage.outputTokens
-            parts.append(String(format: String(localized: "%@ tokens"), total.formatted()))
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     /// Back to the newest message.
