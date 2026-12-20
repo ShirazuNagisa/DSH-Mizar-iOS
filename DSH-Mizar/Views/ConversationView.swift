@@ -189,6 +189,11 @@ struct ConversationView: View {
                 }
             }
         }
+        // Both the grouped and flat branches need the session for locally
+        // stored sent-media lookup, and every user bubble needs its position
+        // among identical prompt texts.
+        .environment(\.conversationSessionId, sessionId)
+        .environment(\.sentMediaOccurrences, userMediaOccurrences)
         .onChange(of: sessionId) { _, _ in
             // The view is kept when the operator opens another conversation.
             // `exhausted` belongs to the conversation that was paged to its end,
@@ -197,6 +202,46 @@ struct ConversationView: View {
             automaticPages = 0
             olderRowVisible = false
         }
+    }
+
+    /// Every user message's occurrence-from-end index for its trimmed text.
+    ///
+    /// The newest message with a given text is `0`, the one before it `1`, and
+    /// so on. Sent media is keyed by prompt text, so a repeated placeholder
+    /// needs this to find the bundle that belongs to its own send.
+    static func occurrences(from items: [ConversationItem]) -> [String: Int] {
+        var totals: [String: Int] = [:]
+        var fromStart: [String: Int] = [:]
+        var keysById: [String: String] = [:]
+        var orderedIds: [String] = []
+        for item in items {
+            guard case .message(let id, .user, let text, _) = item else { continue }
+            let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let seen = totals[key, default: 0]
+            fromStart[id] = seen
+            keysById[id] = key
+            totals[key] = seen + 1
+            orderedIds.append(id)
+        }
+        var result: [String: Int] = [:]
+        for id in orderedIds {
+            guard let start = fromStart[id],
+                  let key = keysById[id],
+                  let total = totals[key] else { continue }
+            result[id] = total - 1 - start
+        }
+        return result
+    }
+
+    static func occurrences(from turns: [ConversationTurn]) -> [String: Int] {
+        occurrences(from: turns.flatMap(\.orderedItems))
+    }
+
+    private var userMediaOccurrences: [String: Int] {
+        if turns.isEmpty {
+            return Self.occurrences(from: items)
+        }
+        return Self.occurrences(from: turns)
     }
 
     @ViewBuilder

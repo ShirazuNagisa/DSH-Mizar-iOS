@@ -190,6 +190,9 @@ struct SessionDetailView: View {
     /// in this session's own view tree and follows the conversation card while
     /// the drawers move.
     @State private var appleBridge = AppleComposerBridge()
+    /// The single zoom-transition gallery shared by every picture on this page.
+    @State private var mediaGallery = MediaGalleryController()
+    @Namespace private var mediaGalleryNamespace
     @State private var showingPermissionPicker = false
     @State private var items: [ConversationItem] = []
     /// The session `items` and `turns` belong to, for the same reason as
@@ -254,6 +257,21 @@ struct SessionDetailView: View {
     /// Whether this computer answered `NOT_IMPLEMENTED`; stop asking until the
     /// next connection rather than every fifteen seconds.
     @State private var workspaceGitUnsupported = false
+    // MARK: Apple Design top status dock
+
+    @State private var topDockPresentation: SessionTopDockPresentation = .collapsed
+    @State private var workspaceGitDetail: WorkspaceGitDetail?
+    @State private var workspaceGitDetailLoading = false
+    @State private var workspaceGitDetailError: String?
+    @State private var selectedGitDiffEntry: WorkspaceGitFileEntry?
+    @State private var selectedGitDiff: WorkspaceGitFileDiff?
+    @State private var selectedGitDiffLoading = false
+    @State private var selectedGitDiffError: String?
+    @State private var showingGitPaywall = false
+    @State private var appleAttachmentError: String?
+    @State private var clearAttachmentErrorTrigger = 0
+    @State private var seenInteractionIDs: Set<String> = []
+    @State private var topDockDismissTask: Task<Void, Never>?
     /// When the Git capsule first appeared, so the status row can order the
     /// items by the moment they arrived rather than by their kind.
     @State private var gitAppearedAt: Date?
@@ -337,6 +355,12 @@ struct SessionDetailView: View {
     @State private var outgoing: [OutgoingMessage] = []
     /// The text of the last send, on its way from the field to the conversation.
     @State private var flight: Flight?
+    /// Apple Design's in-place morph, mutually exclusive with ``flight``.
+    @State private var appleFlight: AppleMorphFlight?
+    /// Where the optimistic Apple Design turn laid out, read once per flight.
+    @State private var appleFlightFrames = AppleMorphFrames()
+    /// A failed Apple Design send returning to the capsule.
+    @State private var restoredDraftsRequest: RestoredComposerDraft?
     /// Whether the operator has scrolled well away from the newest message.
     @State private var chrome = ScrollChrome()
     /// Messages that arrived below while the operator was reading further up.
@@ -508,12 +532,76 @@ struct SessionDetailView: View {
 
     /// Whether the goal and plan row belongs on this page at all.
     private var topRowVisible: Bool {
-        SessionGoalPlanAvailability.isDesktopAgent(
+        if composerStyle == .appleDesign {
+            return !isHistoricalSession && !composerExpanded
+                && (!topDockVisibleKinds.isEmpty || appleTransientNotice != nil)
+        }
+        return SessionGoalPlanAvailability.isDesktopAgent(
             sessionId: sessionId,
             isLocalAgent: model.isLocalAgentMode,
             hasDesktop: model.host?.desktop != nil,
             engineScope: model.engineScope,
         ) && !isHistoricalSession && !composerExpanded && (topGoal != nil || topPlan != nil)
+    }
+
+    // MARK: - Apple Design top status dock state
+
+    /// The working-tree summary once it has been read for this page.
+    private var topDockWorkspaceGit: WorkspaceGitStatus? {
+        guard workspaceGitTag?.sessionId == sessionId else { return nil }
+        return workspaceGit
+    }
+
+    private var sessionPendingApprovals: [PendingApproval] {
+        guard let pending = model.pending else { return [] }
+        guard let selected = model.selectedSessionId else { return pending.approvals }
+        return pending.approvals.filter { $0.sessionId == selected }
+    }
+
+    private var sessionPendingQuestions: [PendingQuestion] {
+        guard let pending = model.pending else { return [] }
+        guard let selected = model.selectedSessionId else { return pending.questions }
+        return pending.questions.filter { $0.sessionId == selected }
+    }
+
+    private var sessionPendingInteractionIDs: [String] {
+        sessionPendingApprovals.map { "a." + $0.id }
+            + sessionPendingQuestions.map { "q." + $0.id }
+    }
+
+    private var topDockInteractionSymbol: String {
+        sessionPendingApprovals.isEmpty ? "questionmark.bubble.fill" : "hand.raised.fill"
+    }
+
+    private var topDockVisibleKinds: [SessionTopOrbKind] {
+        guard composerStyle == .appleDesign else { return [] }
+        var kinds: [SessionTopOrbKind] = []
+        if !sessionPendingInteractionIDs.isEmpty { kinds.append(.interactions) }
+        if topGoal != nil || goalEdit != nil { kinds.append(.goal) }
+        if topPlan != nil { kinds.append(.plan) }
+        if topDockWorkspaceGit != nil { kinds.append(.git) }
+        return kinds
+    }
+
+    private var appleTransientNotice: SessionTopTransientNotice? {
+        guard composerStyle == .appleDesign else { return nil }
+        if let appleAttachmentError, !appleAttachmentError.isEmpty {
+            return .attachmentError(appleAttachmentError)
+        }
+        if composerOnDevice.isEnhancingSlow {
+            return .enhancingSlow(onCancel: { composerOnDevice.cancelEnhancement() })
+        }
+        if let notice = composerOnDevice.notice {
+            return .onDeviceNotice(notice)
+        }
+        if let answerReceipt {
+            return .receipt(answerReceipt)
+        }
+        return nil
+    }
+
+    private var topDockMaxCardHeight: CGFloat {
+        max(220, min(460, scrollViewportHeight * 0.55))
     }
 
     var body: some View {
@@ -569,7 +657,11 @@ struct SessionDetailView: View {
                 }
                 .animation(.mizarSmooth, value: shell.indexPinnedVisible)
                 .overlay(alignment: .topLeading) {
-                    if let flight {
+                    if composerStyle == .appleDesign, let appleFlight {
+                        AppleMorphFlightOverlay(flight: appleFlight)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    } else if composerStyle == .classic, let flight {
                         FlightGhost(flight: flight)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
@@ -586,14 +678,36 @@ struct SessionDetailView: View {
                                 plan: topPlan,
                                 openCard: openTopCard,
                                 onToggle: { toggleTopCard($0) },
-                                onDismiss: { dismissTopCard() },
+                                onDismiss: { dismissTopDock() },
+                                topDockPresentation: topDockPresentation,
+                                workspaceGit: topDockWorkspaceGit,
+                                workspaceGitDetail: workspaceGitDetail,
+                                workspaceGitDetailLoading: workspaceGitDetailLoading,
+                                workspaceGitDetailError: workspaceGitDetailError,
+                                workspaceGitUnlocked: model.workspaceGitDetailUnlocked,
+                                interactionsCount: sessionPendingInteractionIDs.count,
+                                interactionsSymbol: topDockInteractionSymbol,
+                                isEditingGoal: goalEdit != nil,
+                                transientNotice: appleTransientNotice,
+                                topDockMaxCardHeight: topDockMaxCardHeight,
+                                onTapOrb: { kind in tapTopOrb(kind) },
+                                onCancelGoalEdit: { cancelGoalEdit() },
+                                onDismissTransient: { dismissTopTransient() },
+                                onRefreshGit: { loadWorkspaceGitDetail(force: true) },
+                                onSelectGitFile: { entry in selectGitEntry(entry) },
+                                onCopyGitPath: { path in copyGitPath(path) },
+                                onAskAboutGitFile: { path in askAboutGitFile(path) },
+                                onOpenGitPaywall: { showingGitPaywall = true },
+                                onInteractionsExpand: { composerFocused = false },
+                                onQuestionAnswered: { text in showAnswerReceipt(text) },
+                                onApprovalReceipt: { note in showTopReceipt(note) },
                             ) {
                                 if let goal = topGoal {
                                     goalCard(goal)
                                 }
                             } planCard: {
                                 if let plan = topPlan {
-                                    SessionPlanCard(plan: plan, onCollapse: { dismissTopCard() })
+                                    SessionPlanCard(plan: plan, onCollapse: { dismissTopDock() })
                                 }
                             }
                             .padding(.top, 6)
@@ -651,6 +765,33 @@ struct SessionDetailView: View {
                 ))
         }
         .coordinateSpace(.named(Self.space))
+        // The gallery's source cards live in the session's coordinate space,
+        // including inside the composer's nested hosting controller. Recording
+        // this container's global origin lets a global frame be converted back
+        // exactly.
+        .onGeometryChange(for: CGPoint.self) { proxy in
+            proxy.frame(in: .global).origin
+        } action: { origin in
+            ComposerGeometry.shared.sessionOriginInGlobal = origin
+        }
+        .environment(\.mediaGalleryController, mediaGallery)
+        .environment(\.mediaGalleryNamespace, mediaGalleryNamespace)
+        .fullScreenCover(item: Binding(
+            get: { mediaGallery.active },
+            set: { value in
+                if let value {
+                    mediaGallery.active = value
+                } else {
+                    mediaGallery.dismiss()
+                }
+            },
+        )) { presentation in
+            MediaGalleryLightbox(
+                presentation: presentation,
+                namespace: mediaGalleryNamespace,
+                onDismiss: { mediaGallery.dismiss() },
+            )
+        }
         .onChange(of: shell.isDragging || shell.isSettling || shell.settled != nil) { _, drawerActive in
             guard drawerActive else { return }
             if composerFocused {
@@ -808,6 +949,12 @@ struct SessionDetailView: View {
             guard scrolling else { return }
             goalNotice = nil
             openTopCard = nil
+            if composerStyle == .appleDesign {
+                let editingGoal = goalEdit != nil && topDockPresentation == .peek(.goal)
+                if !editingGoal, topDockPresentation != .collapsed {
+                    topDockPresentation = .collapsed
+                }
+            }
         }
         .onChange(of: sessionId) { _, _ in
             // A panel outlived the conversation it was opened on: the strip
@@ -817,6 +964,92 @@ struct SessionDetailView: View {
             showingModelDrawer = false
             openTopCard = nil
             goalEdit = nil
+            topDockDismissTask?.cancel()
+            topDockPresentation = .collapsed
+            workspaceGitDetail = nil
+            workspaceGitDetailLoading = false
+            workspaceGitDetailError = nil
+            selectedGitDiffEntry = nil
+            selectedGitDiff = nil
+            selectedGitDiffLoading = false
+            selectedGitDiffError = nil
+            seenInteractionIDs = []
+        }
+        .onChange(of: model.connectionGeneration) { _, _ in
+            workspaceGitDetail = nil
+            workspaceGitDetailLoading = false
+            workspaceGitDetailError = nil
+            selectedGitDiffEntry = nil
+            selectedGitDiff = nil
+            selectedGitDiffLoading = false
+            selectedGitDiffError = nil
+        }
+        .onChange(of: topDockPresentation) { _, presentation in
+            guard composerStyle == .appleDesign else { return }
+            if presentation.isExpanded {
+                appleBridge.onDismiss()
+            }
+            if presentation == .expanded(.git) {
+                loadWorkspaceGitDetail(force: true)
+            }
+        }
+        .onChange(of: sessionPendingInteractionIDs, initial: true) { _, ids in
+            guard composerStyle == .appleDesign else { return }
+            let newIDs = Set(ids)
+            let arrived = newIDs.subtracting(seenInteractionIDs)
+            let departed = seenInteractionIDs.subtracting(newIDs)
+            seenInteractionIDs = newIDs
+            if !arrived.isEmpty {
+                topDockPresentation = SessionTopDockReducer.onInteractionsArrived(
+                    current: topDockPresentation,
+                    composerFocused: composerFocused,
+                )
+            } else if !departed.isEmpty {
+                topDockPresentation = SessionTopDockReducer.reconcile(
+                    current: topDockPresentation,
+                    visibleKinds: topDockVisibleKinds,
+                )
+            }
+        }
+        .onChange(of: topDockVisibleKinds) { _, kinds in
+            guard composerStyle == .appleDesign else { return }
+            topDockPresentation = SessionTopDockReducer.reconcile(
+                current: topDockPresentation,
+                visibleKinds: kinds,
+            )
+        }
+        .onChange(of: composerFocused) { _, focused in
+            guard composerStyle == .appleDesign else { return }
+            topDockPresentation = SessionTopDockReducer.onComposerFocusChanged(
+                focused: focused,
+                current: topDockPresentation,
+                hasInteractions: !sessionPendingInteractionIDs.isEmpty,
+            )
+            if focused, topDockPresentation == .expanded(.interactions) {
+                topDockPresentation = .peek(.interactions)
+            }
+        }
+        .onChange(of: goalEdit) { _, edit in
+            guard composerStyle == .appleDesign else { return }
+            if edit != nil {
+                topDockPresentation = .peek(.goal)
+            } else {
+                topDockPresentation = SessionTopDockReducer.reconcile(
+                    current: topDockPresentation,
+                    visibleKinds: topDockVisibleKinds,
+                )
+            }
+        }
+        .onChange(of: appleBridge.openCard) { _, card in
+            guard composerStyle == .appleDesign, card != nil else { return }
+            if goalEdit == nil {
+                topDockPresentation = .collapsed
+            }
+        }
+        .onChange(of: composerExpanded) { _, expanded in
+            if expanded, composerStyle == .appleDesign {
+                topDockPresentation = .collapsed
+            }
         }
         .onChange(of: isHistoricalSession, initial: true) { _, historical in
             guard historical else { return }
@@ -831,6 +1064,7 @@ struct SessionDetailView: View {
             composerExpanded = false
             openTopCard = nil
             goalEdit = nil
+            topDockPresentation = .collapsed
         }
         .onChange(of: shownStats?.title) { _, title in
             turnIndex.publish(sessionId: sessionId, title: title, turns: shownTurns)
@@ -869,7 +1103,19 @@ struct SessionDetailView: View {
             // ``AppModel/acknowledgeDeliveredPrompt(_:)``.
             guard !isHistoricalSession, let delivered else { return }
             model.acknowledgeDeliveredPrompt(delivered)
-            launch(delivered.text)
+            if composerStyle == .appleDesign {
+                launchApple(AppleSendLaunchPayload(
+                    id: UUID(),
+                    text: delivered.text,
+                    rawUserText: delivered.text,
+                    drafts: [],
+                    fromCapsule: ComposerGeometry.shared.capsule,
+                    fromField: ComposerGeometry.shared.field,
+                    fromAttachmentFrames: [:],
+                ))
+            } else {
+                launch(delivered.text)
+            }
             Task { await refreshAfterSend(delivered.text) }
         }
         // A durable send becomes visible as a turn receipt only after the
@@ -938,6 +1184,27 @@ struct SessionDetailView: View {
             isPresented: $showingSkillPalette,
             onDismiss: { paletteReplacesSlash = false },
         ) { skillPaletteSheet }
+        .sheet(item: $selectedGitDiffEntry) { entry in
+            WorkspaceGitDiffSheet(
+                entry: entry,
+                diff: selectedGitDiff,
+                loading: selectedGitDiffLoading,
+                errorMessage: selectedGitDiffError,
+                onReload: { loadWorkspaceGitDiff(for: entry) },
+                onCopyPath: { copyGitPath(entry.path) },
+                onDismiss: { selectedGitDiffEntry = nil },
+            )
+        }
+        .sheet(isPresented: $showingGitPaywall) {
+            NavigationStack {
+                AccountScreen()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showingGitPaywall = false }
+                        }
+                    }
+            }
+        }
     }
 
     /// The palette sheet, as presented from this screen.
@@ -1012,14 +1279,35 @@ struct SessionDetailView: View {
                 // the conversation's own copy, read back from the host, is
                 // the proof the message arrived -- this is only the promise.
                 ForEach(outgoing) { message in
-                    PendingBubble(text: message.text, visible: message.landed)
-                        .onGeometryChange(for: CGRect.self) { [space = Self.space] proxy in
-                            proxy.frame(in: .named(space))
-                        } action: { frame in
-                            land(message.id, at: frame)
-                        }
+                    if composerStyle == .appleDesign {
+                        PendingOutgoingTurn(
+                            message: message,
+                            sessionId: sessionId,
+                            onBubbleFrame: { id, frame in
+                                reportAppleBubbleFrame(id, at: frame)
+                            },
+                            onMediaFrame: { id, frame in
+                                reportAppleMediaFrame(id, at: frame)
+                            },
+                            onRetry: { id in
+                                retryOutgoing(id)
+                            },
+                            onReturnToEditor: { id in
+                                returnOutgoingToEditor(id)
+                            },
+                        )
                         .padding(.top, 14)
                         .transition(.opacity)
+                    } else {
+                        PendingBubble(text: message.text, visible: message.landed)
+                            .onGeometryChange(for: CGRect.self) { [space = Self.space] proxy in
+                                proxy.frame(in: .named(space))
+                            } action: { frame in
+                                land(message.id, at: frame)
+                            }
+                            .padding(.top, 14)
+                            .transition(.opacity)
+                    }
                 }
 
                 // The turn's stream, under the bubble it answers: the status
@@ -1460,13 +1748,159 @@ struct SessionDetailView: View {
     /// always used; a second answer replaces the first rather than queueing
     /// behind it.
     private func showAnswerReceipt(_ text: String) {
-        let receipt = ComposerReceipt(text: text, allowed: true)
+        showTopReceipt(ComposerReceipt(text: text, allowed: true))
+    }
+
+    private func showTopReceipt(_ receipt: ComposerReceipt) {
         withMizarAnimation(.mizarSmooth) { answerReceipt = receipt }
         Task {
             try? await Task.sleep(for: Self.answerReceiptDuration)
             guard answerReceipt?.id == receipt.id else { return }
             withMizarAnimation(.mizarSmooth) { answerReceipt = nil }
         }
+    }
+
+    private func dismissTopTransient() {
+        if appleAttachmentError != nil {
+            appleAttachmentError = nil
+            clearAttachmentErrorTrigger &+= 1
+            return
+        }
+        if composerOnDevice.isEnhancingSlow {
+            composerOnDevice.cancelEnhancement()
+            return
+        }
+        if composerOnDevice.notice != nil {
+            composerOnDevice.dismissNotice()
+            return
+        }
+        answerReceipt = nil
+    }
+
+    // MARK: - Top status dock actions
+
+    private func tapTopOrb(_ kind: SessionTopOrbKind) {
+        goalNotice = nil
+        let transition = SessionTopDockReducer.tapOrb(
+            kind,
+            current: topDockPresentation,
+            composerFocused: composerFocused,
+        )
+        if transition.dismissKeyboard {
+            composerFocused = false
+        }
+        topDockPresentation = transition.next
+    }
+
+    private func dismissTopDock() {
+        goalNotice = nil
+        openTopCard = nil
+        if composerStyle == .appleDesign,
+           topDockPresentation == .expanded(.interactions),
+           !composerFocused {
+            // An outside touch on the composer field arrives at touch-down,
+            // before focus moves. Give the focus change a beat to tuck the
+            // approval card into its peek pill; a touch anywhere else still
+            // collapses the card on the next turn.
+            topDockDismissTask?.cancel()
+            topDockDismissTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled else { return }
+                if topDockPresentation == .expanded(.interactions) {
+                    topDockPresentation = SessionTopDockReducer.dismiss(current: topDockPresentation)
+                }
+            }
+            return
+        }
+        topDockPresentation = SessionTopDockReducer.dismiss(current: topDockPresentation)
+    }
+
+    private func loadWorkspaceGitDetail(force: Bool = false) {
+        guard !isHistoricalSession else { return }
+        guard model.workspaceGitDetailUnlocked else {
+            workspaceGitDetailLoading = false
+            workspaceGitDetail = nil
+            workspaceGitDetailError = nil
+            return
+        }
+        if workspaceGitDetailLoading { return }
+        if !force, workspaceGitDetail != nil { return }
+        let session = sessionId
+        let epoch = model.connectionGeneration
+        workspaceGitDetailLoading = true
+        workspaceGitDetailError = nil
+        Task {
+            let answer = await model.workspaceGitDetail(for: session)
+            guard !Task.isCancelled,
+                  sessionId == session,
+                  model.connectionGeneration == epoch else { return }
+            workspaceGitDetailLoading = false
+            switch answer {
+            case .detail(let detail):
+                workspaceGitDetail = detail
+            case .locked:
+                workspaceGitDetail = nil
+            case .unsupported:
+                workspaceGitDetailError = String(localized: "The computer does not support this yet.")
+            case .failed:
+                workspaceGitDetailError = String(localized: "Could not load workspace changes")
+            }
+        }
+    }
+
+    private func selectGitEntry(_ entry: WorkspaceGitFileEntry) {
+        selectedGitDiffEntry = entry
+        selectedGitDiff = nil
+        selectedGitDiffError = nil
+        loadWorkspaceGitDiff(for: entry)
+    }
+
+    private func loadWorkspaceGitDiff(for entry: WorkspaceGitFileEntry) {
+        guard !isHistoricalSession else { return }
+        guard model.workspaceGitDetailUnlocked else {
+            selectedGitDiff = nil
+            selectedGitDiffLoading = false
+            selectedGitDiffError = nil
+            return
+        }
+        let session = sessionId
+        let epoch = model.connectionGeneration
+        selectedGitDiffLoading = true
+        selectedGitDiffError = nil
+        selectedGitDiff = nil
+        Task {
+            let answer = await model.workspaceGitDiff(for: session, path: entry.path)
+            guard !Task.isCancelled,
+                  sessionId == session,
+                  model.connectionGeneration == epoch,
+                  selectedGitDiffEntry?.path == entry.path else { return }
+            selectedGitDiffLoading = false
+            switch answer {
+            case .diff(let diff):
+                selectedGitDiff = diff
+            case .locked:
+                selectedGitDiff = nil
+            case .unsupported:
+                selectedGitDiffError = String(localized: "The computer does not support this yet.")
+            case .failed:
+                selectedGitDiffError = String(localized: "Diff unavailable")
+            }
+        }
+    }
+
+    private func copyGitPath(_ path: String) {
+        UIPasteboard.general.string = path
+        showTopReceipt(ComposerReceipt(text: String(localized: "Copied"), allowed: true))
+    }
+
+    private func askAboutGitFile(_ path: String) {
+        topDockPresentation = .collapsed
+        if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            draft = path
+        } else {
+            draft += "\n" + path
+        }
+        composerFocused = true
     }
 
     // MARK: - Goal and plan cards
@@ -1508,7 +1942,7 @@ struct SessionDetailView: View {
                     try await goalPlan.actions.delete(sessionId: sessionId, goalId: goal.id)
                 }
             },
-            onCollapse: { dismissTopCard() },
+            onCollapse: { dismissTopDock() },
         )
     }
 
@@ -1664,219 +2098,10 @@ struct SessionDetailView: View {
                     .onTapGesture { withMizarAnimation(.mizarMorphOut) { showingModelPicker = false } }
                     .accessibilityHidden(true)
             }
-            VStack(spacing: 8) {
-                    // The way back is hidden while a jump plays -- the conversation
-                    // is already on its way somewhere -- and while the composer is
-                    // expanded or moving between its two sizes, when there is no
-                    // conversation in view to return to. Also hidden while the
-                    // initial placement runs: the page is at the top by
-                    // construction until it is placed, and "far from bottom" then
-                    // describes the placement, not the operator.
-                    JumpToLatestChrome(
-                        chrome: chrome,
-                        isAvailable: placementRevealed && !jumping && !composerExpanded && !composerAnimating,
-                        action: { returnToLatest(proxy: proxy) },
-                    )
-                    VStack(spacing: 8) {
-                        // The dock leaves while the composer is expanded: the open
-                        // field is the whole height of the screen, and a queue of
-                        // pending requests above it is the opposite of the focus
-                        // the expansion is for.
-                        if !composerExpanded {
-                            InteractionsDock(
-                                composerFocused: composerFocused,
-                                onExpand: { composerFocused = false },
-                                maxHeight: max(160, scrollViewportHeight * 0.34),
-                                onQuestionAnswered: { text in showAnswerReceipt(text) },
-                            )
-                        }
-                        // The small facts that belong to this session, on one line
-                        // directly above the field: the working tree's figures, the
-                        // palette's door while a lone `/` is typed, and the receipt
-                        // that follows an answered question. They share a row
-                        // because they are the same kind of thing -- true for a
-                        // moment, about this conversation -- and because a column of
-                        // three capsules would push the field down the screen.
-                        //
-                        // The row is gone while the field is expanded: the open
-                        // field is the whole height of the screen, and these are
-                        // facts about what was typed, not what is being typed.
-                        if !composerExpanded, !composerStatusItems.isEmpty {
-                            ComposerStatusRow(
-                                items: composerStatusItems,
-                                onOpenPalette: {
-                                    paletteReplacesSlash = true
-                                    showingSkillPalette = true
-                                },
-                                onCancelGoalEdit: { cancelGoalEdit() },
-                            )
-                            .transition(.fromBelow)
-                        }
-                        // The message waiting for the running turn, directly above
-                        // the field and a little narrower than it. It leaves with
-                        // the expanded composer for the same reason the dock does,
-                        // and it comes and goes through the field's top edge --
-                        // see ``FromBelowTransition``.
-                        if !composerExpanded, let held = model.pendingPrompt(for: sessionId) {
-                            PendingPromptBar(
-                                prompt: held,
-                                onSend: { await sendHeldPrompt() },
-                                onReturn: { returnHeldPrompt() },
-                                onDelete: { deleteHeldPrompt() },
-                            )
-                            // Slightly narrower than the composer's own slab, which
-                            // insets itself by ten points on each side.
-                            .padding(.horizontal, 18)
-                            .transition(.fromBelow)
-                        }
-                        // The on-device entries' one quiet line: a rewrite that is
-                        // taking a moment, or a refusal that left the draft alone.
-                        if !composerExpanded, let notice = composerOnDevice.notice {
-                            ComposerOnDeviceNote(
-                                text: notice,
-                                onDismiss: { composerOnDevice.dismissNotice() },
-                            )
-                            .padding(.horizontal, 18)
-                            .transition(.fromBelow)
-                        }
-                        if !composerExpanded, composerOnDevice.isEnhancingSlow {
-                            ComposerOnDeviceNote(
-                                text: String(localized: "Rewriting the prompt…"),
-                                isBusy: true,
-                                onCancel: { composerOnDevice.cancelEnhancement() },
-                            )
-                            .padding(.horizontal, 18)
-                            .transition(.fromBelow)
-                        }
-                        ComposerView(
-                            sessionId: sessionId,
-                            stats: shownStats,
-                            text: $draft,
-                            focused: $composerFocused,
-                            expanded: $composerExpanded,
-                            showingModel: $showingModelPicker,
-                            showingContext: $showingContextDetail,
-                            showingCommands: $showingCommands,
-                            showingEnhance: $showingEnhance,
-                            showingPermission: $showingPermissionPicker,
-                            onOpenModelDrawer: {
-                                // The strip goes back into the capsule, then the
-                                // drawer rises from the bottom edge. The beat
-                                // between them is the point: two surfaces
-                                // arriving at once read as one jump.
-                                withMizarAnimation(.mizarMorphOut) {
-                                    showingModelPicker = false
-                                    appleBridge.showingModel = false
-                                }
-                                composerFocused = false
-                                Task {
-                                    try? await Task.sleep(for: .milliseconds(90))
-                                    withMizarAnimation(.mizarSmooth) { showingModelDrawer = true }
-                                }
-                            },
-                            onPermissionApplied: { await refreshStatsFromCache() },
-                            onDevice: composerOnDevice,
-                            appleBridge: appleBridge,
-                            onWillSend: { text in launch(text) },
-                            onSent: { sent in
-                                // The edit is over the moment its text leaves;
-                                // the cancel capsule must not outlive the send.
-                                goalEdit = nil
-                                await refreshAfterSend(sent)
-                            },
-                            onSendFailed: { text in withdraw(text) },
-                            onCollapsedHeightChanged: { height in
-                                collapsedComposerHeight = height
-                                if let extra = collapsedComposerExtra {
-                                    assignComposerReserve(height + extra)
-                                }
-                            },
-                            onContextChanged: {
-                                if let fresh = await model.stats(for: sessionId) {
-                                    stats = fresh
-                                    statsSessionId = sessionId
-                                }
-                            },
-                            knownTokenNames: composerTokenNames,
-                            insertion: composerInsertion,
-                            onInsertionApplied: { composerInsertion = nil },
-                            onSlashTokenChanged: { active in
-                                // Off while the palette is open: the hint under a
-                                // modal is a control nothing can tap.
-                                let wasActive = slashTokenActive
-                                slashTokenActive = active && !showingSkillPalette
-                                // A hint that comes back after the operator typed
-                                // on is a new appearance, so it joins the row on the
-                                // right like anything else. A hint hidden only
-                                // because the palette opened keeps its place: it is
-                                // the same door.
-                                if slashTokenActive, !wasActive {
-                                    hintAppearedAt = .now
-                                }
-                            },
-                            onBrowseCommands: {
-                                // Not a replacement for a `/`: the field was empty
-                                // when the `+` window opened, so the chosen literal
-                                // goes in as ordinary text.
-                                paletteReplacesSlash = false
-                                showingSkillPalette = true
-                            },
-                            liveTurnRunning: streamStartedAt == nil ? nil : streamIsRunning,
-                        )
-                        // Expanded, the composer fills the overlay up to just under
-                        // the title; at rest it wraps its content.
-                        .frame(maxHeight: composerExpanded ? .infinity : nil)
-                    }
-                    // One animation for the held prompt's arrival and departure, and
-                    // only that value drives it: the bar's height is part of this
-                    // stack, so the room it takes and the room handed back move with
-                    // the same spring as the surface itself.
-                    .animation(Motion.pick(.mizarSmooth), value: model.pendingPrompt(for: sessionId)?.id)
-                    // The row arrives and leaves through the field's top edge, like
-                    // the held-prompt bar above it. Its own members are animated by
-                    // `ComposerStatusRow`, which knows which of them changed.
-                    .animation(Motion.pick(.mizarSmooth), value: composerStatusItems.isEmpty)
-                    .overlayPreferenceValue(ComposerShellBoundsKey.self) { shellBounds in
-                        GeometryReader { stack in
-                            let measuredStack = SessionGeometryProxy(proxy: stack)
-                            let expandedNow = composerExpanded
-                            let animatingNow = composerAnimating
-                            Color.clear
-                                .onGeometryChange(for: CGFloat?.self) { _ in
-                                    let stack = measuredStack.proxy
-                                    guard !expandedNow, !animatingNow,
-                                          let shell = shellBounds.shell,
-                                          let chrome = shellBounds.chrome,
-                                          let fieldHeight = shellBounds.fieldHeight,
-                                          let insets = shellBounds.insets else { return nil }
-                                    let shellHeight = stack[shell].height
-                                    let target = fieldHeight + stack[chrome].height + insets
-                                    guard target.isFinite, target > 0, shellHeight.isFinite,
-                                          abs(shellHeight - target) <= 0.5 else { return nil }
-                                    let extra = stack.size.height - shellHeight
-                                    return extra.isFinite && extra >= 0 ? extra : nil
-                                } action: { extra in
-                                    guard !composerExpanded, !composerAnimating, let extra else { return }
-                                    collapsedComposerExtra = extra
-                                    if let height = collapsedComposerHeight {
-                                        assignComposerReserve(height + extra)
-                                    }
-                                }
-                        }
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                    }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                        if !composerExpanded && !composerAnimating && collapsedComposerHeight == nil {
-                            assignComposerReserve(height)
-                        }
-                        composerHeight = height
-                    }
-                    .onGeometryChange(for: CGRect.self) { [space = Self.space] geometry in
-                        geometry.frame(in: .named(space))
-                    } action: { frame in
-                        onComposerFrameChanged?(frame)
-                    }
+            if composerStyle == .appleDesign {
+                appleBottomStack(proxy: proxy)
+            } else {
+                classicBottomStack(proxy: proxy)
             }
             }
         }
@@ -1885,9 +2110,308 @@ struct SessionDetailView: View {
         // scrolled the page. The classic thinking strip is the exception: its
         // dim has to cover the screen so a tap outside it can put it away.
         .fixedSize(horizontal: false, vertical: !classicModelStrip && !composerExpanded)
-        .onChange(of: composerStyle) { _, _ in
+        .onChange(of: composerStyle) { _, style in
             animateComposerReserve = true
+            if style == .appleDesign {
+                composerExpanded = false
+            }
         }
+    }
+
+    /// Classic keeps its full bottom stack above the composer: the request
+    /// deck, the status row, the held prompt and the on-device notes.
+    private func classicBottomStack(proxy: ScrollViewProxy) -> some View {
+        VStack(spacing: 8) {
+            jumpToLatestChrome(proxy: proxy)
+            measuredBottomStack {
+                VStack(spacing: 8) {
+                    // The dock leaves while the composer is expanded: the open
+                    // field is the whole height of the screen, and a queue of
+                    // pending requests above it is the opposite of the focus
+                    // the expansion is for.
+                    if !composerExpanded {
+                        InteractionsDock(
+                            composerFocused: composerFocused,
+                            onExpand: { composerFocused = false },
+                            maxHeight: max(160, scrollViewportHeight * 0.34),
+                            onQuestionAnswered: { text in showAnswerReceipt(text) },
+                        )
+                    }
+                    // The small facts that belong to this session, on one line
+                    // directly above the field: the working tree's figures, the
+                    // palette's door while a lone `/` is typed, and the receipt
+                    // that follows an answered question. They share a row
+                    // because they are the same kind of thing -- true for a
+                    // moment, about this conversation -- and because a column of
+                    // three capsules would push the field down the screen.
+                    //
+                    // The row is gone while the field is expanded: the open
+                    // field is the whole height of the screen, and these are
+                    // facts about what was typed, not what is being typed.
+                    if !composerExpanded, !composerStatusItems.isEmpty {
+                        ComposerStatusRow(
+                            items: composerStatusItems,
+                            onOpenPalette: {
+                                paletteReplacesSlash = true
+                                showingSkillPalette = true
+                            },
+                            onCancelGoalEdit: { cancelGoalEdit() },
+                        )
+                        .transition(.fromBelow)
+                    }
+                    // The message waiting for the running turn, directly above
+                    // the field and a little narrower than it. It leaves with
+                    // the expanded composer for the same reason the dock does,
+                    // and it comes and goes through the field's top edge --
+                    // see ``FromBelowTransition``.
+                    if !composerExpanded, let held = model.pendingPrompt(for: sessionId) {
+                        PendingPromptBar(
+                            prompt: held,
+                            onSend: { await sendHeldPrompt() },
+                            onReturn: { returnHeldPrompt() },
+                            onDelete: { deleteHeldPrompt() },
+                        )
+                        // Slightly narrower than the composer's own slab, which
+                        // insets itself by ten points on each side.
+                        .padding(.horizontal, 18)
+                        .transition(.fromBelow)
+                    }
+                    // The on-device entries' one quiet line: a rewrite that is
+                    // taking a moment, or a refusal that left the draft alone.
+                    if !composerExpanded, let notice = composerOnDevice.notice {
+                        ComposerOnDeviceNote(
+                            text: notice,
+                            onDismiss: { composerOnDevice.dismissNotice() },
+                        )
+                        .padding(.horizontal, 18)
+                        .transition(.fromBelow)
+                    }
+                    if !composerExpanded, composerOnDevice.isEnhancingSlow {
+                        ComposerOnDeviceNote(
+                            text: String(localized: "Rewriting the prompt…"),
+                            isBusy: true,
+                            onCancel: { composerOnDevice.cancelEnhancement() },
+                        )
+                        .padding(.horizontal, 18)
+                        .transition(.fromBelow)
+                    }
+                    bottomComposer(forwardAppleAttachmentError: false)
+                }
+            }
+        }
+    }
+
+    /// Apple Design's bottom stack keeps only what belongs next to the field:
+    /// the held prompt and the palette's lone-`/` door. Requests, Git, receipts,
+    /// goal editing and on-device notes live in the top status dock instead.
+    private func appleBottomStack(proxy: ScrollViewProxy) -> some View {
+        VStack(spacing: 8) {
+            jumpToLatestChrome(proxy: proxy)
+            measuredBottomStack {
+                VStack(spacing: 8) {
+                    if !composerExpanded, slashTokenActive, !showingSkillPalette {
+                        CommandPaletteHint(onTap: {
+                            paletteReplacesSlash = true
+                            showingSkillPalette = true
+                        })
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .transition(.fromBelow)
+                    }
+                    if !composerExpanded, let held = model.pendingPrompt(for: sessionId) {
+                        PendingPromptBar(
+                            prompt: held,
+                            onSend: { await sendHeldPrompt() },
+                            onReturn: { returnHeldPrompt() },
+                            onDelete: { deleteHeldPrompt() },
+                        )
+                        .padding(.horizontal, 18)
+                        .transition(.fromBelow)
+                    }
+                    bottomComposer(forwardAppleAttachmentError: true)
+                }
+                .animation(Motion.pick(.mizarSmooth), value: slashTokenActive)
+            }
+        }
+    }
+
+    private func jumpToLatestChrome(proxy: ScrollViewProxy) -> some View {
+        // The way back is hidden while a jump plays -- the conversation
+        // is already on its way somewhere -- and while the composer is
+        // expanded or moving between its two sizes, when there is no
+        // conversation in view to return to. Also hidden while the
+        // initial placement runs: the page is at the top by
+        // construction until it is placed, and "far from bottom" then
+        // describes the placement, not the operator.
+        JumpToLatestChrome(
+            chrome: chrome,
+            isAvailable: placementRevealed && !jumping && !composerExpanded && !composerAnimating,
+            action: { returnToLatest(proxy: proxy) },
+        )
+    }
+
+    private func measuredBottomStack<Content: View>(
+        @ViewBuilder _ content: () -> Content,
+    ) -> some View {
+        content()
+            // One animation for the held prompt's arrival and departure, and
+            // only that value drives it: the bar's height is part of this
+            // stack, so the room it takes and the room handed back move with
+            // the same spring as the surface itself.
+            .animation(Motion.pick(.mizarSmooth), value: model.pendingPrompt(for: sessionId)?.id)
+            // The row arrives and leaves through the field's top edge, like
+            // the held-prompt bar above it. Its own members are animated by
+            // `ComposerStatusRow`, which knows which of them changed.
+            .animation(Motion.pick(.mizarSmooth), value: composerStatusItems.isEmpty)
+            .overlayPreferenceValue(ComposerShellBoundsKey.self) { shellBounds in
+                GeometryReader { stack in
+                    let measuredStack = SessionGeometryProxy(proxy: stack)
+                    let expandedNow = composerExpanded
+                    let animatingNow = composerAnimating
+                    Color.clear
+                        .onGeometryChange(for: CGFloat?.self) { _ in
+                            let stack = measuredStack.proxy
+                            guard !expandedNow, !animatingNow,
+                                  let shell = shellBounds.shell,
+                                  let chrome = shellBounds.chrome,
+                                  let fieldHeight = shellBounds.fieldHeight,
+                                  let insets = shellBounds.insets else { return nil }
+                            let shellHeight = stack[shell].height
+                            let target = fieldHeight + stack[chrome].height + insets
+                            guard target.isFinite, target > 0, shellHeight.isFinite,
+                                  abs(shellHeight - target) <= 0.5 else { return nil }
+                            let extra = stack.size.height - shellHeight
+                            return extra.isFinite && extra >= 0 ? extra : nil
+                        } action: { extra in
+                            guard !composerExpanded, !composerAnimating, let extra else { return }
+                            collapsedComposerExtra = extra
+                            if let height = collapsedComposerHeight {
+                                assignComposerReserve(height + extra)
+                            }
+                        }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                if !composerExpanded && !composerAnimating && collapsedComposerHeight == nil {
+                    assignComposerReserve(height)
+                }
+                composerHeight = height
+            }
+            .onGeometryChange(for: CGRect.self) { [space = Self.space] geometry in
+                geometry.frame(in: .named(space))
+            } action: { frame in
+                onComposerFrameChanged?(frame)
+            }
+    }
+
+    private func bottomComposer(forwardAppleAttachmentError: Bool) -> some View {
+        let appleMaxFieldHeight = max(
+            AppleComposerMetrics.island - AppleComposerMetrics.fieldVerticalInset * 2,
+            AppleComposerMetrics.maxCapsuleHeight(
+                availableHeight: scrollViewportHeight,
+                keyboardVisible: composerFocused,
+            ) - AppleComposerMetrics.fieldVerticalInset * 2,
+        )
+        return ComposerView(
+            sessionId: sessionId,
+            stats: shownStats,
+            text: $draft,
+            focused: $composerFocused,
+            expanded: $composerExpanded,
+            showingModel: $showingModelPicker,
+            showingContext: $showingContextDetail,
+            showingCommands: $showingCommands,
+            showingEnhance: $showingEnhance,
+            showingPermission: $showingPermissionPicker,
+            onOpenModelDrawer: {
+                // The strip goes back into the capsule, then the
+                // drawer rises from the bottom edge. The beat
+                // between them is the point: two surfaces
+                // arriving at once read as one jump.
+                withMizarAnimation(.mizarMorphOut) {
+                    showingModelPicker = false
+                    appleBridge.showingModel = false
+                }
+                composerFocused = false
+                Task {
+                    try? await Task.sleep(for: .milliseconds(90))
+                    withMizarAnimation(.mizarSmooth) { showingModelDrawer = true }
+                }
+            },
+            onPermissionApplied: { await refreshStatsFromCache() },
+            onDevice: composerOnDevice,
+            appleBridge: appleBridge,
+            onWillSend: { text in launch(text) },
+            onSent: { sent in
+                // The edit is over the moment its text leaves;
+                // the cancel capsule must not outlive the send.
+                goalEdit = nil
+                await refreshAfterSend(sent)
+            },
+            onSendFailed: { text in withdraw(text) },
+            onWillSendApple: { payload in launchApple(payload) },
+            onAppleUploadProgress: { id, value in
+                updateOutgoingUploadProgress(id, value: value)
+            },
+            onAppleSendSucceeded: { id, _ in
+                markOutgoingAccepted(id)
+            },
+            onAppleSendFailed: { id, reason in
+                failOutgoing(id, reason: reason)
+            },
+            restoredDraftsRequest: restoredDraftsRequest,
+            onRestoredDraftsHandled: { id in
+                if restoredDraftsRequest?.id == id {
+                    restoredDraftsRequest = nil
+                }
+            },
+            onCollapsedHeightChanged: { height in
+                collapsedComposerHeight = height
+                if let extra = collapsedComposerExtra {
+                    assignComposerReserve(height + extra)
+                }
+            },
+            onContextChanged: {
+                if let fresh = await model.stats(for: sessionId) {
+                    stats = fresh
+                    statsSessionId = sessionId
+                }
+            },
+            knownTokenNames: composerTokenNames,
+            insertion: composerInsertion,
+            onInsertionApplied: { composerInsertion = nil },
+            onSlashTokenChanged: { active in
+                // Off while the palette is open: the hint under a
+                // modal is a control nothing can tap.
+                let wasActive = slashTokenActive
+                slashTokenActive = active && !showingSkillPalette
+                // A hint that comes back after the operator typed
+                // on is a new appearance, so it joins the row on the
+                // right like anything else. A hint hidden only
+                // because the palette opened keeps its place: it is
+                // the same door.
+                if slashTokenActive, !wasActive {
+                    hintAppearedAt = .now
+                }
+            },
+            onBrowseCommands: {
+                // Not a replacement for a `/`: the field was empty
+                // when the `+` window opened, so the chosen literal
+                // goes in as ordinary text.
+                paletteReplacesSlash = false
+                showingSkillPalette = true
+            },
+            maxDynamicHeight: composerStyle == .classic ? nil : appleMaxFieldHeight,
+            liveTurnRunning: streamStartedAt == nil ? nil : streamIsRunning,
+            onAppleAttachmentErrorChanged: forwardAppleAttachmentError
+                ? { error in appleAttachmentError = error }
+                : nil,
+            clearAttachmentErrorTrigger: clearAttachmentErrorTrigger,
+        )
+        // Expanded, the composer fills the overlay up to just under
+        // the title; at rest it wraps its content.
+        .frame(maxHeight: composerExpanded ? .infinity : nil)
     }
 
     /// Classic owns the full-screen model dim. Apple Design does not.
@@ -2180,6 +2704,283 @@ struct SessionDetailView: View {
         newMessageArrived += 1
     }
 
+    /// Apple Design's zero-delay launch: an optimistic turn is on the page at
+    /// the same instant the capsule clears, and starts flying the moment its
+    /// own layout reports where it landed.
+    private func launchApple(_ payload: AppleSendLaunchPayload) {
+        stream = TurnStream()
+        streamTurnId = nil
+        streamStartedAt = Date()
+        replayedTurnId = nil
+        streamSawLive = false
+        streamTypingEnabled = false
+
+        if let previous = appleFlight {
+            if let index = outgoing.firstIndex(where: { $0.id == previous.id }) {
+                outgoing[index].landed = true
+            }
+            appleFlightFrames.scheduled.remove(previous.id)
+            appleFlightFrames.bubble[previous.id] = nil
+            appleFlightFrames.media[previous.id] = nil
+            appleFlight = nil
+        }
+
+        let fly = !chrome.farFromBottom && !Motion.reduced
+            && (payload.fromCapsule != .zero || payload.fromField != .zero)
+        let running = model.sessions.first { $0.sessionId == sessionId }
+            .map(model.sessionIsRunning) ?? false
+        let guided = model.settings.values.guidedSendByDefault
+        let mode: PromptMode = running && guided ? .steer : .queue
+        let initialUpload: OutgoingUploadState = payload.drafts.isEmpty
+            ? .sending
+            : .uploading(0.05)
+        let message = OutgoingMessage(
+            id: payload.id,
+            text: payload.text,
+            rawUserText: payload.rawUserText,
+            drafts: payload.drafts,
+            uploadState: initialUpload,
+            mode: mode,
+            landed: !fly,
+        )
+        withMizarAnimation(.mizarSmooth) {
+            outgoing.append(message)
+        }
+        appleFlightFrames.bubble[payload.id] = nil
+        appleFlightFrames.media[payload.id] = nil
+        if fly {
+            appleFlight = AppleMorphFlight(
+                id: payload.id,
+                text: payload.text,
+                rawUserText: payload.rawUserText,
+                drafts: payload.drafts,
+                fromCapsule: payload.fromCapsule,
+                fromField: payload.fromField,
+                fromAttachmentFrames: payload.fromAttachmentFrames,
+                toBubble: nil,
+                toMedia: nil,
+                progress: 0,
+            )
+            let id = payload.id
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(220))
+                guard let current = appleFlight, current.id == id,
+                      !appleFlightFrames.scheduled.contains(id) else { return }
+                appleFlight = nil
+                if let index = outgoing.firstIndex(where: { $0.id == id }) {
+                    outgoing[index].landed = true
+                }
+                appleFlightFrames.bubble[id] = nil
+                appleFlightFrames.media[id] = nil
+            }
+        }
+        newMessageArrived += 1
+    }
+
+    private func reportAppleBubbleFrame(_ id: UUID, at frame: CGRect) {
+        appleFlightFrames.bubble[id] = frame
+        startAppleFlightIfReady(id)
+    }
+
+    private func reportAppleMediaFrame(_ id: UUID, at frame: CGRect) {
+        appleFlightFrames.media[id] = frame
+        startAppleFlightIfReady(id)
+    }
+
+    /// The optimistic turn's own layout reported its destination. No artificial
+    /// beat: yield once so the frame is committed, then animate the next tick.
+    private func startAppleFlightIfReady(_ id: UUID) {
+        guard let current = appleFlight, current.id == id,
+              !appleFlightFrames.scheduled.contains(id) else { return }
+        let needsBubble = !current.isMediaOnly
+        let needsMedia = !current.drafts.isEmpty
+        let bubble = appleFlightFrames.bubble[id]
+        let media = appleFlightFrames.media[id]
+        guard !needsBubble || (bubble?.width ?? 0) > 0,
+              !needsMedia || (media?.width ?? 0) > 0 else { return }
+        appleFlightFrames.scheduled.insert(id)
+        var prepared = current
+        prepared.toBubble = bubble
+        prepared.toMedia = media
+        appleFlight = prepared
+        Task { @MainActor in
+            await Task.yield()
+            guard var live = appleFlight, live.id == id else {
+                appleFlightFrames.scheduled.remove(id)
+                return
+            }
+            if let bubble = appleFlightFrames.bubble[id] { live.toBubble = bubble }
+            if let media = appleFlightFrames.media[id] { live.toMedia = media }
+            live.progress = 1
+            withAnimation(Motion.pick(.spring(duration: 0.38, bounce: 0.08))) {
+                appleFlight = live
+            } completion: {
+                if let index = outgoing.firstIndex(where: { $0.id == id }) {
+                    outgoing[index].landed = true
+                }
+                if appleFlight?.id == id { appleFlight = nil }
+                appleFlightFrames.scheduled.remove(id)
+                appleFlightFrames.bubble[id] = nil
+                appleFlightFrames.media[id] = nil
+            }
+        }
+    }
+
+    private func updateOutgoingUploadProgress(_ id: UUID, value: Double) {
+        guard let index = outgoing.firstIndex(where: { $0.id == id }) else { return }
+        if case .failed = outgoing[index].uploadState { return }
+        outgoing[index].uploadState = .uploading(min(max(value, 0), 1))
+    }
+
+    private func markOutgoingAccepted(_ id: UUID) {
+        guard let index = outgoing.firstIndex(where: { $0.id == id }) else { return }
+        if outgoing[index].drafts.isEmpty {
+            outgoing[index].uploadState = .sending
+        } else {
+            outgoing[index].uploadState = .uploading(1)
+        }
+    }
+
+    private func failOutgoing(_ id: UUID, reason: String) {
+        withMizarAnimation(.mizarSmooth) {
+            if let index = outgoing.firstIndex(where: { $0.id == id }) {
+                outgoing[index].uploadState = .failed(reason)
+                outgoing[index].landed = true
+            }
+            if appleFlight?.id == id { appleFlight = nil }
+        }
+        appleFlightFrames.scheduled.remove(id)
+        appleFlightFrames.bubble[id] = nil
+        appleFlightFrames.media[id] = nil
+    }
+
+    private func returnOutgoingToEditor(_ id: UUID) {
+        guard let index = outgoing.firstIndex(where: { $0.id == id }) else { return }
+        let message = outgoing[index]
+        withMizarAnimation(.mizarSmooth) {
+            outgoing.remove(at: index)
+            if appleFlight?.id == id { appleFlight = nil }
+            restoredDraftsRequest = RestoredComposerDraft(
+                id: UUID(),
+                text: message.rawUserText,
+                drafts: message.drafts,
+            )
+            composerFocused = true
+        }
+        appleFlightFrames.scheduled.remove(id)
+        appleFlightFrames.bubble[id] = nil
+        appleFlightFrames.media[id] = nil
+    }
+
+    private func retryOutgoing(_ id: UUID) {
+        guard let index = outgoing.firstIndex(where: { $0.id == id }) else { return }
+        let message = outgoing[index]
+        let drafts = message.drafts
+        let raw = message.rawUserText
+        let display = message.text
+        let mode = message.mode
+        let queueSupported = !model.isLocalAgentMode
+            && model.sessionQueueCapability == .supported
+        withMizarAnimation(.mizarSmooth) {
+            outgoing[index].uploadState = drafts.isEmpty ? .sending : .uploading(0.05)
+            outgoing[index].landed = true
+        }
+        Task { @MainActor in
+            if queueSupported {
+                let queued = await model.enqueueComposerMessage(
+                    text: raw,
+                    attachments: drafts,
+                    sessionId: sessionId,
+                    mode: mode,
+                )
+                if queued != nil {
+                    if !drafts.isEmpty {
+                        updateOutgoingUploadProgress(id, value: 1)
+                    }
+                    await refreshAfterSend(display)
+                } else {
+                    let reason = model.problem
+                        ?? conversationSettingsCopy("The message could not be queued durably.")
+                    failOutgoing(id, reason: reason)
+                }
+                return
+            }
+            do {
+                var ids: [String] = []
+                if !drafts.isEmpty {
+                    let reporter = AppleUploadProgressReporter(id: id, total: drafts.count) { messageId, value in
+                        updateOutgoingUploadProgress(messageId, value: value)
+                    }
+                    for (draftIndex, draft) in drafts.enumerated() {
+                        let ref = try await model.uploadAttachment(
+                            data: draft.data,
+                            kind: draft.kind,
+                            name: draft.name,
+                            mediaType: draft.mediaType,
+                            sessionId: sessionId,
+                            progress: { value in
+                                Task { @MainActor in
+                                    reporter.report(index: draftIndex, value: value)
+                                }
+                            },
+                        )
+                        ids.append(ref.attachmentId)
+                    }
+                    reporter.finish()
+                }
+                let accepted: Bool
+                if drafts.isEmpty {
+                    accepted = await model.sendPrompt(raw, to: sessionId, mode: mode)
+                } else {
+                    accepted = await model.sendPrompt(
+                        raw,
+                        attachmentIds: ids,
+                        to: sessionId,
+                        mode: mode,
+                    )
+                }
+                if accepted {
+                    if !drafts.isEmpty {
+                        let promptText = AttachmentDraft.promptText(raw, drafts: drafts)
+                        SentMediaStore.shared.record(
+                            drafts: drafts,
+                            promptText: promptText,
+                            rawUserText: raw,
+                            sessionId: sessionId,
+                        )
+                        DeliveredAttachments.record(
+                            drafts.map { DeliveredAttachment(isImage: $0.isImage, name: $0.name) },
+                            for: promptText,
+                        )
+                        updateOutgoingUploadProgress(id, value: 1)
+                    }
+                    await refreshAfterSend(display)
+                } else {
+                    let reason = model.problem
+                        ?? conversationSettingsCopy("Could not send the message. Check the connection and try again.")
+                    failOutgoing(id, reason: reason)
+                }
+            } catch {
+                failOutgoing(id, reason: Self.describeRetryFailure(error))
+            }
+        }
+    }
+
+    private static func describeRetryFailure(_ error: any Error) -> String {
+        let fallback = conversationSettingsCopy("Could not send the attachment. Check the connection and try again.")
+        if let mizar = error as? MizarError {
+            switch mizar.code {
+            case "NOT_IMPLEMENTED", "MALFORMED_FRAME", "UPLOAD_UNKNOWN":
+                return String(localized: "This computer's DSH plugin is too old to receive attachments. Update DSH on the computer, then try again.")
+            case "NO_CONNECTION", "SOCKET_CLOSED":
+                return AppModel.displayMessage(for: mizar)
+            default:
+                return mizar.known == nil ? fallback : AppModel.displayMessage(for: mizar)
+            }
+        }
+        return fallback
+    }
+
     /// The stand-in has a place on screen; send the ghost to it.
     ///
     /// Not on the first frame it is given: the conversation is still settling
@@ -2218,13 +3019,26 @@ struct SessionDetailView: View {
         withMizarAnimation(.mizarSmooth) {
             outgoing.removeAll { $0.text == text }
             if flight?.text == text { flight = nil }
+            if appleFlight?.text == text { appleFlight = nil }
         }
     }
 
     /// The host's copy has arrived; the stand-in goes.
     private func settle(_ text: String) {
-        outgoing.removeAll { $0.text == text }
+        // A failed send stays until the operator retries or returns it to the
+        // editor. A same-text send that settled afterwards must not erase it,
+        // and when several identical placeholders are pending (for example
+        // consecutive media-only `[Photo]` sends) only the oldest live one
+        // settles.
+        if let index = outgoing.firstIndex(where: { message in
+            guard message.text == text else { return false }
+            if case .failed = message.uploadState { return false }
+            return true
+        }) {
+            outgoing.remove(at: index)
+        }
         if flight?.text == text { flight = nil }
+        if appleFlight?.text == text { appleFlight = nil }
         DraftStore.clear(sessionId)
     }
 

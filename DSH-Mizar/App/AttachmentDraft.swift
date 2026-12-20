@@ -21,6 +21,7 @@
 import Foundation
 import MizarKit
 import Observation
+import PDFKit
 import UniformTypeIdentifiers
 import UIKit
 
@@ -132,12 +133,50 @@ struct AttachmentDraft: Identifiable, Equatable {
     let data: Data
     /// A small preview, for images.
     let thumbnail: UIImage?
+    /// The real pixel size after EXIF correction and normalisation, for images.
+    let pixelSize: CGSize?
+
+    /// Memberwise construction that keeps the original call sites source
+    /// compatible: new metadata defaults to "unknown".
+    init(
+        kind: AttachmentKind,
+        name: String,
+        mediaType: String,
+        data: Data,
+        thumbnail: UIImage?,
+        pixelSize: CGSize? = nil,
+    ) {
+        self.kind = kind
+        self.name = name
+        self.mediaType = mediaType
+        self.data = data
+        self.thumbnail = thumbnail
+        self.pixelSize = pixelSize
+    }
 
     /// The byte size the limits are checked against.
     var byteSize: Int { data.count }
 
     /// Whether this is an image.
     var isImage: Bool { kind == .image }
+
+    /// Width divided by height, or 1 when the pixel size is unknown.
+    var aspectRatio: CGFloat {
+        guard let pixelSize, pixelSize.width > 0, pixelSize.height > 0 else { return 1 }
+        return pixelSize.width / pixelSize.height
+    }
+
+    /// The lowercased file extension, when one can be derived.
+    var fileExtension: String {
+        let extensionName = (name as NSString).pathExtension.lowercased()
+        if !extensionName.isEmpty { return extensionName }
+        return UTType(mediaType)?.preferredFilenameExtension ?? ""
+    }
+
+    /// The byte size as a localized file-size string.
+    var formattedByteSize: String {
+        ByteCountFormatter.string(fromByteCount: Int64(byteSize), countStyle: .file)
+    }
 
     /// The label the strip shows for a file.
     var shortLabel: String {
@@ -179,7 +218,8 @@ struct AttachmentDraft: Identifiable, Equatable {
             name: "photo.jpg",
             mediaType: "image/jpeg",
             data: bytes,
-            thumbnail: UIImage(data: bytes)?.preparingThumbnail(of: CGSize(width: 140, height: 140)),
+            thumbnail: downscaled(candidate, maxEdge: 360),
+            pixelSize: candidate.size,
         )
     }
 
@@ -210,12 +250,14 @@ struct AttachmentDraft: Identifiable, Equatable {
         guard data.count <= AttachmentLimits.maxFileBytes else { throw AttachmentProblem.fileTooLarge }
         let mediaType = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
             ?? "application/octet-stream"
+        let isPDF = mediaType == "application/pdf" || url.pathExtension.lowercased() == "pdf"
         return AttachmentDraft(
             kind: .file,
             name: name,
             mediaType: mediaType,
             data: data,
-            thumbnail: nil,
+            thumbnail: isPDF ? Self.pdfThumbnail(from: data) : nil,
+            pixelSize: nil,
         )
     }
 
@@ -258,6 +300,19 @@ struct AttachmentDraft: Identifiable, Equatable {
         return "[File: \(first.name)]"
     }
 
+    /// Whether text is the synthetic placeholder `promptText(_:drafts:)` writes
+    /// for a media-only send, rather than words the operator typed.
+    ///
+    /// - Parameter text: a message's prompt text.
+    /// - Returns: `true` for `[Photo]` or a whole `[File: name]` placeholder.
+    static func isAutoPlaceholderPrompt(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == "[Photo]" { return true }
+        return trimmed.hasPrefix("[File: ")
+            && trimmed.hasSuffix("]")
+            && trimmed.count > "[File: ]".count
+    }
+
     /// Whether a photo can be added without breaking the image count.
     /// - Parameter drafts: what is attached.
     /// - Returns: whether there is room for one more image.
@@ -293,5 +348,21 @@ struct AttachmentDraft: Identifiable, Equatable {
         return UIGraphicsImageRenderer(size: target, format: format).image { _ in
             image.draw(in: CGRect(origin: .zero, size: target))
         }
+    }
+
+    /// Draw the first page of a PDF into a lightweight proportional thumbnail.
+    private static func pdfThumbnail(from data: Data) -> UIImage? {
+        guard let document = PDFDocument(data: data), let page = document.page(at: 0) else {
+            return nil
+        }
+        let bounds = page.bounds(for: .cropBox)
+        let width = bounds.width > 0 ? bounds.width : 612
+        let height = bounds.height > 0 ? bounds.height : 792
+        let scale = 360 / max(width, height, 1)
+        let target = CGSize(
+            width: max(1, floor(width * scale)),
+            height: max(1, floor(height * scale)),
+        )
+        return downscaled(page.thumbnail(of: target, for: .cropBox), maxEdge: 360)
     }
 }

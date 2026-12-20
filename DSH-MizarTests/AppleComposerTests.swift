@@ -9,6 +9,7 @@
 
 import SwiftUI
 import UIKit
+import MizarKit
 import Testing
 @testable import DSH_Mizar
 
@@ -76,6 +77,7 @@ struct AppleComposerTests {
         #expect(overlay.contains(".clipShape(RoundedRectangle(cornerRadius: AppleComposerMetrics.cardRadius, style: .continuous))"))
         #expect(!overlay.contains("!blankDraft"))
         #expect(overlay.contains("for card in [AppleComposerCard.model, .context, .permission, .enhance]"))
+        #expect(overlay.contains("circle: card != .model"))
 
         let composer = try AppSourceContract.text(at: "DSH-Mizar/Views/ComposerView.swift")
         #expect(composer.contains("AppleComposerMetrics.island - AppleComposerMetrics.fieldVerticalInset * 2"))
@@ -125,7 +127,7 @@ struct AppleComposerTests {
         #expect(abs(trailing.maxY - enhance.maxY) < 0.01)
     }
 
-    @Test("Apple resting, focused, and expanded sizes hold at 320pt and at AX5")
+    @Test("Apple resting, focused, and dynamic sizes hold at 320pt and at AX5")
     func fittedSizes() {
         let resting = fitted(.appleDesign, width: 390, focused: false, expanded: false)
         #expect(abs(resting.height - AppleComposerMetrics.restingHeight) < 1, "resting \(resting)")
@@ -139,10 +141,6 @@ struct AppleComposerTests {
         #expect(focused.height > resting.height + 30, "focused \(focused)")
         #expect(focused.height < 180, "focused \(focused)")
         #expect(focused.width <= 320.5)
-
-        let expanded = fitted(.appleDesign, width: 320, focused: true, expanded: true, proposal: 640)
-        #expect(expanded.height > 400, "expanded \(expanded)")
-        #expect(expanded.width <= 320.5)
 
         let ax = fitted(
             .appleDesign,
@@ -242,11 +240,50 @@ struct AppleComposerTests {
         let context = try #require(chrome.range(of: "placeholder(.context"))
         let permission = try #require(chrome.range(of: "placeholder(.permission"))
         let enhance = try #require(chrome.range(of: "enhance\n"))
-        let expand = try #require(chrome.range(of: "expand\n"))
         #expect(model.lowerBound < context.lowerBound)
         #expect(context.lowerBound < permission.lowerBound)
         #expect(permission.lowerBound < enhance.lowerBound)
-        #expect(enhance.lowerBound < expand.lowerBound)
+        #expect(!chrome.contains("composer.expand"))
+        #expect(!chrome.contains("AppleExpandGlyph"))
+        #expect(!chrome.contains("AttachmentStrip"))
+        #expect(chrome.contains("placeholder(.context, shape: .circle, side: AppleComposerMetrics.railHeight)"))
+        #expect(chrome.contains("placeholder(.permission, shape: .circle, side: AppleComposerMetrics.railHeight)"))
+        #expect(chrome.contains("ContextRing(percent: percent, size: 15, lineWidth: 2)"))
+        #expect(chrome.contains("ApplePermissionGlyph(preset: permissionPreset)"))
+        #expect(chrome.contains("Image(systemName: PermissionAppearance.symbol(for: preset))"))
+        #expect(!chrome.contains("Text(verbatim: percent.map"))
+    }
+
+    @Test("media gallery metrics, adaptive widths, dynamic cap, and SentMediaStore stay contract-stable")
+    func mediaMetrics() throws {
+        #expect(AppleComposerMetrics.mediaImageRowHeight == 152)
+        #expect(AppleComposerMetrics.mediaFileOnlyRowHeight == 80)
+        #expect(AppleComposerMetrics.mediaInset == 7)
+        #expect(AppleComposerMetrics.mediaCornerRadius == 15)
+        #expect(AppleComposerMetrics.mediaSpacing == 8)
+        #expect(AppleComposerMetrics.mediaDividerVerticalGap == 6)
+        #expect(AppleComposerMetrics.mediaFileCardVerticalWidth == 116)
+        #expect(AppleComposerMetrics.mediaFileCardHorizontalWidth == 196)
+        #expect(AppleComposerMetrics.mediaRowHeight(hasImage: true) == 152)
+        #expect(AppleComposerMetrics.mediaRowHeight(hasImage: false) == 80)
+        #expect(AppleComposerMetrics.mediaImageWidth(aspectRatio: 1, visibleWidth: 300) == 152)
+        #expect(AppleComposerMetrics.mediaImageWidth(aspectRatio: 0.2, visibleWidth: 300) == 64)
+        #expect(AppleComposerMetrics.mediaImageWidth(aspectRatio: 4, visibleWidth: 300) == 252)
+        #expect(AppleComposerMetrics.mediaImageWidth(aspectRatio: 4, visibleWidth: 100) == 120)
+        #expect(abs(AppleComposerMetrics.maxCapsuleHeight(availableHeight: 700, keyboardVisible: true) - 406) < 0.01)
+        #expect(abs(AppleComposerMetrics.maxCapsuleHeight(availableHeight: 700, keyboardVisible: false) - 490) < 0.01)
+        #expect(AppleComposerMetrics.maxCapsuleHeight(availableHeight: 100, keyboardVisible: true) == 160)
+
+        let gallery = try AppSourceContract.text(at: "DSH-Mizar/Views/Composer/AppleComposerMediaGallery.swift")
+        #expect(gallery.contains("composer.attachment.remove"))
+        #expect(gallery.contains("composer.attachment"))
+        #expect(gallery.contains("named(SessionDetailView.space)"))
+        #expect(gallery.contains("blur(radius: removing && !reduceMotion ? 14 : 0)"))
+        #expect(gallery.contains("scaleEffect(removing && !reduceMotion ? 0.78 : 1)"))
+        #expect(gallery.contains("mediaDividerVerticalGap"))
+
+        let sent = try AppSourceContract.text(at: "DSH-Mizar/App/SentMediaStore.swift")
+        #expect(sent.contains("@discardableResult\n    func record("))
     }
 
     @Test("the placeholder stays on one line and uses the shortened copy")
@@ -296,6 +333,256 @@ struct AppleComposerTests {
                 size: CGSize(width: 44, height: 44),
             )
         }
+    }
+
+    @Test("morph cards hug their content, fit four permission options, and cap tall overflow")
+    func morphCardHeightsHugContentAndFitPermissions() async throws {
+        let bridge = AppleComposerBridge()
+        bridge.sessionId = "apple-composer-audit"
+        bridge.modelLabel = "Claude Sonnet"
+        bridge.contextPercent = 42
+        bridge.permissionPreset = "workspace-write"
+        bridge.attachment = .available
+        bridge.enhanceAvailability = .available
+
+        let plainModel = AppModel(conversations: InMemoryConversationCache())
+        for card in [AppleComposerCard.commands, .model, .context, .enhance] {
+            let width = AppleComposerMetrics.preferredCardWidth(card)
+            let size = measureCard(
+                card,
+                bridge: bridge,
+                model: plainModel,
+                width: width,
+                maxHeight: 360,
+                container: CGSize(width: 402, height: 428),
+            )
+            #expect(size.height > 100, "\(card) height \(size)")
+            #expect(size.height < 245, "\(card) height \(size)")
+            #expect(size.height < 360, "\(card) must hug content, not stretch to maxHeight: \(size)")
+        }
+
+        let catalog = try permissionCatalog()
+        let catalogModel = try await seededModel(catalog: catalog)
+        let permission = measureCard(
+            .permission,
+            bridge: bridge,
+            model: catalogModel,
+            width: 300,
+            maxHeight: 360,
+            container: CGSize(width: 402, height: 428),
+        )
+        #expect(permission.height > 200, "4-option permission height \(permission)")
+        #expect(permission.height <= 350, "4-option permission must fit without scroll: \(permission)")
+
+        let rows = VStack(spacing: 0) {
+            ForEach(0..<12, id: \.self) { index in
+                Text("Overflow row \(index)")
+                    .font(.body)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 12)
+            }
+        }
+        let overflowHost = UIHostingController(
+            rootView: AppleCardHeightCap(maxHeight: 220) {
+                ViewThatFits(in: .vertical) {
+                    rows.fixedSize(horizontal: false, vertical: true)
+                    ScrollView(.vertical) {
+                        rows.fixedSize(horizontal: false, vertical: true)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                }
+                .frame(width: 300, alignment: .topLeading)
+            },
+        )
+        overflowHost.safeAreaRegions = []
+        overflowHost.view.backgroundColor = .clear
+        let overflow = overflowHost.sizeThatFits(in: CGSize(width: 300, height: 360))
+        #expect(overflow.height <= 220.5, "overflow \(overflow)")
+        #expect(overflow.height >= 219.5, "overflow \(overflow)")
+    }
+
+    @Test("morph overlay layering, rail occlusion, and zero safeTop contract")
+    func morphOverlayLayeringAndSafeTopContract() throws {
+        let overlay = try AppSourceContract.text(at: "DSH-Mizar/Views/Composer/AppleComposerMorphOverlay.swift")
+        #expect(overlay.contains(".zIndex(bridge.showingCommands ? 20 : 0)"))
+        #expect(overlay.contains(".zIndex(bridge.showingModel ? 20 : 0)"))
+        #expect(overlay.contains(".zIndex(bridge.showingContext ? 20 : 0)"))
+        #expect(overlay.contains(".zIndex(bridge.showingPermission ? 20 : 0)"))
+        #expect(overlay.contains(".zIndex(bridge.showingEnhance ? 20 : 0)"))
+        #expect(overlay.contains("bridge.openCard != nil"))
+        #expect(overlay.contains("let safeTop: CGFloat = 0"))
+        #expect(!overlay.contains("proxy.safeAreaInsets.top"))
+        #expect(!overlay.contains(".frame(maxHeight: 360)"))
+
+        let chrome = try AppSourceContract.text(at: "DSH-Mizar/Views/Composer/AppleComposerChrome.swift")
+        #expect(chrome.contains(".opacity(commandsOpen ? 0 : 1)"))
+        #expect(chrome.contains(".allowsHitTesting(!commandsOpen)"))
+    }
+
+    @Test("env-gated visual audit renders every morph card and the + overlay")
+    func renderMorphCardAuditIfRequested() async throws {
+        guard let directory = ProcessInfo.processInfo.environment["MIZAR_MORPH_AUDIT_DIR"],
+              !directory.isEmpty else { return }
+        let output = URL(fileURLWithPath: directory, isDirectory: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+
+        let bridge = AppleComposerBridge()
+        bridge.sessionId = "apple-composer-audit"
+        bridge.modelLabel = "Claude Sonnet"
+        bridge.contextPercent = 42
+        bridge.permissionPreset = "workspace-write"
+        bridge.attachment = .available
+        bridge.enhanceAvailability = .available
+
+        let catalog = try permissionCatalog()
+        let model = try await seededModel(catalog: catalog)
+        let canvas = CGSize(width: 390, height: 420)
+
+        let files: [(String, AppleComposerCard)] = [
+            ("01-commands.png", .commands),
+            ("02-model.png", .model),
+            ("03-context.png", .context),
+            ("04-permission-4opts.png", .permission),
+            ("05-enhance.png", .enhance),
+        ]
+        for (name, card) in files {
+            let root = ZStack(alignment: .topLeading) {
+                Color(red: 0.09, green: 0.09, blue: 0.11)
+                AppleComposerCardPreview(
+                    card: card,
+                    bridge: bridge,
+                    maxHeight: 360,
+                    width: AppleComposerMetrics.preferredCardWidth(card),
+                )
+                .padding(12)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(Color.white.opacity(0.28), lineWidth: 1),
+                )
+            }
+            .frame(width: canvas.width, height: canvas.height, alignment: .topLeading)
+            .environment(model)
+            try await writeAuditPNG(root, size: canvas, to: output.appendingPathComponent(name))
+        }
+
+        let overlayBridge = AppleComposerBridge()
+        overlayBridge.sessionId = "apple-composer-audit"
+        overlayBridge.showsRail = true
+        overlayBridge.showingCommands = true
+        overlayBridge.modelLabel = "Claude Sonnet"
+        overlayBridge.contextPercent = 42
+        overlayBridge.permissionPreset = "workspace-write"
+        overlayBridge.permissionTitle = "Workspace write"
+        overlayBridge.attachment = .available
+        overlayBridge.enhanceAvailability = .available
+        overlayBridge.anchors.frames[.commands] = CGRect(x: 12, y: 372, width: 44, height: 44)
+        overlayBridge.anchors.frames[.model] = CGRect(x: 168, y: 332, width: 96, height: 32)
+        overlayBridge.anchors.frames[.context] = CGRect(x: 270, y: 332, width: 32, height: 32)
+        overlayBridge.anchors.frames[.permission] = CGRect(x: 308, y: 332, width: 32, height: 32)
+        overlayBridge.anchors.frames[.enhance] = CGRect(x: 346, y: 332, width: 32, height: 32)
+        let overlaySize = CGSize(width: 390, height: 428)
+        let overlayRoot = ZStack {
+            Color(red: 0.09, green: 0.09, blue: 0.11)
+            AppleComposerOverlay(bridge: overlayBridge)
+        }
+        .frame(width: overlaySize.width, height: overlaySize.height)
+        .environment(model)
+        try await writeAuditPNG(
+            overlayRoot,
+            size: overlaySize,
+            to: output.appendingPathComponent("06-overlay-commands-with-rail.png"),
+        )
+    }
+
+    private func permissionCatalog() throws -> PermissionCatalog {
+        let json = """
+        {
+          "options": [
+            {"value": "read-only", "name": "Read only", "description": "Can look at the workspace, but cannot change it."},
+            {"value": "workspace-write", "name": "Workspace write", "description": "Can change files inside the workspace."},
+            {"value": "danger-full-access", "name": "Full access", "description": "Can run commands and change files anywhere on this computer."},
+            {"value": "auto", "name": "Auto approve", "description": "Reviews and approves its own steps, and asks only when a decision needs you."}
+          ],
+          "defaults": [],
+          "defaultPreset": "read-only"
+        }
+        """
+        return try JSONDecoder().decode(PermissionCatalog.self, from: Data(json.utf8))
+    }
+
+    private func seededModel(catalog: PermissionCatalog) async throws -> AppModel {
+        let model = AppModel(conversations: InMemoryConversationCache())
+        let agent = try #require(RemoteAgentScope.selfHosted(
+            origin: "https://relay.example",
+            hostId: "apple-composer-audit",
+            agentId: "claude-cli",
+        ))
+        let scope = RemoteSessionScope(agent: agent, sessionId: "apple-composer-audit")
+        await model.sessionSettings.focus(scope: scope, permissionCatalog: catalog)
+        return model
+    }
+
+    private func measureCard(
+        _ card: AppleComposerCard,
+        bridge: AppleComposerBridge,
+        model: AppModel,
+        width: CGFloat,
+        maxHeight: CGFloat,
+        container: CGSize,
+    ) -> CGSize {
+        let host = UIHostingController(
+            rootView: AppleComposerCardPreview(
+                card: card,
+                bridge: bridge,
+                maxHeight: maxHeight,
+                width: width,
+            )
+            .environment(model),
+        )
+        host.safeAreaRegions = []
+        host.view.backgroundColor = .clear
+        return host.sizeThatFits(in: container)
+    }
+
+    private func writeAuditPNG<V: View>(
+        _ view: V,
+        size: CGSize,
+        to url: URL,
+    ) async throws {
+        let controller = UIHostingController(rootView: view)
+        controller.overrideUserInterfaceStyle = .dark
+        controller.view.backgroundColor = .clear
+        controller.view.frame = CGRect(origin: .zero, size: size)
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            window = UIWindow(windowScene: scene)
+        } else {
+            window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        }
+        window.frame = CGRect(origin: .zero, size: size)
+        window.overrideUserInterfaceStyle = .dark
+        window.backgroundColor = .black
+        window.rootViewController = controller
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        controller.view.setNeedsLayout()
+        controller.view.layoutIfNeeded()
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 3
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        guard let data = image.pngData() else {
+            throw AppSourceContract.ContractFailure(
+                description: "Could not encode audit PNG \(url.lastPathComponent)",
+            )
+        }
+        try data.write(to: url, options: .atomic)
     }
 
     private func fitted(

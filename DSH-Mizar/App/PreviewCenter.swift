@@ -148,6 +148,45 @@ final class PreviewCenter {
         load(request)
     }
 
+    /// Present a file that already lives in this phone's own storage.
+    ///
+    /// No host request is made: the local copy is the file. The generation and
+    /// request id still advance so any remote read that was in flight cannot
+    /// write over this sheet. Dismissing only clears presentation state and
+    /// never deletes the file, which belongs to ``SentMediaStore``.
+    ///
+    /// - Parameters:
+    ///   - url: the local file URL to show.
+    ///   - name: the display name used to choose a viewer.
+    ///   - sessionId: the conversation the media belongs to.
+    func presentLocalFile(url: URL, name: String, sessionId: String) {
+        requestCounter &+= 1
+        generation &+= 1
+        loading?.cancel()
+        loading = nil
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            presented = nil
+            state = .failed(String(localized: "The file is no longer on this phone."))
+            return
+        }
+        let displayName = name.isEmpty ? url.lastPathComponent : name
+        let localHostId = hostId.isEmpty ? "local" : hostId
+        let target = PreviewTarget(
+            sessionId: sessionId,
+            hostId: localHostId,
+            file: DeliveredFile(path: displayName),
+        )
+        presented = PreviewRequest(
+            id: requestCounter,
+            hostId: localHostId,
+            sessionId: sessionId,
+            target: target,
+        )
+        state = PreviewKind(fileName: displayName).isPreviewable
+            ? .ready(url: url, unconfirmed: false)
+            : .unsupported
+    }
+
     /// Close the sheet, whichever way it was closed.
     ///
     /// Idempotent, and scoped to one request: a system swipe that finishes after

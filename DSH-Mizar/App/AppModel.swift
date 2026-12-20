@@ -241,6 +241,30 @@ final class AppModel {
         case failed
     }
 
+    /// What one read of a session's detailed Git change list said.
+    enum WorkspaceGitDetailRead: Sendable, Equatable {
+        /// The host answered. `nil` means the directory is not in a repository.
+        case detail(WorkspaceGitDetail?)
+        /// This plan or connection does not include Git detail (free relay).
+        case locked
+        /// An older computer answered `NOT_IMPLEMENTED`.
+        case unsupported
+        /// No connection, a timeout, or a refused read.
+        case failed
+    }
+
+    /// What one read of a file's unified diff said.
+    enum WorkspaceGitDiffRead: Sendable, Equatable {
+        /// The host answered. `nil` means the file has no diff.
+        case diff(WorkspaceGitFileDiff?)
+        /// This plan or connection does not include the diff viewer (free relay).
+        case locked
+        /// An older computer answered `NOT_IMPLEMENTED`.
+        case unsupported
+        /// No connection, a timeout, or a refused read.
+        case failed
+    }
+
     /// The on-device agent, and the kernel behind it.
     ///
     /// Present from launch so the host list can ask it whether a model is
@@ -387,6 +411,12 @@ final class AppModel {
     /// the app does was already free.
     var advancedFeaturesUnlocked: Bool {
         account.isPaid || isLocalCommunication || isSelfHosted
+    }
+
+    /// Git file list and diff viewer are available on paid relay plans, LAN
+    /// links, and self-hosted relays — never on the free official relay.
+    var workspaceGitDetailUnlocked: Bool {
+        !isLocalAgentMode && advancedFeaturesUnlocked
     }
 
     /// Whether the file preview may run.
@@ -1272,6 +1302,19 @@ final class AppModel {
                 mode: mode,
             )
             startSessionQueuePump()
+            if !drafts.isEmpty {
+                let promptText = AttachmentDraft.promptText(text, drafts: drafts)
+                SentMediaStore.shared.record(
+                    drafts: drafts,
+                    promptText: promptText,
+                    rawUserText: text,
+                    sessionId: sessionId,
+                )
+                DeliveredAttachments.record(
+                    drafts.map { DeliveredAttachment(isImage: $0.isImage, name: $0.name) },
+                    for: promptText,
+                )
+            }
             return message
         } catch {
             for url in storedURLs {
@@ -12128,6 +12171,44 @@ final class AppModel {
         do {
             let result = try await connection.sessionWorkspaceGit(sessionId: sessionId)
             return .status(result.git)
+        } catch {
+            if let failure = error as? MizarError, failure.known == .notImplemented {
+                return .unsupported
+            }
+            return .failed
+        }
+    }
+
+    /// Read one session's detailed Git change list for the workspace card.
+    ///
+    /// The entitlement check runs before the connection is touched: on the
+    /// free official relay this returns ``WorkspaceGitDetailRead/locked`` with
+    /// no network I/O at all.
+    func workspaceGitDetail(for sessionId: String) async -> WorkspaceGitDetailRead {
+        guard workspaceGitDetailUnlocked else { return .locked }
+        guard let connection else { return .failed }
+        do {
+            let result = try await connection.sessionWorkspaceGitDetail(sessionId: sessionId)
+            return .detail(result.detail)
+        } catch {
+            if let failure = error as? MizarError, failure.known == .notImplemented {
+                return .unsupported
+            }
+            return .failed
+        }
+    }
+
+    /// Read one file's unified diff for the native diff sheet.
+    ///
+    /// The entitlement check runs before the connection is touched: on the
+    /// free official relay this returns ``WorkspaceGitDiffRead/locked`` with
+    /// no network I/O at all.
+    func workspaceGitDiff(for sessionId: String, path: String) async -> WorkspaceGitDiffRead {
+        guard workspaceGitDetailUnlocked else { return .locked }
+        guard let connection else { return .failed }
+        do {
+            let result = try await connection.sessionWorkspaceGitDiff(sessionId: sessionId, path: path)
+            return .diff(result.diff)
         } catch {
             if let failure = error as? MizarError, failure.known == .notImplemented {
                 return .unsupported

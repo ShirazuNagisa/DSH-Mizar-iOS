@@ -669,10 +669,24 @@ final class AppFlowSessionDetailTests: AppFlowTestBase {
         let before = anchor.frame.midY
         print("[reader-anchor] turn20-before=\(anchor.frame) turn24-visible=\(app.staticTexts["turn.24.usage"].isHittable)")
         XCTAssertFalse(app.staticTexts["turn.24.usage"].isHittable, "reader must be materially away from the newest response")
-        app.buttons["composer.expand"].tap()
-        RunLoop.current.run(until: Date().addingTimeInterval(1.2))
-        app.buttons["composer.expand"].tap()
-        RunLoop.current.run(until: Date().addingTimeInterval(1.8))
+        let expand = app.buttons["composer.expand"]
+        if expand.exists {
+            expand.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(1.2))
+            expand.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(1.8))
+        } else {
+            let beforeHeight = field.frame.height
+            field.tap()
+            field.typeText("\n" + (1...6).map { "line \($0)" }.joined(separator: "\n"))
+            let grew = NSPredicate { _, _ in field.frame.height > beforeHeight + 10 }
+            XCTAssertTrue(
+                XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: grew, object: nil)], timeout: 5) == .completed,
+                "Apple composer did not grow dynamically for a multiline draft"
+            )
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(1.2))
+        }
         XCTAssertTrue(anchor.isHittable, "composer collapse lost the older visible message")
         print("[reader-anchor] turn20-after=\(anchor.frame) delta=\(anchor.frame.midY - before)")
         XCTAssertLessThanOrEqual(abs(anchor.frame.midY - before), 2, "reader's message anchor moved after expand/collapse")
@@ -703,24 +717,39 @@ final class AppFlowSessionDetailTests: AppFlowTestBase {
             XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: grew, object: nil)], timeout: 5) == .completed,
             "a multiline draft did not grow the resting editor"
         )
-        let restingHeight = field.frame.height
-        app.buttons["composer.expand"].tap()
-        let expanded = NSPredicate { _, _ in field.frame.height > restingHeight + 20 }
-        XCTAssertTrue(
-            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: expanded, object: nil)], timeout: 5) == .completed,
-            "expanded editor did not receive a larger viewport"
-        )
-        XCTAssertTrue((field.value as? String)?.contains("line 12") == true, "expanding lost the draft tail")
-        field.swipeDown()
-        field.swipeUp()
-        XCTAssertTrue((field.value as? String)?.contains("line 1\n") == true, "scrolling lost the draft head")
-        app.buttons["composer.expand"].tap()
-        let settled = NSPredicate { _, _ in field.frame.height <= restingHeight + 1 }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: settled, object: nil)], timeout: 5), .completed)
-        // Leave the actual UI alive beyond the production 600ms unlock so the
-        // temporary diagnostic display-link can capture the late content jump.
-        RunLoop.current.run(until: Date().addingTimeInterval(1.8))
-        XCTAssertTrue((field.value as? String)?.contains("line 12") == true, "collapsing lost the draft tail")
+        let expand = app.buttons["composer.expand"]
+        if expand.exists {
+            let restingHeight = field.frame.height
+            expand.tap()
+            let expanded = NSPredicate { _, _ in field.frame.height > restingHeight + 20 }
+            XCTAssertTrue(
+                XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: expanded, object: nil)], timeout: 5) == .completed,
+                "expanded editor did not receive a larger viewport"
+            )
+            XCTAssertTrue((field.value as? String)?.contains("line 12") == true, "expanding lost the draft tail")
+            field.swipeDown()
+            field.swipeUp()
+            XCTAssertTrue((field.value as? String)?.contains("line 1\n") == true, "scrolling lost the draft head")
+            expand.tap()
+            let settled = NSPredicate { _, _ in field.frame.height <= restingHeight + 1 }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: settled, object: nil)], timeout: 5), .completed)
+            // Leave the actual UI alive beyond the production 600ms unlock so the
+            // temporary diagnostic display-link can capture the late content jump.
+            RunLoop.current.run(until: Date().addingTimeInterval(1.8))
+            XCTAssertTrue((field.value as? String)?.contains("line 12") == true, "collapsing lost the draft tail")
+        } else {
+            XCTAssertGreaterThan(
+                field.frame.height,
+                oneLineHeight * 2,
+                "Apple composer did not grow dynamically for a multiline draft"
+            )
+            field.swipeDown()
+            field.swipeUp()
+            XCTAssertTrue((field.value as? String)?.contains("line 1\n") == true, "scrolling lost the draft head")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(1.2))
+            XCTAssertTrue((field.value as? String)?.contains("line 12") == true, "dismissing lost the draft tail")
+        }
     }
 
     /// A session whose workspace the host has deleted is not drawn as a

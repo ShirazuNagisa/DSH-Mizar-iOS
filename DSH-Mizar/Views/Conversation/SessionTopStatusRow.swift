@@ -236,6 +236,30 @@ struct SessionGoalPlanChrome<GoalCard: View, PlanCard: View>: View {
     let openCard: SessionTopCard?
     let onToggle: (SessionTopCard) -> Void
     let onDismiss: () -> Void
+    /// Stage 2 top dock state. `nil` keeps the legacy morph path used by
+    /// snapshots and layout tests that instantiate the chrome directly.
+    var topDockPresentation: SessionTopDockPresentation? = nil
+    var workspaceGit: WorkspaceGitStatus? = nil
+    var workspaceGitDetail: WorkspaceGitDetail? = nil
+    var workspaceGitDetailLoading: Bool = false
+    var workspaceGitDetailError: String? = nil
+    var workspaceGitUnlocked: Bool = true
+    var interactionsCount: Int = 0
+    var interactionsSymbol: String = "hand.raised.fill"
+    var isEditingGoal: Bool = false
+    var transientNotice: SessionTopTransientNotice? = nil
+    var topDockMaxCardHeight: CGFloat = 420
+    var onTapOrb: ((SessionTopOrbKind) -> Void)? = nil
+    var onCancelGoalEdit: () -> Void = {}
+    var onDismissTransient: () -> Void = {}
+    var onRefreshGit: () -> Void = {}
+    var onSelectGitFile: (WorkspaceGitFileEntry) -> Void = { _ in }
+    var onCopyGitPath: (String) -> Void = { _ in }
+    var onAskAboutGitFile: ((String) -> Void)? = nil
+    var onOpenGitPaywall: () -> Void = {}
+    var onInteractionsExpand: () -> Void = {}
+    var onQuestionAnswered: (String) -> Void = { _ in }
+    var onApprovalReceipt: ((ComposerReceipt) -> Void)? = nil
     @ViewBuilder var goalCard: () -> GoalCard
     @ViewBuilder var planCard: () -> PlanCard
 
@@ -248,7 +272,44 @@ struct SessionGoalPlanChrome<GoalCard: View, PlanCard: View>: View {
     private var goalID: String { "session.goal.morph" }
     private var planID: String { "session.plan.morph" }
 
+    @ViewBuilder
     var body: some View {
+        if let topDockPresentation {
+            SessionTopStatusDock(
+                goal: goal,
+                plan: plan,
+                isEditingGoal: isEditingGoal,
+                interactionsCount: interactionsCount,
+                interactionsSymbol: interactionsSymbol,
+                workspaceGit: workspaceGit,
+                workspaceGitDetail: workspaceGitDetail,
+                workspaceGitDetailLoading: workspaceGitDetailLoading,
+                workspaceGitDetailError: workspaceGitDetailError,
+                workspaceGitUnlocked: workspaceGitUnlocked,
+                transientNotice: transientNotice,
+                presentation: topDockPresentation,
+                maxCardHeight: topDockMaxCardHeight,
+                onTapOrb: { kind in onTapOrb?(kind) },
+                onDismiss: onDismiss,
+                onCancelGoalEdit: onCancelGoalEdit,
+                onDismissTransient: onDismissTransient,
+                onRefreshGit: onRefreshGit,
+                onSelectGitFile: onSelectGitFile,
+                onCopyGitPath: onCopyGitPath,
+                onAskAboutGitFile: onAskAboutGitFile,
+                onOpenGitPaywall: onOpenGitPaywall,
+                onInteractionsExpand: onInteractionsExpand,
+                onQuestionAnswered: onQuestionAnswered,
+                onApprovalReceipt: onApprovalReceipt,
+                goalCard: goalCard,
+                planCard: planCard,
+            )
+        } else {
+            legacyBody
+        }
+    }
+
+    private var legacyBody: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             canvas
         }

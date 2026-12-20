@@ -81,6 +81,20 @@ struct ComposerView: View {
     let onSent: (String) async -> Void
     /// Called when the host refused it; the text is back in the field.
     var onSendFailed: (String) -> Void = { _ in }
+    /// Apple Design's zero-delay launch: the snapshot leaves the capsule at the
+    /// instant of the tap, before any network request starts.
+    var onWillSendApple: ((AppleSendLaunchPayload) -> Void)? = nil
+    /// Aggregate upload progress, 0...1, for the optimistic card.
+    var onAppleUploadProgress: ((UUID, Double) -> Void)? = nil
+    /// The optimistic send was accepted; the card can let its ring fade.
+    var onAppleSendSucceeded: ((UUID, String) -> Void)? = nil
+    /// The optimistic send failed; the card stays beside the conversation for
+    /// retry or editing without touching any draft the operator has typed since.
+    var onAppleSendFailed: ((UUID, String) -> Void)? = nil
+    /// A failed send's text and drafts returning to the capsule.
+    var restoredDraftsRequest: RestoredComposerDraft? = nil
+    /// Consumed once the restored draft has been merged into the capsule.
+    var onRestoredDraftsHandled: ((UUID) -> Void)? = nil
     /// The measured resting shell height, even while the editor is expanded.
     /// The screen reserves this space without waiting for collapse to finish.
     var onCollapsedHeightChanged: ((CGFloat) -> Void)? = nil
@@ -99,6 +113,9 @@ struct ComposerView: View {
     var onSlashTokenChanged: (Bool) -> Void = { _ in }
     /// Open the command and skill palette from the `+` window.
     var onBrowseCommands: () -> Void = {}
+    /// The tallest field the screen's viewport allows for the Apple Design
+    /// capsule. `nil` keeps the Classic eight-line resting cap.
+    var maxDynamicHeight: CGFloat? = nil
     /// Whether the live turn seen by the conversation screen is still running.
     ///
     /// The session list's `running` flag arrives through a slower catalog read
@@ -106,8 +123,18 @@ struct ComposerView: View {
     /// stream, its terminal frame is the fresher answer and the composer must
     /// drop the stop button with it instead of several seconds later.
     var liveTurnRunning: Bool? = nil
+    /// Apple Design: forwards attachment refusals to the top status dock's
+    /// transient pill so the error never crowds the bottom capsule. Classic
+    /// keeps the inline error untouched.
+    var onAppleAttachmentErrorChanged: ((String?) -> Void)? = nil
+    /// Bumped by the screen after the operator dismisses the top transient
+    /// attachment refusal, clearing the composer's own copy.
+    var clearAttachmentErrorTrigger: Int = 0
 
     @Environment(AppModel.self) private var model
+    @Environment(\.mediaGalleryController) private var mediaGalleryController
+    @Environment(\.mediaGalleryNamespace) private var mediaGalleryNamespace
+    @Environment(PreviewCenter.self) private var preview: PreviewCenter?
     @State private var sending = false
     @State private var stopping = false
     /// Bumped on every send, to bounce the arrow.
@@ -186,6 +213,8 @@ struct ComposerView: View {
     @State private var attachmentError: String?
     /// Whether an upload is in flight, so the price of a second tap is clear.
     @State private var uploading = false
+    /// Whether a drag is hovering over the Apple Design capsule.
+    @State private var isDropTargeted = false
 
     private static let buttonSize: CGFloat = 34
     private static let corner: CGFloat = Theme.Radius.xl
@@ -242,15 +271,6 @@ struct ComposerView: View {
             }
 
             VStack(alignment: .leading, spacing: 0) {
-                if !model.isLocalAgentMode {
-                    QueuedComposerMessagesView(
-                        operations: model.queuedComposerOperations,
-                        onCancel: cancelQueuedMessage,
-                        onReviewPermission: { showingPermission = true },
-                        onReviewModel: { showingModel = true },
-                    )
-                }
-
                 if !attachments.isEmpty {
                     AttachmentStrip(drafts: attachments, progress: uploadProgress) { id in
                         remove(id)
@@ -419,18 +439,10 @@ struct ComposerView: View {
             dictationCancelling: dictationCancelling,
             onOpenDictationSettings: openSettings,
             onDismissDictation: { onDevice.resetDictation() },
-            showQueue: !model.isLocalAgentMode && !model.queuedComposerOperations.isEmpty,
-            queue: model.queuedComposerOperations,
-            onCancelQueue: cancelQueuedMessage,
-            onReviewPermission: { presentApple(.permission) },
-            onReviewModel: { presentApple(.model) },
-            attachments: attachments,
-            uploadProgress: uploadProgress,
-            onRemoveAttachment: remove,
-            attachmentError: attachmentError,
+            attachmentError: onAppleAttachmentErrorChanged != nil ? nil : attachmentError,
             onPresent: presentApple,
             onFocusField: { focused = true },
-            onExpand: toggleAppleExpanded,
+            dropTargeted: isDropTargeted,
             onSend: { Task { await primary() } },
         ) {
             composerField(centersShortContent: true)
@@ -442,6 +454,20 @@ struct ComposerView: View {
         }
         .padding(.horizontal, AppleComposerMetrics.horizontalMargin)
         .padding(.bottom, AppleComposerMetrics.bottomPadding)
+        .animation(Motion.pick(.mizarSmooth), value: attachments.isEmpty)
+        .animation(Motion.pick(.mizarSmooth), value: focused)
+        .onChange(of: attachmentError, initial: true) { _, error in
+            guard composerStyle == .appleDesign, let onAppleAttachmentErrorChanged else { return }
+            onAppleAttachmentErrorChanged(error)
+        }
+        .onChange(of: clearAttachmentErrorTrigger) { _, _ in
+            attachmentError = nil
+        }
+        .onDrop(
+            of: [.image, .fileURL],
+            isTargeted: $isDropTargeted,
+            perform: handleDrop,
+        )
         .composerMeasuredShell(
             expanded: expanded,
             restingFieldHeight: restingFieldHeight,
@@ -468,6 +494,10 @@ struct ComposerView: View {
                 enhance: false,
                 animation: .mizarMorphOut,
             )
+        }
+        .onChange(of: restoredDraftsRequest?.id, initial: true) { _, id in
+            guard let request = restoredDraftsRequest, request.id == id else { return }
+            restoreDrafts(request)
         }
         .mizarFeedback(.impact(weight: .light), trigger: sends)
         // A picker bound to this view rather than to a button: it has to survive
@@ -698,7 +728,11 @@ struct ComposerView: View {
     /// The one editor, used by both styles. Focus and expand change its height,
     /// not which view it is: a second `ComposerTextInput` would drop the keyboard.
     private func composerField(centersShortContent: Bool) -> some View {
-        ComposerTextInput(
+        let apple = composerStyle != .classic
+        let removeAttachment: ((UUID) -> Void)? = apple ? { id in remove(id) } : nil
+        let previewAttachmentAction: ((AttachmentDraft) -> Void)? = apple ? { draft in previewAttachment(draft) } : nil
+        let pasteImagesAction: (([Data]) -> Void)? = apple ? { datas in pasteImages(datas) } : nil
+        return ComposerTextInput(
             text: $text,
             expanded: expanded,
             wantsFocus: focused,
@@ -745,7 +779,31 @@ struct ComposerView: View {
             onFocusChanged: { value in focused = value },
             onMeasuredHeight: { height in fieldHeight = height },
             centersShortContent: centersShortContent,
+            appleDesign: apple,
+            maxDynamicHeight: apple ? maxDynamicHeight : nil,
+            mediaAttachments: apple ? attachments : [],
+            mediaProgress: apple ? uploadProgress : nil,
+            onRemoveAttachment: removeAttachment,
+            onPreviewAttachment: previewAttachmentAction,
+            onPasteImages: pasteImagesAction,
+            galleryNamespace: mediaGalleryNamespace,
+            leadingTextInset: apple ? 16 : 0,
+            trailingTextInset: apple ? appleTrailingTextInset : 0,
         )
+    }
+
+    /// The trailing column the send circle (and the quiet context mark when it
+    /// is out) reserves inside the capsule. The editor's text container uses it
+    /// so no line runs under the send circle.
+    private var appleTrailingTextInset: CGFloat {
+        let quiet = AppleComposerMetrics.quietMark(
+            contextPercent: stats?.context?.percent,
+            permission: applePermissionPreset,
+        ) == .context
+        return AppleComposerMetrics.sendInset
+            + AppleComposerMetrics.sendDiameter
+            + (quiet ? AppleComposerMetrics.quietMark + 8 : 0)
+            + 8
     }
 
     private var appleSendMode: AppleComposerSendMode {
@@ -894,13 +952,6 @@ struct ComposerView: View {
             enhance: false,
             animation: .mizarMorphOut,
         )
-    }
-
-    private func toggleAppleExpanded() {
-        withMizarAnimation(.mizarSmooth) {
-            expanded.toggle()
-            if expanded { focused = true }
-        }
     }
 
     /// The `+` card's photo and file buttons. A locked paid attachment opens
@@ -1118,6 +1169,17 @@ struct ComposerView: View {
             return
         }
 
+        if composerStyle == .appleDesign {
+            await sendApple(
+                outgoing: outgoing,
+                drafts: drafts,
+                display: display,
+                runningWhenSent: runningWhenSent,
+                guided: guided,
+            )
+            return
+        }
+
         // The durable queue is the send path only after this computer has
         // declared `session.queue.v1`. A missing or still-unread declaration
         // keeps the existing prompt path: that is the interface an older
@@ -1204,79 +1266,207 @@ struct ComposerView: View {
         focused = true
     }
 
-    /// Cancel one unsubmitted durable send and put its exact prompt and files
-    /// back in the editor. A submitted operation cannot be cancelled here; the
-    /// queue view exposes only status for those states.
-    private func cancelQueuedMessage(_ operation: SessionQueuedOperation) async {
-        let restoredText: String
-        let queuedAttachments: [SessionQueuedAttachment]
-        if case .sendMessage(let text, _, _, _, let files, _) = operation.kind {
-            restoredText = text
-            queuedAttachments = files
-        } else {
-            restoredText = ""
-            queuedAttachments = []
-        }
-        guard await model.cancelQueuedComposerMessage(
-            operation.id,
-            sessionId: sessionId,
-        ) else { return }
+    /// Apple Design's optimistic send.
+    ///
+    /// The snapshot and capsule clearing happen in the same frame as the tap;
+    /// the network request follows afterwards and reports into the conversation's
+    /// own optimistic card. Classic never enters here.
+    private func sendApple(
+        outgoing: String,
+        drafts: [AttachmentDraft],
+        display: String,
+        runningWhenSent: Bool,
+        guided: Bool,
+    ) async {
+        let payload = AppleSendLaunchPayload(
+            id: UUID(),
+            text: display,
+            rawUserText: outgoing,
+            drafts: drafts,
+            fromCapsule: ComposerGeometry.shared.capsule,
+            fromField: ComposerGeometry.shared.field,
+            fromAttachmentFrames: ComposerGeometry.shared.attachmentFrames,
+        )
+        let mode: PromptMode = runningWhenSent && guided ? .steer : .queue
+        let queueSupported = !model.isLocalAgentMode
+            && model.sessionQueueCapability == .supported
 
-        let restored = restoredDrafts(queuedAttachments)
+        // A text-only send into a running turn with guided send off still stays
+        // on the phone in the held-prompt bar.
+        if !queueSupported, drafts.isEmpty, runningWhenSent, !guided {
+            sending = true
+            sends += 1
+            attachmentError = nil
+            withMizarAnimation(.mizarSmooth) { text = "" }
+            model.holdPrompt(outgoing, for: sessionId)
+            sending = false
+            focused = true
+            return
+        }
+
+        sending = true
+        sends += 1
+        attachmentError = nil
+        onWillSendApple?(payload)
+        withMizarAnimation(.mizarSmooth) {
+            text = ""
+            attachments = []
+        }
+        uploadProgress.clear()
+
+        if queueSupported {
+            let queued = await model.enqueueComposerMessage(
+                text: outgoing,
+                attachments: drafts,
+                sessionId: sessionId,
+                mode: mode,
+            )
+            if queued != nil {
+                if !drafts.isEmpty {
+                    onAppleUploadProgress?(payload.id, 1)
+                }
+                onAppleSendSucceeded?(payload.id, display)
+                await onSent(display)
+            } else {
+                let reason = model.problem
+                    ?? conversationSettingsCopy("The message could not be queued durably.")
+                onAppleSendFailed?(payload.id, reason)
+            }
+            sending = false
+            focused = true
+            return
+        }
+
+        let outcome: Result<Void, AppleSendFailure>
+        if drafts.isEmpty {
+            let accepted = await model.sendPrompt(outgoing, to: sessionId, mode: mode)
+            outcome = accepted
+                ? .success(())
+                : .failure(
+                    AppleSendFailure(
+                        message: model.problem
+                            ?? conversationSettingsCopy("Could not send the message. Check the connection and try again."),
+                    ),
+                )
+        } else {
+            outcome = await uploadAndSendApple(
+                payload: payload,
+                outgoing: outgoing,
+                drafts: drafts,
+                mode: mode,
+            )
+        }
+        switch outcome {
+        case .success:
+            onAppleSendSucceeded?(payload.id, display)
+            await onSent(display)
+        case .failure(let failure):
+            onAppleSendFailed?(payload.id, failure.message)
+        }
+        sending = false
+        focused = true
+    }
+
+    /// Upload Apple Design drafts, reporting one aggregate fraction to the card.
+    private func uploadAndSendApple(
+        payload: AppleSendLaunchPayload,
+        outgoing: String,
+        drafts: [AttachmentDraft],
+        mode: PromptMode,
+    ) async -> Result<Void, AppleSendFailure> {
+        uploading = true
+        defer { uploading = false }
+        let reporter = AppleUploadProgressReporter(id: payload.id, total: drafts.count) { id, value in
+            onAppleUploadProgress?(id, value)
+        }
+        var ids: [String] = []
+        do {
+            for (index, draft) in drafts.enumerated() {
+                let draftId = draft.id
+                let progress = uploadProgress
+                let ref = try await model.uploadAttachment(
+                    data: draft.data,
+                    kind: draft.kind,
+                    name: draft.name,
+                    mediaType: draft.mediaType,
+                    sessionId: sessionId,
+                    progress: { value in
+                        Task { @MainActor in
+                            progress.set(value, for: draftId)
+                            reporter.report(index: index, value: value)
+                        }
+                    },
+                )
+                ids.append(ref.attachmentId)
+            }
+            reporter.finish()
+            let accepted = await model.sendPrompt(
+                outgoing,
+                attachmentIds: ids,
+                to: sessionId,
+                mode: mode,
+            )
+            guard accepted else {
+                return .failure(
+                    AppleSendFailure(
+                        message: model.problem
+                            ?? conversationSettingsCopy("Could not send the message. Check the connection and try again."),
+                    ),
+                )
+            }
+            let promptText = AttachmentDraft.promptText(outgoing, drafts: drafts)
+            SentMediaStore.shared.record(
+                drafts: drafts,
+                promptText: promptText,
+                rawUserText: outgoing,
+                sessionId: sessionId,
+            )
+            DeliveredAttachments.record(
+                drafts.map { DeliveredAttachment(isImage: $0.isImage, name: $0.name) },
+                for: promptText,
+            )
+            return .success(())
+        } catch {
+            return .failure(AppleSendFailure(message: Self.describeAttachmentFailure(error)))
+        }
+    }
+
+    /// Merge a failed send's text and drafts back into the capsule.
+    private func restoreDrafts(_ request: RestoredComposerDraft) {
+        let restoredText = request.text
         let current = text
-        let original = restoredText
         let mergedText: String
-        if original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if restoredText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             mergedText = current
         } else if current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            mergedText = original
+            mergedText = restoredText
         } else {
-            mergedText = original + "\n" + current
+            mergedText = restoredText + "\n" + current
         }
 
-        var mergedAttachments = attachments
-        var missingAttachments = restored.count < queuedAttachments.count
-        for draft in restored where !mergedAttachments.contains(where: {
+        var merged = attachments
+        var missingAttachments = false
+        for draft in request.drafts where !merged.contains(where: {
             $0.name == draft.name && $0.data == draft.data
         }) {
-            var candidate = mergedAttachments
+            var candidate = merged
             candidate.append(draft)
             do {
                 try AttachmentDraft.validate(candidate)
-                mergedAttachments = candidate
+                merged = candidate
             } catch {
                 missingAttachments = true
             }
         }
         withMizarAnimation(.mizarSmooth) {
             text = mergedText
-            attachments = mergedAttachments
+            attachments = merged
         }
         attachmentError = missingAttachments
             ? conversationSettingsCopy("Some queued files could not be restored to the composer.")
             : nil
         focused = true
-    }
-
-    private func restoredDrafts(
-        _ attachments: [SessionQueuedAttachment],
-    ) -> [AttachmentDraft] {
-        attachments.compactMap { attachment in
-            guard let data = try? Data(contentsOf: URL(fileURLWithPath: attachment.localReference)),
-                  !data.isEmpty else {
-                return nil
-            }
-            let thumbnail = attachment.kind == .image
-                ? UIImage(data: data)?.preparingThumbnail(of: CGSize(width: 140, height: 140))
-                : nil
-            return AttachmentDraft(
-                kind: attachment.kind,
-                name: attachment.name,
-                mediaType: attachment.mediaType,
-                data: data,
-                thumbnail: thumbnail,
-            )
-        }
+        onRestoredDraftsHandled?(request.id)
     }
 
     /// Upload every attachment, then send the prompt that names them.
@@ -1313,10 +1503,19 @@ struct ComposerView: View {
             let accepted = await model.sendPrompt(text, attachmentIds: ids, to: sessionId, mode: mode)
             if accepted {
                 // The record the computer writes is the words alone, so the
-                // phone keeps what went with them -- see ``DeliveredAttachments``.
+                // phone keeps what went with them -- see ``DeliveredAttachments``
+                // and ``SentMediaStore``. An image-only send has an empty raw
+                // prompt, so the placeholder is the key both sides share.
+                let promptText = AttachmentDraft.promptText(text, drafts: drafts)
+                SentMediaStore.shared.record(
+                    drafts: drafts,
+                    promptText: promptText,
+                    rawUserText: text,
+                    sessionId: sessionId,
+                )
                 DeliveredAttachments.record(
                     drafts.map { DeliveredAttachment(isImage: $0.isImage, name: $0.name) },
-                    for: text,
+                    for: promptText,
                 )
             }
             return accepted
@@ -1404,9 +1603,128 @@ struct ComposerView: View {
         }
     }
 
+    /// A tap on a media preview card: photos open the shared zoom gallery with
+    /// draft deletion, local files open the preview sheet from a temporary copy.
+    private func previewAttachment(_ draft: AttachmentDraft) {
+        if draft.isImage {
+            let imageDrafts = attachments.filter(\.isImage)
+            let items = imageDrafts.compactMap { candidate -> MediaGalleryItem? in
+                guard let image = UIImage(data: candidate.data) ?? candidate.thumbnail else {
+                    return nil
+                }
+                let size = candidate.pixelSize ?? image.size
+                return MediaGalleryItem(
+                    id: Self.composerDraftSourceID(candidate.id),
+                    image: image,
+                    title: candidate.name,
+                    pixelSize: size,
+                    draftId: candidate.id,
+                )
+            }
+            guard let controller = mediaGalleryController, !items.isEmpty else { return }
+            let index = items.firstIndex(where: { $0.draftId == draft.id }) ?? 0
+            controller.present(
+                items: items,
+                initialIndex: index,
+                sourceID: Self.composerDraftSourceID(draft.id),
+                onDeleteDraft: { id in remove(id) },
+            )
+            return
+        }
+        guard let preview else { return }
+        let url = Self.temporaryPreviewURL(for: draft)
+        do {
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true,
+            )
+            try draft.data.write(to: url, options: .atomic)
+            preview.presentLocalFile(url: url, name: draft.name, sessionId: sessionId)
+        } catch {
+            attachmentError = String(localized: "The file could not be read.")
+        }
+    }
+
+    static func composerDraftSourceID(_ id: UUID) -> String {
+        "composer.draft.\(id.uuidString)"
+    }
+
+    private static func temporaryPreviewURL(for draft: AttachmentDraft) -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mizar-composer-preview", isDirectory: true)
+        let last = (draft.name as NSString).lastPathComponent
+        let name = last.isEmpty ? "file" : last
+        return directory.appendingPathComponent("\(draft.id.uuidString)-\(name)")
+    }
+
+    /// Add images pasted from the system clipboard.
+    private func pasteImages(_ datas: [Data]) {
+        guard !datas.isEmpty else { return }
+        guard attachmentAvailability.canAttach else {
+            reportAttachmentUnavailable()
+            return
+        }
+        for data in datas {
+            do {
+                add(try AttachmentDraft.image(from: data))
+            } catch {
+                attachmentError = Self.describeDraftAttachmentFailure(error)
+            }
+        }
+    }
+
+    /// Explain why an attachment was refused at the moment it arrived (paste or
+    /// drop), mirroring the `+` card's locked behaviour.
+    private func reportAttachmentUnavailable() {
+        if attachmentAvailability == .paidAccountRequired {
+            showingPaywall = true
+        } else if model.isLocalAgentMode {
+            attachmentError = String(localized: "The on-device agent cannot take attachments yet.")
+        } else {
+            attachmentError = String(localized: "Attachments need a paid account.")
+        }
+    }
+
+    /// Accept images and files dragged in from another app.
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard !providers.isEmpty else { return false }
+        guard attachmentAvailability.canAttach else {
+            reportAttachmentUnavailable()
+            return false
+        }
+        var accepted = false
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                accepted = true
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    guard let data else { return }
+                    Task { @MainActor in pasteImages([data]) }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                accepted = true
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    let resolved: URL?
+                    if let url = item as? URL {
+                        resolved = url
+                    } else if let data = item as? Data {
+                        resolved = URL(dataRepresentation: data, relativeTo: nil)
+                    } else if let string = item as? String {
+                        resolved = URL(string: string)
+                    } else {
+                        resolved = nil
+                    }
+                    guard let resolved else { return }
+                    Task { @MainActor in addFiles([resolved]) }
+                }
+            }
+        }
+        return accepted
+    }
+
     /// Remove one draft.
     /// - Parameter id: the draft's identity.
     private func remove(_ id: UUID) {
+        ComposerGeometry.shared.attachmentFrames[id] = nil
         withMizarAnimation(.mizarSmooth) {
             attachments.removeAll { $0.id == id }
         }
@@ -1535,6 +1853,10 @@ private extension View {
 final class ComposerGeometry {
     static let shared = ComposerGeometry()
     var field: CGRect = .zero
+    var capsule: CGRect = .zero
+    var attachmentFrames: [UUID: CGRect] = [:]
+    /// The session coordinate space's origin in global screen coordinates.
+    var sessionOriginInGlobal: CGPoint = .zero
 }
 
 // MARK: - The field
@@ -1597,6 +1919,21 @@ struct ComposerTextInput: UIViewRepresentable {
     /// Apple Design centers a short draft in the 44pt capsule. Classic stays
     /// top-aligned, which is the measurement the resting shell was built on.
     var centersShortContent = false
+    /// Apple Design's single-axis media header and dynamic height.
+    var appleDesign = false
+    var maxDynamicHeight: CGFloat?
+    var mediaAttachments: [AttachmentDraft] = []
+    var mediaProgress: AttachmentProgress?
+    var onRemoveAttachment: ((UUID) -> Void)?
+    var onPreviewAttachment: ((AttachmentDraft) -> Void)?
+    var onPasteImages: (([Data]) -> Void)?
+    /// The session gallery's namespace for composer card zoom sources.
+    var galleryNamespace: Namespace.ID? = nil
+    /// Horizontal text-container insets. Classic pads the field externally;
+    /// Apple Design lets the editor span the capsule and insets the text here
+    /// so the media header can use the full capsule width.
+    var leadingTextInset: CGFloat = 0
+    var trailingTextInset: CGFloat = 0
 
     func makeCoordinator() -> ComposerTextInputCoordinator {
         ComposerTextInputCoordinator(text: $text, onFocusChanged: onFocusChanged, onMeasuredHeight: onMeasuredHeight)
@@ -1668,10 +2005,16 @@ struct ComposerTextInput: UIViewRepresentable {
         editor.onNaturalHeight = { [weak coordinator = context.coordinator] height in
             coordinator?.reportMeasuredHeight(height)
         }
+        editor.onPasteImages = onPasteImages
         // The composer's own padding does the spacing; the editor's insets
         // would double it. Zeroed, so a line of text starts exactly where the
         // SwiftUI padding says it does -- the layout the field had before.
-        editor.textContainerInset = .zero
+        editor.textContainerInset = UIEdgeInsets(
+            top: 0,
+            left: leadingTextInset,
+            bottom: 0,
+            right: trailingTextInset,
+        )
         editor.textContainer.lineFragmentPadding = 0
         // Body text, following the operator's Dynamic Type setting -- the
         // same font the SwiftUI field used.
@@ -1712,12 +2055,22 @@ struct ComposerTextInput: UIViewRepresentable {
         placeholder.accessibilityElementsHidden = true
         editor.addSubview(placeholder)
         let placeholderTop = placeholder.topAnchor.constraint(equalTo: editor.frameLayoutGuide.topAnchor)
+        let placeholderLeading = placeholder.leadingAnchor.constraint(
+            equalTo: editor.frameLayoutGuide.leadingAnchor,
+            constant: leadingTextInset,
+        )
+        let placeholderTrailing = placeholder.trailingAnchor.constraint(
+            equalTo: editor.frameLayoutGuide.trailingAnchor,
+            constant: -trailingTextInset,
+        )
         NSLayoutConstraint.activate([
-            placeholder.leadingAnchor.constraint(equalTo: editor.frameLayoutGuide.leadingAnchor),
-            placeholder.trailingAnchor.constraint(equalTo: editor.frameLayoutGuide.trailingAnchor),
+            placeholderLeading,
+            placeholderTrailing,
             placeholderTop,
         ])
         editor.placeholderTopConstraint = placeholderTop
+        editor.placeholderLeadingConstraint = placeholderLeading
+        editor.placeholderTrailingConstraint = placeholderTrailing
         editor.placeholderLabel = placeholder
         // The draft the screen already holds -- a restored one, or one a
         // command just wrote -- is in the field from the first layout.
@@ -1765,8 +2118,41 @@ struct ComposerTextInput: UIViewRepresentable {
         context.coordinator.onDictationRelease = onDictationRelease
         context.coordinator.onDictationCancel = onDictationCancel
         context.coordinator.onUserScroll = onUserScroll
+        editor.onPasteImages = onPasteImages
         editor.knownTokenNames = knownTokenNames
         editor.onSlashTokenChanged = onSlashTokenChanged
+        let dynamicHeight = appleDesign ? maxDynamicHeight : nil
+        if editor.maxDynamicHeight != dynamicHeight {
+            editor.maxDynamicHeight = dynamicHeight
+            editor.setNeedsLayout()
+        }
+        editor.showsVerticalScrollIndicator = appleDesign && dynamicHeight != nil
+        editor.updateMediaHeader(
+            attachments: appleDesign ? mediaAttachments : [],
+            progress: mediaProgress,
+            onRemove: onRemoveAttachment,
+            onPreview: onPreviewAttachment,
+            galleryNamespace: galleryNamespace,
+        )
+        let leadingInset = appleDesign ? leadingTextInset : 0
+        let trailingInset = appleDesign ? trailingTextInset : 0
+        if abs(editor.textContainerInset.left - leadingInset) > 0.5
+            || abs(editor.textContainerInset.right - trailingInset) > 0.5
+        {
+            editor.textContainerInset = UIEdgeInsets(
+                top: 0,
+                left: leadingInset,
+                bottom: 0,
+                right: trailingInset,
+            )
+            editor.setNeedsLayout()
+        }
+        if abs((editor.placeholderLeadingConstraint?.constant ?? 0) - leadingInset) > 0.5
+            || abs((editor.placeholderTrailingConstraint?.constant ?? 0) + trailingInset) > 0.5
+        {
+            editor.placeholderLeadingConstraint?.constant = leadingInset
+            editor.placeholderTrailingConstraint?.constant = -trailingInset
+        }
 
         // A pick from the palette lands before an external write is considered:
         // it replaces a slash or a selection, writes the binding itself, and the
@@ -1788,9 +2174,13 @@ struct ComposerTextInput: UIViewRepresentable {
         // attachment characters the pills are drawn with, and every assertion
         // that reads the field would see `\u{FFFC}` instead of `/goal`.
         let draft = editor.plainText
-        editor.accessibilityValue = draft.isEmpty
-            ? String(localized: "Ask your agent…")
-            : draft
+        let placeholderText = appleDesign && !mediaAttachments.isEmpty
+            ? String(localized: "Add comment or send")
+            : String(localized: "Ask your agent…")
+        if editor.placeholderLabel?.text != placeholderText {
+            editor.placeholderLabel?.text = placeholderText
+        }
+        editor.accessibilityValue = draft.isEmpty ? placeholderText : draft
         // A draft the screen is *asking* for, which is not the same thing as a
         // draft that is merely behind. Typing writes the binding from
         // `textViewDidChange`, but SwiftUI can deliver an update it built
@@ -1853,6 +2243,7 @@ struct ComposerTextInput: UIViewRepresentable {
         // The placeholder goes when the first character arrives, exactly as
         // the SwiftUI field's did.
         editor.placeholderLabel?.isHidden = !text.isEmpty
+        editor.measureAndReportNaturalHeight()
     }
 }
 
@@ -1875,12 +2266,27 @@ final class ComposerEditorView: UITextView {
     var placeholderLabel: UILabel?
     /// Top of the placeholder. Apple Design moves it with the centering inset.
     var placeholderTopConstraint: NSLayoutConstraint?
+    var placeholderLeadingConstraint: NSLayoutConstraint?
+    var placeholderTrailingConstraint: NSLayoutConstraint?
     /// Center one short line in a capsule that is taller than the text.
     var centersShortContent = false
+    /// The tallest the Apple Design field may report before scrolling inside
+    /// itself. `nil` keeps the Classic eight-line resting cap.
+    var maxDynamicHeight: CGFloat?
+    /// Images pasted from the system clipboard.
+    var onPasteImages: (([Data]) -> Void)?
 
     /// Whether the composer is expanded. Its viewport fills the available
     /// room, but height reports always describe the resting viewport.
     var isExpanded = false
+
+    /// The media header's total height (gallery + divider), reserved above the
+    /// text in this same scroll view.
+    private(set) var mediaHeaderHeight: CGFloat = 0
+    private var mediaHost: UIHostingController<AnyView>?
+    private var mediaSignature: [UUID] = []
+    private var mediaProgressRef: ObjectIdentifier?
+    private var mediaGalleryNamespace: Namespace.ID?
 
     /// The undo manager programmatic edits register into.
     ///
@@ -1932,6 +2338,7 @@ final class ComposerEditorView: UITextView {
     override func layoutSubviews() {
         super.layoutSubviews()
         centerShortContentIfNeeded()
+        layoutMediaHeader()
         measureAndReportNaturalHeight()
         // The pill's truncation is a question about the width. A rotation or a
         // split changes it without a text change; the refresh is deferred one
@@ -1939,6 +2346,23 @@ final class ComposerEditorView: UITextView {
         // another layout from inside this one.
         if bounds.width > 0, abs(bounds.width - lastBuildWidth) > 0.5 {
             scheduleRenderRefresh()
+        }
+    }
+
+    /// The media header scrolls with the text, so the placeholder label must
+    /// ride just under its divider instead of hanging at a fixed height.
+    override var contentOffset: CGPoint {
+        didSet {
+            guard oldValue != contentOffset else { return }
+            updatePlaceholderForMediaScroll()
+        }
+    }
+
+    private func updatePlaceholderForMediaScroll() {
+        guard mediaHeaderHeight > 0.5, let placeholderTopConstraint else { return }
+        let target = max(0, -contentOffset.y)
+        if abs(placeholderTopConstraint.constant - target) > 0.5 {
+            placeholderTopConstraint.constant = target
         }
     }
 
@@ -1955,18 +2379,102 @@ final class ComposerEditorView: UITextView {
     private func centerShortContentIfNeeded() {
         guard bounds.width > 0 else { return }
         let top: CGFloat
-        if !centersShortContent || isExpanded {
+        let bottom: CGFloat
+        if mediaHeaderHeight > 0.5 {
+            top = mediaHeaderHeight
+            bottom = 0
+        } else if !centersShortContent || isExpanded {
             top = 0
+            bottom = 0
         } else {
             let extra = bounds.height - unpaddedTextHeight()
-            top = extra > 1 ? (extra / 2).rounded() : 0
+            let pad = extra > 1 ? (extra / 2).rounded() : 0
+            top = pad
+            bottom = pad
         }
-        if abs(contentInset.top - top) > 0.5 || abs(contentInset.bottom - top) > 0.5 {
-            contentInset = UIEdgeInsets(top: top, left: 0, bottom: top, right: 0)
+        if abs(contentInset.top - top) > 0.5 || abs(contentInset.bottom - bottom) > 0.5 {
+            let oldTop = contentInset.top
+            let atTop = contentOffset.y <= -oldTop + 1
+            contentInset = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+            if atTop { contentOffset.y = -top }
         }
-        if let placeholderTopConstraint, abs(placeholderTopConstraint.constant - top) > 0.5 {
-            placeholderTopConstraint.constant = top
+        if abs(verticalScrollIndicatorInsets.top - top) > 0.5 {
+            verticalScrollIndicatorInsets = UIEdgeInsets(top: top, left: 0, bottom: 0, right: 0)
         }
+        let placeholderTop = mediaHeaderHeight > 0.5 ? max(0, -contentOffset.y) : top
+        if let placeholderTopConstraint, abs(placeholderTopConstraint.constant - placeholderTop) > 0.5 {
+            placeholderTopConstraint.constant = placeholderTop
+        }
+    }
+
+    private func layoutMediaHeader() {
+        guard let host = mediaHost else { return }
+        guard mediaHeaderHeight > 0.5, bounds.width > 0 else {
+            host.view.isHidden = true
+            return
+        }
+        host.view.isHidden = false
+        let frame = CGRect(
+            x: 0,
+            y: -mediaHeaderHeight,
+            width: bounds.width,
+            height: mediaHeaderHeight,
+        )
+        if host.view.frame != frame {
+            host.view.frame = frame
+        }
+    }
+
+    /// Rebuild the hosted SwiftUI media header when the attachment set changes,
+    /// and keep its reserved height in sync with `contentInset.top`.
+    func updateMediaHeader(
+        attachments: [AttachmentDraft],
+        progress: AttachmentProgress?,
+        onRemove: ((UUID) -> Void)?,
+        onPreview: ((AttachmentDraft) -> Void)?,
+        galleryNamespace: Namespace.ID? = nil,
+    ) {
+        let height = AppleComposerMediaGallery.headerHeight(for: attachments)
+        let heightChanged = abs(height - mediaHeaderHeight) > 0.5
+        mediaHeaderHeight = height
+        let signature = attachments.map(\.id)
+        let progressRef = progress.map { ObjectIdentifier($0) }
+        guard !attachments.isEmpty else {
+            mediaHost?.view.isHidden = true
+            mediaSignature = []
+            mediaProgressRef = nil
+            if heightChanged { setNeedsLayout() }
+            return
+        }
+        let needsRoot = mediaHost == nil
+            || signature != mediaSignature
+            || progressRef != mediaProgressRef
+            || galleryNamespace != mediaGalleryNamespace
+        if needsRoot {
+            let root = AnyView(
+                AppleComposerMediaGallery(
+                    drafts: attachments,
+                    progress: progress,
+                    onRemove: { id in onRemove?(id) },
+                    onPreview: onPreview,
+                    galleryNamespace: galleryNamespace,
+                ),
+            )
+            if let mediaHost {
+                mediaHost.rootView = root
+            } else {
+                let host = UIHostingController(rootView: root)
+                host.view.backgroundColor = .clear
+                host.view.isOpaque = false
+                addSubview(host.view)
+                mediaHost = host
+            }
+            mediaSignature = signature
+            mediaProgressRef = progressRef
+            mediaGalleryNamespace = galleryNamespace
+        }
+        mediaHost?.view.isHidden = false
+        if heightChanged { setNeedsLayout() }
     }
 
     /// Text height without the centering inset. Empty text is one line.
@@ -1985,13 +2493,49 @@ final class ComposerEditorView: UITextView {
         } else {
             natural = sizeThatFits(CGSize(width: bounds.width, height: .infinity)).height
         }
-        // Keep the collapse target ready while expanded. Reporting the full
-        // document height here made collapse first use that oversized target,
-        // then relayout again when the deferred resting measurement arrived.
-        let reported = min(max(natural, font?.lineHeight ?? 20), restingHeightLimit)
+        // The media header sits above the text in the same scroll axis, so its
+        // height is part of the capsule's natural height. The cap is the
+        // screen's dynamic viewport when Apple Design supplies one, otherwise
+        // the Classic eight-line resting limit.
+        let line = font?.lineHeight ?? 20
+        let content = mediaHeaderHeight + natural
+        let cap = max(maxDynamicHeight ?? restingHeightLimit, line)
+        let reported = min(max(content, line), cap)
         guard reported != lastReportedHeight else { return }
         lastReportedHeight = reported
         onNaturalHeight?(reported)
+    }
+
+    // MARK: - Paste
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)), onPasteImages != nil, UIPasteboard.general.hasImages {
+            return true
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        let pasteboard = UIPasteboard.general
+        if let onPasteImages, pasteboard.hasImages {
+            var datas: [Data] = []
+            if let images = pasteboard.images {
+                for image in images {
+                    if let data = image.pngData() ?? image.jpegData(compressionQuality: 0.9) {
+                        datas.append(data)
+                    }
+                }
+            }
+            if !datas.isEmpty {
+                onPasteImages(datas)
+                let hasText = !(pasteboard.string ?? "").isEmpty
+                if hasText {
+                    super.paste(sender)
+                }
+                return
+            }
+        }
+        super.paste(sender)
     }
 
     // MARK: - The plain draft

@@ -47,6 +47,14 @@ struct InteractionsDock: View {
     /// where the operator's attention already is. Approvals keep their receipt
     /// here, because a rejected tool is a fact about the card that asked.
     var onQuestionAnswered: (String) -> Void = { _ in }
+    /// Whether the deck is drawn inside the session's centered top status dock.
+    /// Embedded mode drops the outer horizontal inset, the tucked pill, the
+    /// confirmations stack and the outer glass surface: the dock supplies them.
+    var embeddedInTopDock: Bool = false
+    /// Collapses the expanded card back into its dock orb.
+    var onCollapse: (() -> Void)? = nil
+    /// Forwards an approval receipt to the screen's top transient pill.
+    var onApprovalReceipt: ((ComposerReceipt) -> Void)? = nil
 
     @Environment(AppModel.self) private var model
     @Environment(\.locale) private var locale
@@ -100,28 +108,37 @@ struct InteractionsDock: View {
 
     var body: some View {
         let all = cards
-        VStack(spacing: 8) {
-            ForEach(confirmations) { note in
-                ReceiptCapsule(receipt: note)
-                    .transition(
-                        AsymmetricTransition(
-                            insertion: PopTransition(scale: 0.6),
-                            removal: RiseTransition(distance: -18, blur: 6),
-                        ),
-                    )
-            }
-
-            if !all.isEmpty {
-                if composerFocused {
-                    tucked(count: all.count)
-                        .transition(.blurReplace.combined(with: .scale(0.9, anchor: .bottom)))
-                } else if let front {
+        Group {
+            if embeddedInTopDock {
+                if let front = all.first(where: { $0.id == frontId }) ?? all.first {
                     deck(front: front, all: all)
-                        .transition(.rise(distance: 24, blur: 8))
+                        .transition(.opacity)
                 }
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(confirmations) { note in
+                        ReceiptCapsule(receipt: note)
+                            .transition(
+                                AsymmetricTransition(
+                                    insertion: PopTransition(scale: 0.6),
+                                    removal: RiseTransition(distance: -18, blur: 6),
+                                ),
+                            )
+                    }
+
+                    if !all.isEmpty {
+                        if composerFocused {
+                            tucked(count: all.count)
+                                .transition(.blurReplace.combined(with: .scale(0.9, anchor: .bottom)))
+                        } else if let front {
+                            deck(front: front, all: all)
+                                .transition(.rise(distance: 24, blur: 8))
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
             }
         }
-        .padding(.horizontal, 10)
         .animation(.mizarSmooth, value: all.map(\.id))
         .animation(.mizarSmooth, value: composerFocused)
         .animation(.mizarBouncy, value: confirmations)
@@ -185,8 +202,12 @@ struct InteractionsDock: View {
 
     @ViewBuilder
     private func cardView(_ card: Card, index: Int, count: Int) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if count > 1 || card.sessionId != model.selectedSessionId {
+        let body = VStack(alignment: .leading, spacing: 0) {
+            if embeddedInTopDock {
+                embeddedHeader(card: card, index: index, count: count)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+            } else if count > 1 || card.sessionId != model.selectedSessionId {
                 deckHeader(card: card, index: index, count: count)
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
@@ -231,11 +252,76 @@ struct InteractionsDock: View {
             .scrollIndicators(.visible)
             .frame(height: min(contentHeights[card.id] ?? 180, maxHeight))
         }
-        .glassEffect(.regular.tint(tint(for: card).opacity(0.08)), in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
-                .strokeBorder(tint(for: card).opacity(0.28), lineWidth: 0.75)
-                .allowsHitTesting(false)
+        if embeddedInTopDock {
+            body
+                .overlay {
+                    RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                        .strokeBorder(tint(for: card).opacity(0.18), lineWidth: 0.75)
+                        .allowsHitTesting(false)
+                }
+        } else {
+            body
+                .glassEffect(.regular.tint(tint(for: card).opacity(0.08)), in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                        .strokeBorder(tint(for: card).opacity(0.28), lineWidth: 0.75)
+                        .allowsHitTesting(false)
+                }
+        }
+    }
+
+    /// Compact top chrome for the card embedded in the top status dock: the
+    /// deck position, the next control while there is more than one request,
+    /// and the chevron that folds the card back into its orb.
+    private func embeddedHeader(card: Card, index: Int, count: Int) -> some View {
+        HStack(spacing: 8) {
+            if let sessionId = card.sessionId, sessionId != model.selectedSessionId {
+                Label {
+                    Text(model.titles[sessionId] ?? String(sessionId.prefix(8)))
+                        .lineLimit(1)
+                } icon: {
+                    Image(systemName: "arrow.turn.down.right")
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            if count > 1 {
+                Text("\(index + 1) of \(count)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+                    .contentTransition(.numericText())
+                Button {
+                    let all = cards
+                    let next = all[(index + 1) % all.count]
+                    frontId = next.id
+                } label: {
+                    HStack(spacing: 3) {
+                        Text("Next")
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.bold))
+                    }
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(.fill.tertiary, in: Capsule())
+                    .contentShape(.capsule)
+                }
+                .buttonStyle(.pressable)
+                .accessibilityIdentifier("interactions.next")
+            }
+            if let onCollapse {
+                Button(action: onCollapse) {
+                    Image(systemName: "chevron.up")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.pressable(scale: 0.88))
+                .accessibilityLabel(Text("Hide request"))
+                .accessibilityIdentifier("interactions.collapse")
+            }
         }
     }
 
@@ -291,6 +377,10 @@ struct InteractionsDock: View {
 
     private func confirm(_ text: String, allowed: Bool) {
         let note = ComposerReceipt(text: text, allowed: allowed)
+        if embeddedInTopDock {
+            onApprovalReceipt?(note)
+            return
+        }
         confirmations.append(note)
         Task {
             try? await Task.sleep(for: .milliseconds(1700))

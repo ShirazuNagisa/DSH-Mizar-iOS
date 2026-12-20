@@ -21,6 +21,22 @@ struct ConversationDesign: DynamicProperty {
     var isApple: Bool { (overrideStyle ?? stored) == .appleDesign }
 }
 
+/// The occurrence-from-end index of each user message, keyed by its item id.
+///
+/// A sent-media bundle is matched by prompt text, so a repeated placeholder
+/// such as `[Photo]` needs its position among identical messages counted from
+/// the newest one. The conversation view computes the map once per page.
+private struct SentMediaOccurrencesKey: EnvironmentKey {
+    static let defaultValue: [String: Int] = [:]
+}
+
+extension EnvironmentValues {
+    var sentMediaOccurrences: [String: Int] {
+        get { self[SentMediaOccurrencesKey.self] }
+        set { self[SentMediaOccurrencesKey.self] = newValue }
+    }
+}
+
 /// The Apple Design conversation's fixed sizes.
 ///
 /// Classic does not read these. A layout test can name the same numbers the
@@ -60,8 +76,9 @@ struct ConversationRow: View {
 
     var body: some View {
         switch item {
-        case .message(_, .user, let text, _):
+        case .message(let id, .user, let text, _):
             UserBubble(
+                itemId: id,
                 text: text,
                 attachments: DeliveredAttachments.attachments(for: text),
             )
@@ -159,8 +176,11 @@ private struct MessageText: View {
 private struct UserBubble: View {
     @Environment(\.messageActions) private var actions
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.conversationSessionId) private var sessionId
+    @Environment(\.sentMediaOccurrences) private var sentMediaOccurrences
     private var design = ConversationDesign()
 
+    let itemId: String
     let text: String
     /// What this phone sent with the prompt, above the words.
     ///
@@ -170,6 +190,15 @@ private struct UserBubble: View {
     var attachments: [DeliveredAttachment] = []
 
     var body: some View {
+        if design.isApple {
+            appleBody
+        } else {
+            legacyBody
+        }
+    }
+
+    /// Classic keeps the old chips and blue capsule exactly as they were.
+    private var legacyBody: some View {
         HStack(spacing: 0) {
             Spacer(minLength: 56)
             VStack(alignment: .trailing, spacing: 6) {
@@ -184,6 +213,53 @@ private struct UserBubble: View {
                 bubble
             }
         }
+    }
+
+    /// Apple Design draws local media as cards / a Photo Stack / rich file
+    /// cards, and hides the synthetic text bubble for a media-only send.
+    private var appleBody: some View {
+        let bundle = sentMediaBundle
+        let hideText = bundle.map {
+            $0.isMediaOnlyPlaceholder || AttachmentDraft.isAutoPlaceholderPrompt(text)
+        } ?? false
+        return HStack(spacing: 0) {
+            Spacer(minLength: 56)
+            VStack(alignment: .trailing, spacing: 5) {
+                if let bundle, !bundle.items.isEmpty {
+                    UserMediaClusterView(
+                        itemId: itemId,
+                        bundle: bundle,
+                        sessionId: sessionId,
+                    )
+                    .modifier(AppleMediaAccessibility(hiddenBubble: hideText, text: text))
+                } else if !attachments.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(attachments) { attachment in
+                            attachmentMark(attachment)
+                        }
+                    }
+                    .accessibilityIdentifier("message.attachments")
+                }
+                if !hideText {
+                    bubble
+                }
+            }
+        }
+    }
+
+    /// The locally recorded send that belongs to this exact message.
+    ///
+    /// Reading `revision` keeps the row reactive when a send is recorded or
+    /// evicted after this row first drew.
+    private var sentMediaBundle: SentMediaBundle? {
+        _ = SentMediaStore.shared.revision
+        guard design.isApple, !sessionId.isEmpty else { return nil }
+        let occurrence = sentMediaOccurrences[itemId] ?? 0
+        return SentMediaStore.shared.bundle(
+            for: text,
+            sessionId: sessionId,
+            occurrenceFromEnd: occurrence,
+        )
     }
 
     /// The bubble with the system's own context menu on it.
@@ -311,6 +387,25 @@ private struct UserBubble: View {
     /// message, and two selection surfaces for one bubble is one too many.
     private var bubbleText: some View {
         MessageText(text: text, selectable: false)
+    }
+}
+
+/// Keeps a media-only bubble identifiable to VoiceOver and to the UI tests
+/// even when the synthetic words bubble is hidden.
+private struct AppleMediaAccessibility: ViewModifier {
+    let hiddenBubble: Bool
+    let text: String
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if hiddenBubble {
+            content
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("conversation.userMessage")
+                .accessibilityLabel(Text(text))
+        } else {
+            content
+        }
     }
 }
 

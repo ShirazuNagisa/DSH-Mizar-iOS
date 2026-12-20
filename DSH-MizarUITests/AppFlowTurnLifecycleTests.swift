@@ -491,19 +491,28 @@ final class AppFlowTurnLifecycleTests: AppFlowTestBase {
         expect(send, "the send control disappeared when transport went down")
         XCTAssertTrue(send.isEnabled)
         send.tap()
-        let saved = app.staticTexts.matching(NSPredicate(format: "label == %@", "Saved on this phone")).firstMatch
-        expect(saved, "the offline tap did not save a durable message")
-        let rows = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier BEGINSWITH %@", "composer.queued."),
+        // The offline tap must still clear the editable draft and persist the
+        // durable intent, but no status card is rendered above the composer.
+        for _ in 0..<40 {
+            if !fieldContains(draft, in: app) { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTAssertFalse(
+            fieldContains(draft, in: app),
+            "the offline tap did not clear the editable draft",
         )
-        let queuedIDs = Set(rows.allElementsBoundByIndex.map(\.identifier))
-        XCTAssertEqual(queuedIDs.count, 1, "one offline tap must create one stable operation")
-        let operation = try XCTUnwrap(queuedIDs.first)
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@", draft)).firstMatch.exists)
-        XCTAssertFalse(fieldContains(draft, in: app), "the queued text still occupies the editable field")
+        XCTAssertFalse(
+            app.descendants(matching: .any)["composer.queuedMessages"].exists,
+            "the queued message status card must not be rendered",
+        )
+        XCTAssertEqual(
+            app.descendants(matching: .any).matching(
+                NSPredicate(format: "identifier BEGINSWITH %@", "composer.queued."),
+            ).count,
+            0,
+            "queued message rows must not be rendered",
+        )
         XCTAssertFalse(app.descendants(matching: .any)["message.pending"].exists, "an offline queue entry appeared as an outgoing turn")
-        let executed = app.staticTexts.matching(NSPredicate(format: "label == %@", "Executed by the computer")).firstMatch
-        XCTAssertFalse(executed.exists, "the app claimed execution while transport was down")
         let offlineLoads: DurableQueueLoads = try await Self.readDurableQueueFixture(mock + "/loads")
         XCTAssertGreaterThan(offlineLoads.methods["session.settings.get", default: 0], 0)
         XCTAssertEqual(offlineLoads.methods["session.queue.dispatch", default: 0], 0)
@@ -522,12 +531,32 @@ final class AppFlowTurnLifecycleTests: AppFlowTestBase {
         ).filter { $0 != "-mizarAccountFreshStart" }
         app.launch()
         dismissSystemAlertIfPresent(app)
-        expect(executed, "the durable message did not execute after reopening the same conversation")
-        XCTAssertEqual(Set(rows.allElementsBoundByIndex.map(\.identifier)), [operation])
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@", draft)).firstMatch.exists)
-        let recoveredLoads: DurableQueueLoads = try await Self.readDurableQueueFixture(mock + "/loads")
+        var dispatchedLoads: DurableQueueLoads?
+        for _ in 0..<60 {
+            let loads: DurableQueueLoads = try await Self.readDurableQueueFixture(mock + "/loads")
+            if loads.methods["session.queue.dispatch", default: 0] >= 1 {
+                dispatchedLoads = loads
+                break
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        let recoveredLoads = try XCTUnwrap(
+            dispatchedLoads,
+            "the durable message was never dispatched after reopening online",
+        )
         XCTAssertEqual(recoveredLoads.methods["session.queue.dispatch", default: 0], 1)
         XCTAssertEqual(recoveredLoads.methods["session.prompt", default: 0], 0)
+        XCTAssertFalse(
+            app.descendants(matching: .any)["composer.queuedMessages"].exists,
+            "the queued message status card must not return after reopening",
+        )
+        XCTAssertEqual(
+            app.descendants(matching: .any).matching(
+                NSPredicate(format: "identifier BEGINSWITH %@", "composer.queued."),
+            ).count,
+            0,
+            "queued message rows must not return after reopening",
+        )
     }
 
     private struct DurableQueueLAN: Decodable {

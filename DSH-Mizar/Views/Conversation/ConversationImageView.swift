@@ -74,9 +74,13 @@ struct ConversationImageView: View {
     @Environment(\.conversationImages) private var store
     @Environment(\.conversationSessionId) private var sessionId
     @Environment(\.conversationImagesEntitled) private var entitled
+    @Environment(\.mediaGalleryController) private var gallery
+    @Environment(\.mediaGalleryNamespace) private var galleryNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var design = ConversationDesign()
     @State private var phase: ConversationImagePhase = .idle
     @State private var showingLightbox = false
+    @State private var gallerySourceID = UUID().uuidString
 
     var body: some View {
         Group {
@@ -118,6 +122,16 @@ struct ConversationImageView: View {
     /// centred and smaller, and one tap puts it full screen.
     private static let maximumHeight: CGFloat = 460
 
+    /// Apple Design keeps an inline answer picture gentler than Classic's
+    /// three-quarters of a screen, while Classic stays at 460pt.
+    private var inlineMaximumHeight: CGFloat {
+        design.isApple ? 260 : Self.maximumHeight
+    }
+
+    private var inlineRadius: CGFloat {
+        design.isApple ? 16 : Theme.Radius.md
+    }
+
     /// The line drawn where a picture would be, on a link that may not have it.
     ///
     /// Blank around it on purpose: the message's own text keeps its rhythm, and
@@ -147,7 +161,7 @@ struct ConversationImageView: View {
 
     private func pictureButton(_ picture: ConversationImageStore.Picture) -> some View {
         Button {
-            showingLightbox = true
+            openPicture(picture)
         } label: {
             Image(uiImage: picture.image)
                 .resizable()
@@ -161,19 +175,43 @@ struct ConversationImageView: View {
                 // twice as tall, so this is the phone's version of the same rule
                 // -- never a crop, because a cropped screenshot lies about what
                 // the model showed.
-                .frame(maxHeight: Self.maximumHeight)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+                .frame(maxHeight: inlineMaximumHeight)
+                .clipShape(RoundedRectangle(cornerRadius: inlineRadius, style: .continuous))
                 .overlay {
-                    RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                    RoundedRectangle(cornerRadius: inlineRadius, style: .continuous)
                         .strokeBorder(.quaternary, lineWidth: 0.5)
                 }
-                .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: inlineRadius, style: .continuous))
         }
         .buttonStyle(.plain)
+        .mediaGalleryTransitionSource(
+            id: design.isApple ? gallerySourceID : "",
+            in: design.isApple ? galleryNamespace : nil,
+        )
         .accessibilityIdentifier("conversation.image")
         .accessibilityLabel(Text(picture.alt ?? picture.name))
         .accessibilityHint(Text("Opens it full screen"))
         .transition(.opacity)
+    }
+
+    private func openPicture(_ picture: ConversationImageStore.Picture) {
+        if design.isApple, let gallery {
+            gallery.present(
+                items: [
+                    MediaGalleryItem(
+                        id: gallerySourceID,
+                        image: picture.image,
+                        title: picture.alt ?? picture.name,
+                        pixelSize: picture.pixelSize,
+                        draftId: nil,
+                    ),
+                ],
+                initialIndex: 0,
+                sourceID: gallerySourceID,
+            )
+            return
+        }
+        showingLightbox = true
     }
 
     /// The box that holds the place of a picture still arriving.
@@ -307,6 +345,105 @@ struct ConversationImageView: View {
         case .unreadable:
             String(localized: "This picture could not be read.")
         }
+    }
+}
+
+// MARK: - Consecutive pictures as a stack
+
+/// Apple Design's left-aligned Photo Stack for an answer's consecutive images.
+///
+/// The group loads every target in parallel through the conversation image
+/// store, shows a placeholder per picture still arriving, and opens the shared
+/// media gallery from whichever card is currently on top.
+struct ConversationImageStackView: View {
+    let targets: [ConversationImageTarget]
+
+    @Environment(\.conversationImages) private var store
+    @Environment(\.conversationSessionId) private var sessionId
+    @Environment(\.mediaGalleryController) private var gallery
+    @State private var pictures: [Int: ConversationImageStore.Picture] = [:]
+    @State private var failures: [Int: ConversationImageFailure] = [:]
+    @State private var groupSourceID = UUID().uuidString
+
+    var body: some View {
+        let cards = targets.indices.map { index -> PhotoStackCard in
+            if let picture = pictures[index] {
+                let ratio = picture.pixelSize.height > 0
+                    ? picture.pixelSize.width / picture.pixelSize.height
+                    : 1
+                return PhotoStackCard(
+                    id: "\(index)",
+                    image: picture.image,
+                    aspectRatio: ratio,
+                    isLoading: false,
+                    alt: picture.alt ?? picture.name,
+                )
+            }
+            return PhotoStackCard(
+                id: "\(index)",
+                image: nil,
+                aspectRatio: 1,
+                isLoading: failures[index] == nil,
+                alt: targets[index].alt,
+            )
+        }
+        PhotoStackView(
+            cards: cards,
+            alignment: .leading,
+            sourcePrefix: "assistant.stack.\(groupSourceID)",
+        ) { index, sourceID in
+            presentGallery(initialIndex: index, sourceID: sourceID)
+        }
+        .accessibilityIdentifier("conversation.image.stack")
+        .task(id: targets) { await loadAll() }
+    }
+
+    private func loadAll() async {
+        guard let store else { return }
+        pictures = [:]
+        failures = [:]
+        let sessionId = self.sessionId
+        let targets = self.targets
+        let tasks = targets.enumerated().map { index, target in
+            Task { @MainActor in
+                let result = await store.picture(sessionId: sessionId, target: target)
+                return (index, result)
+            }
+        }
+        for task in tasks {
+            let (index, result) = await task.value
+            guard !Task.isCancelled else { return }
+            switch result {
+            case .success(let picture):
+                pictures[index] = picture
+            case .failure(let failure):
+                failures[index] = failure
+            }
+        }
+    }
+
+    private func presentGallery(initialIndex: Int, sourceID: String) {
+        guard let gallery else { return }
+        let pairs = targets.indices.compactMap { index -> (Int, MediaGalleryItem)? in
+            guard let picture = pictures[index] else { return nil }
+            return (
+                index,
+                MediaGalleryItem(
+                    id: "assistant.stack.\(groupSourceID).\(index)",
+                    image: picture.image,
+                    title: picture.alt ?? picture.name,
+                    pixelSize: picture.pixelSize,
+                    draftId: nil,
+                )
+            )
+        }
+        guard !pairs.isEmpty else { return }
+        let initial = pairs.firstIndex(where: { $0.0 == initialIndex }) ?? 0
+        gallery.present(
+            items: pairs.map(\.1),
+            initialIndex: initial,
+            sourceID: sourceID,
+        )
     }
 }
 

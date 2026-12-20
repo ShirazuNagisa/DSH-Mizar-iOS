@@ -169,15 +169,23 @@ struct AppleComposerOverlay: View {
             let frame = proxy.frame(in: .named(SessionDetailView.space))
             let origin = frame.origin
             let size = proxy.size
-            // `origin.y` is already inset below any ancestor top safe area or
-            // navigation bar; subtract it so we never double-reserve `safeTop`.
-            let safeTop = max(0, proxy.safeAreaInsets.top - max(0, origin.y))
+            // This GeometryReader does not ignore container safe areas, so
+            // local y = 0 already sits at the bottom of the navigation bar
+            // (contrast SidebarMorphOverlay, which uses
+            // `.ignoresSafeArea(.container, edges: .all)`). Reserving
+            // `safeAreaInsets.top` again would double-subtract the nav bar.
+            let safeTop: CGFloat = 0
             ZStack {
                 AppleCommandsOverlaySlot(bridge: bridge, origin: origin, size: size, safeTop: safeTop)
+                    .zIndex(bridge.showingCommands ? 20 : 0)
                 AppleModelOverlaySlot(bridge: bridge, origin: origin, size: size, safeTop: safeTop)
+                    .zIndex(bridge.showingModel ? 20 : 0)
                 AppleContextOverlaySlot(bridge: bridge, origin: origin, size: size, safeTop: safeTop)
+                    .zIndex(bridge.showingContext ? 20 : 0)
                 ApplePermissionOverlaySlot(bridge: bridge, origin: origin, size: size, safeTop: safeTop)
+                    .zIndex(bridge.showingPermission ? 20 : 0)
                 AppleEnhanceOverlaySlot(bridge: bridge, origin: origin, size: size, safeTop: safeTop)
+                    .zIndex(bridge.showingEnhance ? 20 : 0)
             }
             .frame(width: size.width, height: size.height)
         }
@@ -213,6 +221,7 @@ private struct AppleCommandsOverlaySlot: View {
                     safeTop: safeTop,
                     expanded: expanded,
                     occluded: false,
+                    accessibilityLabel: String(localized: "Commands and attachments"),
                     onTap: { bridge.onPresent(.commands) },
                     onCardRect: { bridge.anchors.updateCardRect($0) },
                     label: { ApplePlusGlyph(open: expanded) },
@@ -235,15 +244,15 @@ private struct AppleModelOverlaySlot: View {
         ZStack(alignment: .topLeading) {
             if showsRail, let anchor = bridge.anchors.frames[.model] {
                 let expanded = bridge.showingModel
-                let railCardOpen = bridge.showingModel || bridge.showingContext
-                    || bridge.showingPermission || bridge.showingEnhance
+                let anyCardOpen = bridge.openCard != nil
                 AppleMorphSlot(
                     card: .model,
                     anchor: appleOverlayLocalRect(anchor, origin: origin),
                     container: size,
                     safeTop: safeTop,
                     expanded: expanded,
-                    occluded: !expanded && railCardOpen,
+                    occluded: !expanded && anyCardOpen,
+                    accessibilityLabel: "\(String(localized: "Model")), \(bridge.modelLabel)",
                     onTap: { bridge.onPresent(.model) },
                     onCardRect: { bridge.anchors.updateCardRect($0) },
                     label: { AppleModelGlyph(label: bridge.modelLabel) },
@@ -268,15 +277,15 @@ private struct AppleContextOverlaySlot: View {
         ZStack(alignment: .topLeading) {
             if showsRail, let anchor = bridge.anchors.frames[.context] {
                 let expanded = bridge.showingContext
-                let railCardOpen = bridge.showingModel || bridge.showingContext
-                    || bridge.showingPermission || bridge.showingEnhance
+                let anyCardOpen = bridge.openCard != nil
                 AppleMorphSlot(
                     card: .context,
                     anchor: appleOverlayLocalRect(anchor, origin: origin),
                     container: size,
                     safeTop: safeTop,
                     expanded: expanded,
-                    occluded: !expanded && railCardOpen,
+                    occluded: !expanded && anyCardOpen,
+                    accessibilityLabel: contextLabel,
                     onTap: { bridge.onPresent(.context) },
                     onCardRect: { bridge.anchors.updateCardRect($0) },
                     label: { AppleContextGlyph(percent: bridge.contextPercent) },
@@ -287,6 +296,12 @@ private struct AppleContextOverlaySlot: View {
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .animation(Motion.pick(showsRail ? .mizarMorphIn : .mizarMorphOut), value: showsRail)
+    }
+
+    private var contextLabel: String {
+        let title = String(localized: "Context")
+        guard let percent = bridge.contextPercent else { return title }
+        return "\(title), \(percent)%"
     }
 }
 
@@ -301,22 +316,19 @@ private struct ApplePermissionOverlaySlot: View {
         ZStack(alignment: .topLeading) {
             if showsRail, let anchor = bridge.anchors.frames[.permission] {
                 let expanded = bridge.showingPermission
-                let railCardOpen = bridge.showingModel || bridge.showingContext
-                    || bridge.showingPermission || bridge.showingEnhance
+                let anyCardOpen = bridge.openCard != nil
                 AppleMorphSlot(
                     card: .permission,
                     anchor: appleOverlayLocalRect(anchor, origin: origin),
                     container: size,
                     safeTop: safeTop,
                     expanded: expanded,
-                    occluded: !expanded && railCardOpen,
+                    occluded: !expanded && anyCardOpen,
+                    accessibilityLabel: "\(String(localized: "Permissions")), \(bridge.permissionTitle)",
                     onTap: { bridge.onPresent(.permission) },
                     onCardRect: { bridge.anchors.updateCardRect($0) },
                     label: {
-                        ApplePermissionGlyph(
-                            preset: bridge.permissionPreset,
-                            title: bridge.permissionTitle,
-                        )
+                        ApplePermissionGlyph(preset: bridge.permissionPreset)
                     },
                     cardContent: { ApplePermissionCard(bridge: bridge) },
                 )
@@ -339,15 +351,15 @@ private struct AppleEnhanceOverlaySlot: View {
         ZStack(alignment: .topLeading) {
             if showsRail, let anchor = bridge.anchors.frames[.enhance] {
                 let expanded = bridge.showingEnhance
-                let railCardOpen = bridge.showingModel || bridge.showingContext
-                    || bridge.showingPermission || bridge.showingEnhance
+                let anyCardOpen = bridge.openCard != nil
                 AppleMorphSlot(
                     card: .enhance,
                     anchor: appleOverlayLocalRect(anchor, origin: origin),
                     container: size,
                     safeTop: safeTop,
                     expanded: expanded,
-                    occluded: !expanded && railCardOpen,
+                    occluded: !expanded && anyCardOpen,
+                    accessibilityLabel: String(localized: "Improve prompt"),
                     onTap: { bridge.onPresent(.enhance) },
                     onCardRect: { bridge.anchors.updateCardRect($0) },
                     label: { AppleEnhanceGlyph(busy: false) },
@@ -382,6 +394,37 @@ private struct AppleComposerOverlayTouchObserver: View {
     }
 }
 
+/// Caps a card's height at `maxHeight` without stretching a short child to it.
+///
+/// `sizeThatFits` proposes the cap to the child so `ViewThatFits(in: .vertical)`
+/// switches to its `ScrollView` fallback when the content overflows, then
+/// returns the child's fitted height clamped to the cap. A flexible
+/// `.frame(maxHeight:)` would instead expand every short card to `maxHeight`
+/// and leave empty glass below the content.
+struct AppleCardHeightCap: Layout {
+    var maxHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let cap = max(0, min(proposal.height ?? maxHeight, maxHeight))
+        let fitted = subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: cap))
+        return CGSize(width: fitted.width, height: min(fitted.height, cap))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        let cap = max(0, min(proposal.height ?? maxHeight, maxHeight))
+        // Never shave below the cap on sub-point rounding: `ViewThatFits`
+        // would flip from the plain child to the ScrollView fallback.
+        let placeHeight = bounds.height < cap - 0.5 ? cap : bounds.height
+        subview.place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: placeHeight),
+        )
+    }
+}
+
 private struct AppleMorphSlot<Label: View, Card: View>: View {
     let card: AppleComposerCard
     let anchor: CGRect
@@ -389,6 +432,7 @@ private struct AppleMorphSlot<Label: View, Card: View>: View {
     let safeTop: CGFloat
     let expanded: Bool
     let occluded: Bool
+    let accessibilityLabel: String
     let onTap: () -> Void
     let onCardRect: (CGRect) -> Void
     @ViewBuilder var label: () -> Label
@@ -405,17 +449,18 @@ private struct AppleMorphSlot<Label: View, Card: View>: View {
         ZStack(alignment: card.alignsLeading ? .bottomLeading : .bottomTrailing) {
             GlassEffectContainer(spacing: 0) {
                 if expanded {
-                    ViewThatFits(in: .vertical) {
-                        cardContent()
-                            .fixedSize(horizontal: false, vertical: true)
-                        ScrollView(.vertical) {
+                    AppleCardHeightCap(maxHeight: maxHeight) {
+                        ViewThatFits(in: .vertical) {
                             cardContent()
                                 .fixedSize(horizontal: false, vertical: true)
+                            ScrollView(.vertical) {
+                                cardContent()
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .scrollBounceBehavior(.basedOnSize)
                         }
-                        .scrollBounceBehavior(.basedOnSize)
-                    }
                         .frame(width: width, alignment: .topLeading)
-                        .frame(maxHeight: maxHeight, alignment: .top)
+                    }
                         .clipShape(RoundedRectangle(cornerRadius: AppleComposerMetrics.cardRadius, style: .continuous))
                         .glassEffect(.regular, in: .rect(cornerRadius: AppleComposerMetrics.cardRadius, style: .continuous))
                         .glassEffectID(card.glassID, in: glass)
@@ -429,10 +474,10 @@ private struct AppleMorphSlot<Label: View, Card: View>: View {
                     Button(action: onTap) { label() }
                         .buttonStyle(.plain)
                         .frame(width: anchor.width, height: anchor.height)
-                        .modifier(AppleSlotGlass(circle: card == .commands || card == .enhance))
+                        .modifier(AppleSlotGlass(circle: card != .model))
                         .glassEffectID(card.glassID, in: glass)
                         .glassEffectTransition(.matchedGeometry)
-                        .modifier(AppleSlotIdentity(card: card))
+                        .modifier(AppleSlotIdentity(card: card, label: accessibilityLabel))
                 }
             }
             .padding(.leading, card.alignsLeading ? leading(width) : 0)
@@ -474,18 +519,20 @@ private struct AppleSlotGlass: ViewModifier {
 
 private struct AppleSlotIdentity: ViewModifier {
     var card: AppleComposerCard
+    var label: String
     func body(content: Content) -> some View {
+        content
+            .accessibilityLabel(Text(verbatim: label))
+            .accessibilityIdentifier(identifier)
+    }
+
+    private var identifier: String {
         switch card {
-        case .commands:
-            content.accessibilityLabel(Text("Commands and attachments")).accessibilityIdentifier("composer.commands")
-        case .model:
-            content.accessibilityIdentifier("composer.model")
-        case .context:
-            content.accessibilityLabel(Text("Context")).accessibilityIdentifier("composer.context")
-        case .permission:
-            content.accessibilityIdentifier("composer.permissions")
-        case .enhance:
-            content.accessibilityLabel(Text("Improve prompt")).accessibilityIdentifier("composer.enhance")
+        case .commands: "composer.commands"
+        case .model: "composer.model"
+        case .context: "composer.context"
+        case .permission: "composer.permissions"
+        case .enhance: "composer.enhance"
         }
     }
 }
@@ -542,7 +589,7 @@ private struct AppleCommandsCard: View {
             }
             .buttonStyle(.pressable(scale: 0.98, dims: true))
             .padding(.horizontal, AppleComposerMetrics.listInset)
-            .padding(.bottom, 12)
+            .padding(.bottom, AppleComposerMetrics.listInset)
             .accessibilityIdentifier("composer.browseCommands")
         }
     }
@@ -601,7 +648,7 @@ private struct AppleModelCard: View {
     var bridge: AppleComposerBridge
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 6) {
             if bridge.canUseAgentControls {
                 ComposerEffortStrip(
                     sessionId: bridge.sessionId,
@@ -610,7 +657,6 @@ private struct AppleModelCard: View {
                     onOpenDrawer: { bridge.onOpenDrawer() },
                 )
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxHeight: 360)
                 Button { bridge.onOpenDrawer() } label: {
                     Text("Choose a model")
                         .font(.subheadline.weight(.semibold))
@@ -623,6 +669,7 @@ private struct AppleModelCard: View {
             } else {
                 Text(conversationSettingsCopy("Agent unavailable"))
                     .font(.headline)
+                    .padding(.horizontal, AppleComposerMetrics.formInset)
                 Text(conversationSettingsCopy("This conversation belongs to an agent this computer does not currently advertise. Your draft is preserved. Return to the session list and choose an agent that this computer offers."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -631,7 +678,7 @@ private struct AppleModelCard: View {
             }
         }
         .padding(.bottom, 16)
-        .padding(.top, 8)
+        .padding(.top, 4)
     }
 }
 
@@ -718,7 +765,7 @@ private struct ApplePermissionCard: View {
     var body: some View {
         let catalog = model.permissionCatalog
         let current = model.permissionPreset(for: bridge.sessionId, reported: bridge.stats?.permissionPreset)
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 0) {
             PopoverHeader(title: "Permissions", systemImage: "checkmark.shield")
             if let catalog {
                 VStack(spacing: 4) {
@@ -752,6 +799,8 @@ private struct ApplePermissionCard: View {
                         .foregroundStyle(Theme.waiting)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, AppleComposerMetrics.formInset)
+                        .padding(.top, 6)
+                        .padding(.bottom, 6)
                         .accessibilityIdentifier("permission.error")
                 }
             } else {
@@ -759,9 +808,11 @@ private struct ApplePermissionCard: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, AppleComposerMetrics.formInset)
+                    .padding(.top, 6)
+                    .padding(.bottom, 6)
             }
         }
-        .padding(.bottom, 12)
+        .padding(.bottom, AppleComposerMetrics.listInset)
         .task { await model.loadCatalogs() }
     }
 
@@ -788,7 +839,7 @@ private struct ApplePermissionCard: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: AppleComposerMetrics.listRadius, style: .continuous)
@@ -855,5 +906,43 @@ private struct AppleEnhanceCard: View {
             width: nil,
             isDraftEmpty: bridge.blankDraft,
         )
+    }
+}
+
+/// Renders one morph card inside ``AppleCardHeightCap`` with the same
+/// `ViewThatFits` + `ScrollView` fallback the expanded slot uses.
+///
+/// Internal for layout tests and the env-gated visual audit; it hosts the
+/// card content only (no UIKit bridging).
+struct AppleComposerCardPreview: View {
+    var card: AppleComposerCard
+    var bridge: AppleComposerBridge
+    var maxHeight: CGFloat
+    var width: CGFloat? = nil
+
+    var body: some View {
+        AppleCardHeightCap(maxHeight: maxHeight) {
+            ViewThatFits(in: .vertical) {
+                content()
+                    .fixedSize(horizontal: false, vertical: true)
+                ScrollView(.vertical) {
+                    content()
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+            .frame(width: width, alignment: .topLeading)
+        }
+    }
+
+    @ViewBuilder
+    private func content() -> some View {
+        switch card {
+        case .commands: AppleCommandsCard(bridge: bridge)
+        case .model: AppleModelCard(bridge: bridge)
+        case .context: AppleContextCard(bridge: bridge)
+        case .permission: ApplePermissionCard(bridge: bridge)
+        case .enhance: AppleEnhanceCard(bridge: bridge)
+        }
     }
 }

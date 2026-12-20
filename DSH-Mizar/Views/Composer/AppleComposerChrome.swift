@@ -102,33 +102,19 @@ struct AppleContextGlyph: View {
     var percent: Int?
 
     var body: some View {
-        HStack(spacing: 5) {
-            ContextRing(percent: percent, size: 15, lineWidth: 2)
-            Text(verbatim: percent.map { "\($0)%" } ?? "—")
-                .font(.caption.monospacedDigit().weight(.medium))
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 8)
-        .frame(minHeight: AppleComposerMetrics.railHeight)
+        ContextRing(percent: percent, size: 15, lineWidth: 2)
+            .frame(width: AppleComposerMetrics.railHeight, height: AppleComposerMetrics.railHeight)
     }
 }
 
 struct ApplePermissionGlyph: View {
     var preset: String?
-    var title: String
 
     var body: some View {
-        HStack(spacing: 5) {
-            Image(systemName: PermissionAppearance.symbol(for: preset))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(PermissionAppearance.tint(for: preset))
-            Text(verbatim: title)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-        }
-        .padding(.horizontal, 8)
-        .frame(minHeight: AppleComposerMetrics.railHeight)
+        Image(systemName: PermissionAppearance.symbol(for: preset))
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(PermissionAppearance.tint(for: preset))
+            .frame(width: AppleComposerMetrics.railHeight, height: AppleComposerMetrics.railHeight)
     }
 }
 
@@ -145,19 +131,6 @@ struct AppleEnhanceGlyph: View {
             }
         }
         .frame(width: AppleComposerMetrics.railHeight, height: AppleComposerMetrics.railHeight)
-    }
-}
-
-struct AppleExpandGlyph: View {
-    var expanded: Bool
-
-    var body: some View {
-        Image(systemName: expanded
-            ? "arrow.down.right.and.arrow.up.left"
-            : "arrow.up.left.and.arrow.down.right")
-            .font(.system(size: 13, weight: .semibold))
-            .contentTransition(.symbolEffect(.replace))
-            .frame(width: AppleComposerMetrics.railHeight, height: AppleComposerMetrics.railHeight)
     }
 }
 
@@ -183,18 +156,10 @@ struct AppleComposerChrome<Field: View>: View {
     var dictationCancelling: Bool
     var onOpenDictationSettings: () -> Void
     var onDismissDictation: () -> Void
-    var showQueue: Bool
-    var queue: [SessionQueuedOperation]
-    var onCancelQueue: (SessionQueuedOperation) async -> Void
-    var onReviewPermission: () -> Void
-    var onReviewModel: () -> Void
-    var attachments: [AttachmentDraft]
-    var uploadProgress: AttachmentProgress
-    var onRemoveAttachment: (UUID) -> Void
     var attachmentError: String?
     var onPresent: (AppleComposerCard) -> Void
     var onFocusField: () -> Void = {}
-    var onExpand: () -> Void
+    var dropTargeted: Bool = false
     var onSend: () -> Void
     @ViewBuilder var field: () -> Field
 
@@ -222,14 +187,14 @@ struct AppleComposerChrome<Field: View>: View {
     }
 
     private var hasTop: Bool {
-        showsRail || showQueue || !attachments.isEmpty || attachmentError != nil
+        showsRail || attachmentError != nil
     }
 
     /// 8pt when the rail (or the dictation bar) is the last thing above the
     /// capsule; 6pt when a strip sits between them.
     private var topGap: CGFloat {
         guard hasTop else { return 0 }
-        let somethingBelowRail = showQueue || !attachments.isEmpty || attachmentError != nil
+        let somethingBelowRail = attachmentError != nil
         if showsRail, !somethingBelowRail { return AppleComposerMetrics.railGap }
         return AppleComposerMetrics.attachmentGap
     }
@@ -241,17 +206,6 @@ struct AppleComposerChrome<Field: View>: View {
                 if showsRail {
                     rail
                         .transition(FromBelowTransition(distance: 8, scale: 0.98, blur: 0))
-                }
-                if showQueue {
-                    QueuedComposerMessagesView(
-                        operations: queue,
-                        onCancel: onCancelQueue,
-                        onReviewPermission: onReviewPermission,
-                        onReviewModel: onReviewModel,
-                    )
-                }
-                if !attachments.isEmpty {
-                    AttachmentStrip(drafts: attachments, progress: uploadProgress, onRemove: onRemoveAttachment)
                 }
                 if let attachmentError {
                     Label(attachmentError, systemImage: "exclamationmark.triangle")
@@ -296,10 +250,6 @@ struct AppleComposerChrome<Field: View>: View {
             case .idle, .preparing, .recording, .assets: return false
             }
         }()
-        let trailing = AppleComposerMetrics.sendInset
-            + AppleComposerMetrics.sendDiameter
-            + (quiet ? AppleComposerMetrics.quietMark + 8 : 0)
-            + 8
         return ZStack(alignment: .bottomTrailing) {
             field()
                 .frame(maxWidth: .infinity, maxHeight: expanded ? .infinity : nil, alignment: .topLeading)
@@ -307,8 +257,6 @@ struct AppleComposerChrome<Field: View>: View {
                 .anchorPreference(key: ComposerRestingBoundsKey.self, value: .bounds) {
                     ComposerRestingBounds(editor: $0)
                 }
-                .padding(.leading, 16)
-                .padding(.trailing, trailing)
                 .padding(.vertical, AppleComposerMetrics.fieldVerticalInset)
                 .opacity(dictating ? 0 : 1)
                 .allowsHitTesting(!dictationBlocksField)
@@ -348,6 +296,19 @@ struct AppleComposerChrome<Field: View>: View {
                 }
         }
         .modifier(AppleCapsuleGlass(tint: dictationTint))
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: AppleComposerMetrics.capsuleCorner, style: .continuous)
+                    .stroke(Color.accentColor.opacity(0.55), lineWidth: 2)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .named(SessionDetailView.space))
+        } action: { frame in
+            ComposerGeometry.shared.capsule = frame
+        }
         .animation(Motion.pick(.mizarSnappy), value: dictating)
         .animation(Motion.pick(.mizarSnappy), value: dictationCancelling)
     }
@@ -414,26 +375,33 @@ struct AppleComposerChrome<Field: View>: View {
                     .padding(.horizontal, 10)
                     .frame(minHeight: AppleComposerMetrics.railHeight)
                     .glassCapsule()
+                    .opacity(commandsOpen ? 0 : 1)
+                    .allowsHitTesting(!commandsOpen)
                     .accessibilityIdentifier("composer.agentUnavailable")
             }
-            placeholder(.context, shape: .capsule, side: nil) {
+            placeholder(.context, shape: .circle, side: AppleComposerMetrics.railHeight) {
                 AppleContextGlyph(percent: contextPercent)
             } action: {
                 onPresent(.context)
             }
-            .accessibilityLabel(Text("Context"))
+            .accessibilityLabel(Text(verbatim: contextAccessibilityLabel))
             .accessibilityIdentifier("composer.context")
-            placeholder(.permission, shape: .capsule, side: nil) {
-                ApplePermissionGlyph(preset: permissionPreset, title: permissionTitle)
+            placeholder(.permission, shape: .circle, side: AppleComposerMetrics.railHeight) {
+                ApplePermissionGlyph(preset: permissionPreset)
             } action: {
                 onPresent(.permission)
             }
             .accessibilityLabel(Text(verbatim: "\(String(localized: "Permissions")), \(permissionTitle)"))
             .accessibilityIdentifier("composer.permissions")
             enhance
-            expand
         }
         .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var contextAccessibilityLabel: String {
+        let title = String(localized: "Context")
+        guard let contextPercent else { return title }
+        return "\(title), \(contextPercent)%"
     }
 
     private var enhance: some View {
@@ -445,22 +413,6 @@ struct AppleComposerChrome<Field: View>: View {
         .accessibilityLabel(Text("Improve prompt"))
         .accessibilityIdentifier("composer.enhance")
         .interfaceTourAnchor(.enhance)
-    }
-
-    private var expand: some View {
-        let railCardOpen = bridge.openCard?.livesOnRail == true
-        return GlassEffectContainer(spacing: 0) {
-            Button(action: onExpand) {
-                AppleExpandGlyph(expanded: expanded)
-            }
-            .buttonStyle(.plain)
-            .frame(width: AppleComposerMetrics.railHeight, height: AppleComposerMetrics.railHeight)
-            .glassEffect(.regular.interactive(), in: .circle)
-        }
-        .opacity(railCardOpen ? 0 : 1)
-        .allowsHitTesting(!railCardOpen)
-        .accessibilityLabel(Text(expanded ? "Collapse the composer" : "Expand the composer"))
-        .accessibilityIdentifier("composer.expand")
     }
 
     private func placeholder<Label: View>(

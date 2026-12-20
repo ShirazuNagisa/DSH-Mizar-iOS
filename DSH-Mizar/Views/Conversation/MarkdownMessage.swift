@@ -210,10 +210,14 @@ struct MarkdownBlocksView: View {
     @ViewBuilder
     private func stack(_ typography: Typography) -> some View {
         if design.isApple {
+            let display = Self.grouped(blocks)
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                    blockView(block, typography)
-                        .padding(.top, appleGap(before: index))
+                ForEach(Array(display.enumerated()), id: \.offset) { index, item in
+                    displayView(item, typography)
+                        .padding(.top, appleGap(
+                            before: item,
+                            after: index > 0 ? display[index - 1] : nil,
+                        ))
                 }
             }
         } else {
@@ -225,16 +229,56 @@ struct MarkdownBlocksView: View {
         }
     }
 
-    private func appleGap(before index: Int) -> CGFloat {
-        guard index > 0 else { return 0 }
-        switch blocks[index] {
-        case .heading(let level, _):
-            return level <= 2 ? ConversationAppleMetrics.headingTop : ConversationAppleMetrics.headingTopMinor
-        default:
-            if case .heading = blocks[index - 1] {
-                return ConversationAppleMetrics.headingBottom
+    /// Consecutive image blocks become one left-aligned Photo Stack; any other
+    /// block between them keeps each picture independent in its own place.
+    static func grouped(_ blocks: [MarkdownBlock]) -> [MarkdownDisplayBlock] {
+        var result: [MarkdownDisplayBlock] = []
+        var pending: [ConversationImageTarget] = []
+        func flush() {
+            guard !pending.isEmpty else { return }
+            if pending.count >= 2 {
+                result.append(.imageGroup(pending))
+            } else {
+                for target in pending {
+                    result.append(.block(.image(alt: target.alt, path: target.path)))
+                }
             }
-            return ConversationAppleMetrics.blockGap
+            pending.removeAll()
+        }
+        for block in blocks {
+            if case .image(let alt, let path) = block {
+                pending.append(ConversationImageTarget(path: path, alt: alt))
+            } else {
+                flush()
+                result.append(.block(block))
+            }
+        }
+        flush()
+        return result
+    }
+
+    private func appleGap(
+        before block: MarkdownDisplayBlock,
+        after previous: MarkdownDisplayBlock?,
+    ) -> CGFloat {
+        guard let previous else { return 0 }
+        if case .block(.heading(let level, _)) = block {
+            return level <= 2 ? ConversationAppleMetrics.headingTop : ConversationAppleMetrics.headingTopMinor
+        }
+        if case .block(.heading) = previous {
+            return ConversationAppleMetrics.headingBottom
+        }
+        return ConversationAppleMetrics.blockGap
+    }
+
+    @ViewBuilder
+    private func displayView(_ display: MarkdownDisplayBlock, _ typography: Typography) -> some View {
+        switch display {
+        case .block(let block):
+            blockView(block, typography)
+        case .imageGroup(let targets):
+            ConversationImageStackView(targets: targets)
+                .padding(.vertical, Theme.Space.xxs)
         }
     }
 
@@ -480,6 +524,12 @@ struct MarkdownBlocksView: View {
         // the rest of the screen.
         .fixedSize(horizontal: false, vertical: true)
     }
+}
+
+/// A message's blocks after Apple Design's adjacent-image coalescing.
+enum MarkdownDisplayBlock: Equatable {
+    case block(MarkdownBlock)
+    case imageGroup([ConversationImageTarget])
 }
 
 /// An Apple Design code block: an 18pt continuous card, a quiet language

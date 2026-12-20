@@ -50,6 +50,17 @@ enum AppleComposerMetrics {
     static let attachmentGap: CGFloat = 6
     static let cardGap: CGFloat = 8
     static let cardMargin: CGFloat = 12
+    // Media gallery inside the Apple Design capsule.
+    static let mediaImageRowHeight: CGFloat = 152
+    static let mediaFileOnlyRowHeight: CGFloat = 80
+    static let mediaInset: CGFloat = 7
+    static let mediaCornerRadius: CGFloat = Theme.concentric(capsuleCorner, inset: mediaInset)
+    static let mediaSpacing: CGFloat = 8
+    static let mediaDividerVerticalGap: CGFloat = 6
+    /// A file card beside images matches the image row's 152pt height.
+    static let mediaFileCardVerticalWidth: CGFloat = 116
+    /// A file-only row is 80pt tall, so its card is wider than tall.
+    static let mediaFileCardHorizontalWidth: CGFloat = 196
     /// A context ring appears beside send only from this occupancy up.
     static let quietContextPercent = 75
     /// Only full access counts as the resting high-risk hint.
@@ -66,6 +77,29 @@ enum AppleComposerMetrics {
 
     static var listRadius: CGFloat { Theme.concentric(cardRadius, inset: listInset) }
     static var formRadius: CGFloat { Theme.concentric(cardRadius, inset: formInset) }
+
+    /// The media row's height: image rows are 152pt, file-only rows 80pt.
+    static func mediaRowHeight(hasImage: Bool) -> CGFloat {
+        hasImage ? mediaImageRowHeight : mediaFileOnlyRowHeight
+    }
+
+    /// An image card's width at the current row height, clamped so a very wide
+    /// image leaves a sliver of the next card visible and a very tall one stays
+    /// tappable.
+    static func mediaImageWidth(aspectRatio: CGFloat, visibleWidth: CGFloat) -> CGFloat {
+        let ratio = aspectRatio.isFinite && aspectRatio > 0 ? aspectRatio : 1
+        let ideal = mediaImageRowHeight * ratio
+        let maximum = max(120, visibleWidth * 0.84)
+        return min(max(ideal, 64), maximum)
+    }
+
+    /// The tallest the Apple Design capsule may grow. With the keyboard up it
+    /// leaves most of the conversation visible; at rest it may take more.
+    static func maxCapsuleHeight(availableHeight: CGFloat, keyboardVisible: Bool) -> CGFloat {
+        let height = availableHeight.isFinite ? max(0, availableHeight) : 0
+        let fraction: CGFloat = keyboardVisible ? 0.58 : 0.70
+        return max(160, height * fraction)
+    }
 
     /// The send circle, bottom-trailing inside a capsule of `bounds`.
     static func sendFrame(in bounds: CGRect) -> CGRect {

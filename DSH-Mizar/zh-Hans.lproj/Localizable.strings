@@ -1555,4 +1555,33 @@
 "More" = "多";
 "%lldd streak" = "连续 %lld 天";
 "Most used" = "最常用";
+"Add comment or send" = "添加注释或发送";
 "Could not load the model list" = "无法读取模型列表";
+
+/* Stage 2 — top status dock, Git detail & native diff */
+"HEAD detached" = "游离 HEAD";
+"Workspace changes" = "工作区变更";
+"1 file" = "1 个文件";
+"Loading workspace changes…" = "正在加载工作区变更…";
+"No workspace changes" = "暂无工作区变更";
+"Working tree is clean" = "工作区很干净，没有未提交改动";
+"Git details & diff preview" = "Git 变更清单与差异预览";
+"Available with a paid relay plan, LAN connection, or self-hosted server." = "仅支持付费中继套餐、局域网连接或自建服务器。";
+"View plans" = "查看方案";
+"Showing top %lld changed files" = "仅展示改动最大的前 %lld 个文件";
+"Copy path" = "复制路径";
+"Ask agent about this file" = "让 Agent 解释此文件改动";
+"Diff truncated" = "差异已截断";
+"Loading diff…" = "正在加载差异…";
+"Diff unavailable" = "无法加载差异";
+"Binary file" = "二进制文件";
+"Diff preview is not available for binary files." = "二进制文件暂不支持文本差异预览。";
+"No textual diff" = "暂无文本差异";
+"No line changes to display for this file." = "该文件没有可显示的文本行改动。";
+"Clean" = "无改动";
+"Hide request" = "收起请求";
+"Collapse Git details" = "收起 Git 详情";
+"Refresh workspace changes" = "刷新工作区变更";
+"Wrap lines" = "自动换行";
+"Disable line wrapping" = "关闭自动换行";
+"Could not load workspace changes" = "无法加载工作区变更";

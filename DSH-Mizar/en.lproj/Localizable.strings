@@ -1553,4 +1553,33 @@
 "More" = "More";
 "%lldd streak" = "%lldd streak";
 "Most used" = "Most used";
+"Add comment or send" = "Add comment or send";
 "Could not load the model list" = "Could not load the model list";
+
+/* Stage 2 — top status dock, Git detail & native diff */
+"HEAD detached" = "HEAD detached";
+"Workspace changes" = "Workspace changes";
+"1 file" = "1 file";
+"Loading workspace changes…" = "Loading workspace changes…";
+"No workspace changes" = "No workspace changes";
+"Working tree is clean" = "Working tree is clean";
+"Git details & diff preview" = "Git details & diff preview";
+"Available with a paid relay plan, LAN connection, or self-hosted server." = "Available with a paid relay plan, LAN connection, or self-hosted server.";
+"View plans" = "View plans";
+"Showing top %lld changed files" = "Showing top %lld changed files";
+"Copy path" = "Copy path";
+"Ask agent about this file" = "Ask agent about this file";
+"Diff truncated" = "Diff truncated";
+"Loading diff…" = "Loading diff…";
+"Diff unavailable" = "Diff unavailable";
+"Binary file" = "Binary file";
+"Diff preview is not available for binary files." = "Diff preview is not available for binary files.";
+"No textual diff" = "No textual diff";
+"No line changes to display for this file." = "No line changes to display for this file.";
+"Clean" = "Clean";
+"Hide request" = "Hide request";
+"Collapse Git details" = "Collapse Git details";
+"Refresh workspace changes" = "Refresh workspace changes";
+"Wrap lines" = "Wrap lines";
+"Disable line wrapping" = "Disable line wrapping";
+"Could not load workspace changes" = "Could not load workspace changes";
