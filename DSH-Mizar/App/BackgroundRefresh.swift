@@ -145,17 +145,25 @@ final class BackgroundRefresh {
     /// that never runs.
     func register() {
         guard !registered else { return }
+        // The system invokes the launch handler on BGTaskScheduler's own queue.
+        // On iOS 27 that is true even though `using:` is `nil`: the handler ran
+        // on `com.apple.BGTaskScheduler (…)` and `MainActor.assumeIsolated`
+        // trapped the process with SIGTRAP (device crash 2026-12-20 21:57,
+        // iOS 27.3). The closure must therefore be a plain `@Sendable` closure,
+        // which does not inherit this class's main-actor isolation, and hop
+        // before it touches the main-actor model. `BGTask` travels in an
+        // unchecked-Sendable box because the SDK does not mark it Sendable.
+        let launch: @Sendable (BGTask) -> Void = { [weak self] task in
+            let box = BackgroundTaskBox(task: task)
+            Task { @MainActor in
+                self?.handle(box.task)
+            }
+        }
         registered = BGTaskScheduler.shared.register(
             forTaskWithIdentifier: Self.refreshIdentifier,
             using: nil,
-        ) { [weak self] task in
-            // The launch handler is called on the main queue because `using:` is
-            // `nil`. Asserted rather than hopped: a `BGTask` may not be sent to
-            // another isolation domain, and hopping would have to carry it.
-            MainActor.assumeIsolated {
-                self?.handle(task)
-            }
-        }
+            launchHandler: launch,
+        )
         log.add(
             .app,
             registered
@@ -375,7 +383,10 @@ final class BackgroundRefresh {
                 completion.finish(success: !Task.isCancelled)
             }
         }
-        task.expirationHandler = { [weak self] in
+        // `@Sendable` for the same reason as the launch handler above: the
+        // system calls this from its own queue, so it must not inherit the main
+        // actor's isolation. It reports completion synchronously on that queue.
+        let expire: @Sendable () -> Void = { [weak self] in
             // Completed here, synchronously, and before the log. The handler is
             // the deadline: the app has seconds from this call to report, and
             // waiting for the work to notice its cancellation is what turns an
@@ -393,6 +404,7 @@ final class BackgroundRefresh {
                 )
             }
         }
+        task.expirationHandler = expire
     }
 
     // MARK: - The assertion
@@ -457,6 +469,14 @@ final class BackgroundRefresh {
 }
 
 // MARK: - Reporting the system's task
+
+/// Carries the system's `BGTask` across the hop from BGTaskScheduler's queue to
+/// the main actor. The scheduler hands the task to this app once; the handler
+/// owns it until completion is reported, so the transfer does not leave a
+/// second owner behind.
+private struct BackgroundTaskBox: @unchecked Sendable {
+    let task: BGTask
+}
 
 /// Reports one `BGTask`'s completion exactly once.
 ///
