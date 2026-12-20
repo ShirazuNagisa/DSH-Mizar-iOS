@@ -664,7 +664,7 @@ final class AppModel {
     /// and session index are keyed by. The UI's GUI/CLI rows need one more
     /// bit: GUI transcripts (`source` is `claude_desktop` / `codex_desktop`)
     /// and CLI conversations are different destinations under one engine.
-    /// DSH, OpenCode and Grok have no split, so their value is always `nil`.
+    /// DSH, OpenCode, Grok and Antigravity have no split, so their value is always `nil`.
     private(set) var surfaceScope: AgentSurface?
 
     /// What the computer last said about each agent's bridge.
@@ -6891,7 +6891,7 @@ final class AppModel {
         return host.engineChoices.compactMap(AgentEngine.init(rawValue:))
     }
 
-    /// The seven destinations the picker draws.
+    /// The eight destinations the picker draws.
     ///
     /// Deliberately independent of ``engineChoices``: a destination that is not
     /// installed still has a page, and the disabled state belongs on the row,

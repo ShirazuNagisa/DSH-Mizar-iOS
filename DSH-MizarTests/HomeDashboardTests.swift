@@ -173,6 +173,7 @@ struct HomeDashboardTests {
         #expect(HomeSessionMark.engine(sessionId: "codex:abc", fallback: .dsh) == .codex)
         #expect(HomeSessionMark.engine(sessionId: "opencode:abc", fallback: .dsh) == .opencode)
         #expect(HomeSessionMark.engine(sessionId: "grok:abc", fallback: .dsh) == .grok)
+        #expect(HomeSessionMark.engine(sessionId: "antigravity:abc", fallback: .dsh) == .antigravity)
         #expect(HomeSessionMark.engine(sessionId: "dsh:abc", fallback: .claude) == .dsh)
         #expect(HomeSessionMark.engine(sessionId: "plain", fallback: .grok) == .grok)
         #expect(HomeSessionMark.engine(sessionId: ":abc", fallback: .dsh) == .dsh)

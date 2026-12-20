@@ -150,9 +150,9 @@ private extension SessionGoal {
 enum SessionGoalPlanAvailability {
     /// Whether this session is served by a desktop engine with plans.
     ///
-    /// DSH has first-class goals and todos. OpenCode and Grok have no goal
-    /// object, but their todo lists are projected as a plan. Claude Code and
-    /// Codex have no plan projection, so the row stays off for them.
+    /// DSH has first-class goals and todos. OpenCode, Grok and Antigravity have
+    /// no goal object, but their todo lists are projected as a plan. Claude Code
+    /// and Codex have no plan projection, so the row stays off for them.
     static func isDesktopAgent(
         sessionId: String,
         isLocalAgent: Bool,
@@ -162,9 +162,9 @@ enum SessionGoalPlanAvailability {
         guard !isLocalAgent, hasDesktop else { return false }
         if let colon = sessionId.firstIndex(of: ":"),
            let engine = AgentEngine(rawValue: String(sessionId[..<colon])) {
-            return engine == .dsh || engine == .opencode || engine == .grok
+            return engine == .dsh || engine == .opencode || engine == .grok || engine == .antigravity
         }
         return engineScope == nil || engineScope == .dsh || engineScope == .opencode
-            || engineScope == .grok
+            || engineScope == .grok || engineScope == .antigravity
     }
 }

@@ -531,7 +531,7 @@ struct AgentNotificationPreferencesTests {
     @Test("starts with every agent enabled")
     func defaultsAreOn() {
         let preferences = AgentNotificationPreferences()
-        for engine in ["claude", "codex", "opencode", "grok", "dsh", "future-agent"] {
+        for engine in ["claude", "codex", "opencode", "grok", "antigravity", "dsh", "future-agent"] {
             #expect(preferences.isEnabled(for: engine))
         }
         #expect(preferences == .allEnabled)
@@ -579,6 +579,7 @@ struct AgentNotificationPreferencesTests {
         #expect(AgentNotificationPreferences.extractEngine(sessionId: "codex:s1", explicitEngine: nil) == "codex")
         #expect(AgentNotificationPreferences.extractEngine(sessionId: "opencode:abc", explicitEngine: "") == "opencode")
         #expect(AgentNotificationPreferences.extractEngine(sessionId: "grok:1", explicitEngine: "  ") == "grok")
+        #expect(AgentNotificationPreferences.extractEngine(sessionId: "antigravity:1", explicitEngine: nil) == "antigravity")
         #expect(AgentNotificationPreferences.extractEngine(sessionId: "claude:xyz", explicitEngine: "dsh") == "dsh")
         #expect(AgentNotificationPreferences.extractEngine(sessionId: "dsh:s1", explicitEngine: nil) == "dsh")
         // Unknown prefix and no colon both fall back to the host default.

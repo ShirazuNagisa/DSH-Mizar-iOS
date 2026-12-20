@@ -2,9 +2,10 @@
 //  AgentTargetTests.swift
 //  DSH-MizarTests
 //
-//  The phone's Agent picker has seven destinations: DSH, CC GUI, CC CLI,
-//  Codex GUI, Codex CLI, OpenCode and Grok. The host scopes by engine, so the
-//  GUI/CLI bit is the phone's own filter over `SessionRow.source`.
+//  The phone's Agent picker has eight destinations: DSH, CC GUI, CC CLI,
+//  Codex GUI, Codex CLI, OpenCode, Grok and Antigravity CLI. The host scopes
+//  by engine, so the GUI/CLI bit is the phone's own filter over
+//  `SessionRow.source`.
 //
 
 import Foundation
@@ -14,18 +15,23 @@ import Testing
 
 @MainActor
 struct AgentTargetTests {
-    @Test func thePickerHasSevenDestinationsInOrder() {
+    @Test func thePickerHasEightDestinationsInOrder() {
         #expect(AgentTarget.all.map(\.title) == [
             "DSH", "CC GUI", "CC CLI", "Codex GUI", "Codex CLI", "OpenCode", "Grok",
+            "Antigravity CLI",
         ])
         #expect(AgentTarget.all.map(\.id) == [
             "dsh", "claude-gui", "claude-cli", "codex-gui", "codex-cli", "opencode", "grok",
+            "antigravity",
         ])
-        #expect(AgentTarget.all.count == 7)
+        #expect(AgentTarget.all.count == 8)
     }
 
-    @Test func dshOpenCodeAndGrokAreEnginesWithNoSurface() {
-        #expect(AgentTarget.all.filter { $0.surface == nil }.map(\.engine) == [.dsh, .opencode, .grok])
+    @Test func dshOpenCodeGrokAndAntigravityAreEnginesWithNoSurface() {
+        #expect(
+            AgentTarget.all.filter { $0.surface == nil }.map(\.engine)
+                == [.dsh, .opencode, .grok, .antigravity]
+        )
     }
 
     @Test func openCodeHasNoSurfaceAndIsAKnownAgentPrefix() {
@@ -40,8 +46,14 @@ struct AgentTargetTests {
         #expect(AgentEngine.codex.hasSurfaces)
         #expect(WorkspaceCatalog.knownAgents.contains("opencode"))
         #expect(WorkspaceCatalog.knownAgents.contains("grok"))
+        #expect(WorkspaceCatalog.knownAgents.contains("antigravity"))
         #expect(!AgentEngine.grok.hasSurfaces)
         #expect(AgentEngine.grok.wireName == "grok")
+        #expect(!AgentEngine.antigravity.hasSurfaces)
+        #expect(AgentEngine.antigravity.wireName == "antigravity")
+        #expect(AgentEngine.antigravity.title == "Antigravity CLI")
+        #expect(AgentEngine.antigravity.shortTitle == "AGY CLI")
+        #expect(AgentTarget(engine: .antigravity, surface: nil).shortTitle == "AGY CLI")
         let session = SessionRow(
             sessionId: "opencode:s1", updatedAt: 1, running: false, blank: false,
             agentAvailable: true, cwd: "/tmp",
@@ -49,8 +61,8 @@ struct AgentTargetTests {
         #expect(session.namedEngine == "opencode")
     }
 
-    @Test func sixTargetsAreMarkedExperimental() {
-        #expect(AgentTarget.all.filter(\.isExperimental).count == 6)
+    @Test func sevenTargetsAreMarkedExperimental() {
+        #expect(AgentTarget.all.filter(\.isExperimental).count == 7)
         #expect(AgentTarget.all.first?.isExperimental == false)
         let gui = AgentTarget(engine: .claude, surface: .gui)
         #expect(gui.experimentalTitle.contains(gui.experimentalSuffix))
@@ -58,6 +70,9 @@ struct AgentTargetTests {
         let opencode = AgentTarget(engine: .opencode, surface: nil)
         #expect(opencode.experimentalTitle.hasPrefix("OpenCode"))
         #expect(opencode.experimentalTitle.contains(opencode.experimentalSuffix))
+        let antigravity = AgentTarget(engine: .antigravity, surface: nil)
+        #expect(antigravity.experimentalTitle.hasPrefix("Antigravity CLI"))
+        #expect(antigravity.experimentalTitle.contains(antigravity.experimentalSuffix))
     }
 
     @Test func sourceDecodesFromTheHostRow() throws {

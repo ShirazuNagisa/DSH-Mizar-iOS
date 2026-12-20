@@ -87,11 +87,13 @@ struct SessionGoalPlanTests {
         // No prefix: the scope decides, and no scope means DSH.
         #expect(available(sessionId: "session-1", engineScope: nil) == true)
         #expect(available(sessionId: "session-1", engineScope: .claude) == false)
-        // OpenCode and Grok have no goal object, but their todo plans use the same row.
+        // OpenCode, Grok and Antigravity have no goal object, but their todo plans use the same row.
         #expect(available(sessionId: "opencode:session-1", engineScope: nil) == true)
         #expect(available(sessionId: "session-1", engineScope: .opencode) == true)
         #expect(available(sessionId: "grok:session-1", engineScope: nil) == true)
         #expect(available(sessionId: "session-1", engineScope: .grok) == true)
+        #expect(available(sessionId: "antigravity:session-1", engineScope: nil) == true)
+        #expect(available(sessionId: "session-1", engineScope: .antigravity) == true)
     }
 
     // MARK: - Plan counts

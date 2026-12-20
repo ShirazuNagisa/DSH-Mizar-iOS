@@ -25,6 +25,7 @@ enum AgentEngine: String, CaseIterable, Sendable, Identifiable {
     case codex
     case opencode
     case grok
+    case antigravity
 
     var id: String { rawValue }
 
@@ -44,6 +45,7 @@ enum AgentEngine: String, CaseIterable, Sendable, Identifiable {
         case .codex: return "Codex"
         case .opencode: return "OpenCode"
         case .grok: return "Grok"
+        case .antigravity: return "Antigravity CLI"
         }
     }
 
@@ -60,6 +62,8 @@ enum AgentEngine: String, CaseIterable, Sendable, Identifiable {
             String(localized: "OpenCode sessions on this computer")
         case .grok:
             String(localized: "Grok Build conversations on this computer")
+        case .antigravity:
+            String(localized: "Antigravity CLI conversations on this computer")
         }
     }
 
@@ -74,6 +78,7 @@ enum AgentEngine: String, CaseIterable, Sendable, Identifiable {
         case .codex: return "Codex"
         case .opencode: return "OpenCode"
         case .grok: return "Grok"
+        case .antigravity: return "AGY CLI"
         }
     }
 
@@ -81,14 +86,14 @@ enum AgentEngine: String, CaseIterable, Sendable, Identifiable {
     ///
     /// Claude Code and Codex each write GUI transcripts and CLI conversations,
     /// so the picker offers both and the list filters on `SessionRow.source`.
-    /// DSH, OpenCode and Grok have one surface; their target carries no surface
+    /// DSH, OpenCode, Grok and Antigravity have one surface; their target carries no surface
     /// at all, and the selection must not invent one. This is the capability
     /// that tells the two shapes apart -- not "is DSH", which used to stand in
     /// for it and would have given OpenCode a GUI/CLI split it does not have.
     var hasSurfaces: Bool {
         switch self {
         case .claude, .codex: return true
-        case .dsh, .opencode, .grok: return false
+        case .dsh, .opencode, .grok, .antigravity: return false
         }
     }
 }
@@ -124,6 +129,7 @@ struct AgentTarget: Hashable, Identifiable, Sendable {
         case (.codex, nil): return "Codex"
         case (.opencode, _): return "OpenCode"
         case (.grok, _): return "Grok"
+        case (.antigravity, _): return "Antigravity CLI"
         }
     }
 
@@ -148,6 +154,8 @@ struct AgentTarget: Hashable, Identifiable, Sendable {
             return String(localized: "OpenCode sessions on this computer")
         case (.grok, _):
             return String(localized: "Grok Build conversations on this computer")
+        case (.antigravity, _):
+            return String(localized: "Antigravity CLI conversations on this computer")
         }
     }
 
@@ -174,6 +182,7 @@ struct AgentTarget: Hashable, Identifiable, Sendable {
         case (.codex, nil): return "Codex"
         case (.opencode, _): return "OpenCode"
         case (.grok, _): return "Grok"
+        case (.antigravity, _): return "AGY CLI"
         }
     }
 
@@ -182,7 +191,7 @@ struct AgentTarget: Hashable, Identifiable, Sendable {
         isExperimental ? "\(shortTitle) \(experimentalSuffix)" : shortTitle
     }
 
-    /// The seven destinations, always in the same order.
+    /// The eight destinations, always in the same order.
     static let all: [AgentTarget] = [
         AgentTarget(engine: .dsh, surface: nil),
         AgentTarget(engine: .claude, surface: .gui),
@@ -191,5 +200,6 @@ struct AgentTarget: Hashable, Identifiable, Sendable {
         AgentTarget(engine: .codex, surface: .cli),
         AgentTarget(engine: .opencode, surface: nil),
         AgentTarget(engine: .grok, surface: nil),
+        AgentTarget(engine: .antigravity, surface: nil),
     ]
 }

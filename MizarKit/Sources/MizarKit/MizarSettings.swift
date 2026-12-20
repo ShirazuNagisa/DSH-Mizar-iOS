@@ -352,7 +352,7 @@ public struct AgentNotificationPreferences: Equatable, Sendable, Codable, Hashab
                 let prefix = trimmed[..<colon]
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                     .lowercased()
-                if ["claude", "codex", "opencode", "grok", "dsh"].contains(prefix) {
+                if ["claude", "codex", "opencode", "grok", "antigravity", "dsh"].contains(prefix) {
                     return prefix
                 }
             }

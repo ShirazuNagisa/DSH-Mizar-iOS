@@ -69,7 +69,7 @@ struct HostEnginePresenceTests {
 
     @Test("engine_status decodes every engine and the legacy id spelling")
     func decodesEveryEngineAndLegacyID() throws {
-        for id in ["dsh", "claude", "codex", "opencode", "grok"] {
+        for id in ["dsh", "claude", "codex", "opencode", "grok", "antigravity"] {
             let current = try sessionStatus(
                 id: id,
                 key: "engine",

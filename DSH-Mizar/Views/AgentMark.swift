@@ -8,8 +8,9 @@
 //  and the colour is decided here. DSH is DeepSeek's whale, Claude is the
 //  sunburst, and Codex is OpenAI's knot -- the mark Codex ships with. OpenCode
 //  is the tall squared O from its brand mark. Grok is the black-hole ring cut
-//  by a slash. A mark is per engine, not per surface: CC GUI and CC CLI are
-//  both Claude, and the name beside the mark says which.
+//  by a slash. Antigravity is the rising-apex chevron over its levitating base.
+//  A mark is per engine, not per surface: CC GUI and CC CLI are both Claude,
+//  and the name beside the mark says which.
 //
 
 import SwiftUI
@@ -40,6 +41,7 @@ extension AgentEngine {
         case .codex: return "AgentMarkCodex"
         case .opencode: return "AgentMarkOpenCode"
         case .grok: return "AgentMarkGrok"
+        case .antigravity: return "AgentMarkAntigravity"
         }
     }
 
@@ -50,7 +52,8 @@ extension AgentEngine {
     /// of coloured ones, so Codex takes the blue-to-violet of its app icon.
     /// OpenCode's squared O and Grok's ring are monochrome brand marks: the
     /// dark ink on a light row, white on a dark row, so the silhouette stays
-    /// the brand's and still reads on Liquid Glass.
+    /// the brand's and still reads on Liquid Glass. Antigravity takes a crisp
+    /// cyan-cobalt gradient, distinct from every other mark in the picker.
     var markStyle: AnyShapeStyle {
         switch self {
         case .dsh:
@@ -61,6 +64,17 @@ extension AgentEngine {
             Self.monochromeMark(light: UIColor(red: 33 / 255, green: 30 / 255, blue: 30 / 255, alpha: 1))
         case .grok:
             Self.monochromeMark(light: .black)
+        case .antigravity:
+            AnyShapeStyle(
+                LinearGradient(
+                    colors: [
+                        Color(red: 56 / 255, green: 144 / 255, blue: 255 / 255),
+                        Color(red: 20 / 255, green: 200 / 255, blue: 225 / 255),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing,
+                ),
+            )
         case .codex:
             AnyShapeStyle(
                 LinearGradient(

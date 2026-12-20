@@ -23,6 +23,7 @@ struct AgentMarkRenderingTests {
             "AgentMarkCodex",
             "AgentMarkOpenCode",
             "AgentMarkGrok",
+            "AgentMarkAntigravity",
         ])
     }
 
@@ -34,6 +35,10 @@ struct AgentMarkRenderingTests {
         #expect(AgentTarget(engine: .dsh, surface: nil).engine.markAssetName == "AgentMarkDSH")
         #expect(AgentTarget(engine: .opencode, surface: nil).engine.markAssetName == "AgentMarkOpenCode")
         #expect(AgentTarget(engine: .grok, surface: nil).engine.markAssetName == "AgentMarkGrok")
+        #expect(
+            AgentTarget(engine: .antigravity, surface: nil).engine.markAssetName
+                == "AgentMarkAntigravity"
+        )
     }
 
     @Test(arguments: AgentEngine.allCases)
