@@ -116,6 +116,285 @@ enum SessionTopDockReducer {
     }
 }
 
+/// The spring each top dock transition uses. Shared by the dock's fallback
+/// `.animation` and by `SessionDetailView`'s explicit `withMizarAnimation`, so
+/// both paths answer with the exact same motion.
+enum SessionTopDockAnimation {
+    static func pick(
+        from: SessionTopDockPresentation,
+        to: SessionTopDockPresentation,
+    ) -> Animation {
+        guard from != to else { return .mizarDockExpand }
+        switch to {
+        case .collapsed:
+            return .mizarDockCollapse
+        case .expanded:
+            return .mizarDockCardExpand
+        case .peek:
+            if case .expanded = from {
+                return .mizarDockCollapse
+            }
+            return .mizarDockExpand
+        }
+    }
+}
+
+// MARK: - Dock geometry
+
+/// The measured rectangle of the interactive dock content.
+///
+/// A plain reference box rather than `@State`: a layout pass writing a new
+/// frame into it must never invalidate the dock's body in the middle of a
+/// 120Hz spring.
+@MainActor
+final class TopDockRectBox {
+    var rect: CGRect = .zero
+}
+
+/// One pill that morphs between a 36pt circular orb and its peek capsule
+/// without swapping view identity.
+///
+/// Subview 0 is the icon (kept at `iconWidth`), subview 1 is the single-line
+/// detail. The detail is always measured against the final available width,
+/// never the shrinking animated bounds, so its text never wraps or truncates
+/// mid-flight; the capsule's clip reveals it as the width opens.
+struct TopDockMorphPillLayout: Layout {
+    var progress: CGFloat
+    var maxExpandedWidth: CGFloat = .infinity
+    var collapsedSize: CGFloat = 36
+    var iconWidth: CGFloat = 18
+    var leadingInset: CGFloat = 10
+    var gap: CGFloat = 5
+    var trailingInset: CGFloat = 11
+
+    private func detailMetrics(
+        maxWidth: CGFloat,
+        subviews: Subviews,
+    ) -> (maxDetailWidth: CGFloat, detailWidth: CGFloat) {
+        let maxDetailWidth = max(0, maxWidth - leadingInset - iconWidth - gap - trailingInset)
+        guard subviews.count > 1 else { return (maxDetailWidth, 0) }
+        let measured = subviews[1].sizeThatFits(
+            ProposedViewSize(width: maxDetailWidth, height: collapsedSize),
+        )
+        return (maxDetailWidth, min(measured.width, maxDetailWidth))
+    }
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout (),
+    ) -> CGSize {
+        let maxWidth = min(proposal.width ?? .infinity, maxExpandedWidth)
+        let metrics = detailMetrics(maxWidth: maxWidth, subviews: subviews)
+        let expandedWidth = min(
+            maxWidth,
+            max(collapsedSize, leadingInset + iconWidth + gap + metrics.detailWidth + trailingInset),
+        )
+        let p = max(0, progress)
+        let width = min(
+            maxWidth,
+            max(collapsedSize, collapsedSize + (expandedWidth - collapsedSize) * p),
+        )
+        return CGSize(width: width, height: collapsedSize)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout (),
+    ) {
+        // Never cap the detail against the shrunken animated bounds: the
+        // capsule's clip reveals it, so its text stays at its final single-line
+        // width on every frame of the spring.
+        let detailLayoutMaxWidth: CGFloat = maxExpandedWidth.isFinite ? maxExpandedWidth : .infinity
+        let metrics = detailMetrics(maxWidth: detailLayoutMaxWidth, subviews: subviews)
+        let visual = min(max(progress, 0), 1)
+
+        let collapsedIconX = (collapsedSize - iconWidth) / 2
+        let iconX = collapsedIconX + (leadingInset - collapsedIconX) * visual
+        let collapsedDetailX = leadingInset + iconWidth * 0.45
+        let expandedDetailX = leadingInset + iconWidth + gap
+        let detailX = collapsedDetailX + (expandedDetailX - collapsedDetailX) * visual
+
+        if subviews.count > 0 {
+            subviews[0].place(
+                at: CGPoint(x: bounds.minX + iconX, y: bounds.midY),
+                anchor: .leading,
+                proposal: ProposedViewSize(width: iconWidth, height: collapsedSize),
+            )
+        }
+        if subviews.count > 1 {
+            subviews[1].place(
+                at: CGPoint(x: bounds.minX + detailX, y: bounds.midY),
+                anchor: .leading,
+                proposal: ProposedViewSize(
+                    width: metrics.detailWidth,
+                    height: collapsedSize,
+                ),
+            )
+        }
+    }
+}
+
+/// Lays the orb pills left to right in their tight cluster, letting one wide
+/// peek capsule push its siblings symmetrically on every animation frame.
+struct TopDockOrbRowLayout: Layout {
+    var spacing: CGFloat = 8
+    var orbSize: CGFloat = 36
+
+    private func measuredWidths(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+    ) -> [CGFloat] {
+        let count = subviews.count
+        let maxPillWidth: CGFloat = if let width = proposal.width, width.isFinite {
+            max(
+                orbSize,
+                width - CGFloat(max(0, count - 1)) * (orbSize + spacing),
+            )
+        } else {
+            .infinity
+        }
+        return subviews.map { subview in
+            subview.sizeThatFits(
+                ProposedViewSize(width: maxPillWidth, height: orbSize),
+            ).width
+        }
+    }
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout (),
+    ) -> CGSize {
+        let widths = measuredWidths(proposal: proposal, subviews: subviews)
+        let totalWidth = widths.reduce(0, +)
+            + CGFloat(max(0, subviews.count - 1)) * spacing
+        return CGSize(width: totalWidth, height: orbSize)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout (),
+    ) {
+        let widths = measuredWidths(proposal: proposal, subviews: subviews)
+        var x = bounds.minX
+        for (index, subview) in subviews.enumerated() {
+            let width = max(widths[index], 0)
+            subview.place(
+                at: CGPoint(x: x, y: bounds.minY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: width, height: orbSize),
+            )
+            x += width + spacing
+        }
+    }
+}
+
+/// The persistent single-identity orb / peek capsule.
+///
+/// `progress` is unclamped so the spring can overshoot gently; the visual
+/// reveal clamps to 0...1. Icon and detail are placed by
+/// ``TopDockMorphPillLayout`` while the detail fades, scales and unblurs as
+/// the capsule opens — and reverses cleanly before the text meets the edge.
+struct TopDockMorphPill<Icon: View, Detail: View>: View, Animatable {
+    var progress: CGFloat
+    let isPeeking: Bool
+    let reduceMotion: Bool
+    let maxExpandedWidth: CGFloat
+    let glassID: String?
+    let glassNamespace: Namespace.ID?
+    let icon: (CGFloat) -> Icon
+    let detail: () -> Detail
+    let badge: ((CGFloat) -> AnyView)?
+
+    init(
+        progress: CGFloat,
+        isPeeking: Bool,
+        reduceMotion: Bool,
+        maxExpandedWidth: CGFloat = .infinity,
+        glassID: String? = nil,
+        glassNamespace: Namespace.ID? = nil,
+        badge: ((CGFloat) -> AnyView)? = nil,
+        @ViewBuilder icon: @escaping (CGFloat) -> Icon,
+        @ViewBuilder detail: @escaping () -> Detail,
+    ) {
+        self.progress = progress
+        self.isPeeking = isPeeking
+        self.reduceMotion = reduceMotion
+        self.maxExpandedWidth = maxExpandedWidth
+        self.glassID = glassID
+        self.glassNamespace = glassNamespace
+        self.icon = icon
+        self.detail = detail
+        self.badge = badge
+    }
+
+    nonisolated var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    var body: some View {
+        let visual = min(max(progress, 0), 1)
+        let detailOpacity = min(max((visual - 0.10) / 0.55, 0), 1)
+        let detailScale = reduceMotion ? 1.0 : (0.92 + 0.08 * visual)
+        let detailBlur = reduceMotion ? 0 : (1 - visual) * 1.8
+        glassPill(
+            visual: visual,
+            detailOpacity: detailOpacity,
+            detailScale: detailScale,
+            detailBlur: detailBlur,
+        )
+    }
+
+    @ViewBuilder
+    private func glassPill(
+        visual: CGFloat,
+        detailOpacity: Double,
+        detailScale: CGFloat,
+        detailBlur: CGFloat,
+    ) -> some View {
+        let pill = TopDockMorphPillLayout(
+            progress: progress,
+            maxExpandedWidth: maxExpandedWidth,
+        ) {
+            icon(visual)
+            detail()
+                .opacity(detailOpacity)
+                .scaleEffect(detailScale, anchor: .leading)
+                .blur(radius: detailBlur)
+                .allowsHitTesting(isPeeking)
+                .accessibilityHidden(!isPeeking)
+        }
+        .frame(height: 36)
+        .clipShape(Capsule())
+        .contentShape(.capsule)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        if let badge {
+            if let glassID, let glassNamespace {
+                pill
+                    .glassEffectID(glassID, in: glassNamespace)
+                    .glassEffectTransition(.matchedGeometry)
+                    .overlay(alignment: .topTrailing) { badge(visual) }
+            } else {
+                pill.overlay(alignment: .topTrailing) { badge(visual) }
+            }
+        } else {
+            if let glassID, let glassNamespace {
+                pill
+                    .glassEffectID(glassID, in: glassNamespace)
+                    .glassEffectTransition(.matchedGeometry)
+            } else {
+                pill
+            }
+        }
+    }
+}
+
 // MARK: - Transient notice
 
 /// A momentary line directly under the orb row: a receipt, an on-device note or
@@ -259,6 +538,7 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
     var transientNotice: SessionTopTransientNotice? = nil
     let presentation: SessionTopDockPresentation
     var maxCardHeight: CGFloat = 420
+    var maxGitCardHeight: CGFloat = 620
     var onTapOrb: (SessionTopOrbKind) -> Void = { _ in }
     var onDismiss: () -> Void = {}
     var onCancelGoalEdit: () -> Void = {}
@@ -276,7 +556,9 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
 
     @Namespace private var dockGlass
     @DrawersStill private var drawersStill
-    @State private var interactiveRect: CGRect = .zero
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var interactiveRectBox = TopDockRectBox()
+    @State private var dockContainerWidth: CGFloat = 0
 
     init(
         goal: SessionGoal? = nil,
@@ -292,6 +574,7 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         transientNotice: SessionTopTransientNotice? = nil,
         presentation: SessionTopDockPresentation = .collapsed,
         maxCardHeight: CGFloat = 420,
+        maxGitCardHeight: CGFloat = 620,
         onTapOrb: @escaping (SessionTopOrbKind) -> Void = { _ in },
         onDismiss: @escaping () -> Void = {},
         onCancelGoalEdit: @escaping () -> Void = {},
@@ -320,6 +603,7 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         self.transientNotice = transientNotice
         self.presentation = presentation
         self.maxCardHeight = maxCardHeight
+        self.maxGitCardHeight = maxGitCardHeight
         self.onTapOrb = onTapOrb
         self.onDismiss = onDismiss
         self.onCancelGoalEdit = onCancelGoalEdit
@@ -352,6 +636,27 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         return presentation
     }
 
+    private var maxExpandedPillWidth: CGFloat {
+        dockContainerWidth > 0
+            ? max(36, dockContainerWidth - CGFloat(max(0, visibleKinds.count - 1)) * 44)
+            : .infinity
+    }
+
+    static func animation(
+        from: SessionTopDockPresentation,
+        to: SessionTopDockPresentation,
+    ) -> Animation {
+        SessionTopDockAnimation.pick(from: from, to: to)
+    }
+
+    private func dockAnimation(for effective: SessionTopDockPresentation) -> Animation {
+        switch effective {
+        case .collapsed: .mizarDockCollapse
+        case .peek: .mizarDockExpand
+        case .expanded: .mizarDockCardExpand
+        }
+    }
+
     var body: some View {
         let effective = effectivePresentation
         VStack(spacing: 8) {
@@ -373,16 +678,24 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         .coordinateSpace(.named("session.topDock"))
         .background {
             OutsideWindowTouchObserver(
-                excludedLocalRectProvider: { interactiveRect },
+                excludedLocalRectProvider: { interactiveRectBox.rect },
                 isActive: effective != .collapsed,
                 onOutsideTouch: onDismiss,
             )
         }
         .frame(maxWidth: .infinity, alignment: .center)
-        .animation(
-            Motion.pick(effective == .collapsed ? .mizarMorphOut : .mizarMorphIn),
-            value: presentation,
-        )
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { newWidth in
+            if abs(newWidth - dockContainerWidth) > 0.5 {
+                dockContainerWidth = newWidth
+            }
+        }
+        .transaction(value: effective) { transaction in
+            if !transaction.disablesAnimations, transaction.animation == nil {
+                transaction.animation = Motion.pick(dockAnimation(for: effective))
+            }
+        }
         .animation(.spring(duration: 0.32, bounce: 0.08), value: transientNotice)
         .mizarFeedback(.impact(flexibility: .soft), trigger: presentation)
         .accessibilityAction(.escape) { onDismiss() }
@@ -391,143 +704,367 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
 
     @ViewBuilder
     private func activeContent(_ effective: SessionTopDockPresentation) -> some View {
-        if case .expanded(let kind) = effective {
-            expandedSlot(kind)
-                .onGeometryChange(for: CGRect.self) { proxy in
-                    proxy.frame(in: .named("session.topDock"))
-                } action: { interactiveRect = $0 }
-        } else {
-            orbRow(effective)
+        ZStack(alignment: .top) {
+            if !effective.isExpanded {
+                orbRow(effective)
+                    .transition(.scale(scale: 0.85, anchor: .top).combined(with: .opacity))
+            }
+            if case .expanded(let kind) = effective {
+                expandedSlot(kind)
+                    .zIndex(2)
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .named("session.topDock"))
+                    } action: { interactiveRectBox.rect = $0 }
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .top)
     }
 
-    // MARK: Orbs
+    // MARK: Orbs and peek capsules
 
     private func orbRow(_ effective: SessionTopDockPresentation) -> some View {
-        HStack(spacing: 8) {
+        TopDockOrbRowLayout(spacing: 8) {
             ForEach(visibleKinds) { kind in
-                if effective == .peek(kind) {
-                    peekSlot(kind)
-                } else {
-                    orbSlot(kind)
-                }
+                orbPill(kind, isPeeking: effective == .peek(kind))
             }
         }
         .onGeometryChange(for: CGRect.self) { proxy in
             proxy.frame(in: .named("session.topDock"))
-        } action: { interactiveRect = $0 }
+        } action: { interactiveRectBox.rect = $0 }
         .frame(maxWidth: .infinity, alignment: .center)
     }
 
     @ViewBuilder
-    private func orbSlot(_ kind: SessionTopOrbKind) -> some View {
-        switch kind {
-        case .interactions: interactionsOrb
-        case .goal: goalOrb
-        case .plan: planOrb
-        case .git: gitOrb
+    private func orbPill(_ kind: SessionTopOrbKind, isPeeking: Bool) -> some View {
+        if kind == .goal && isEditingGoal {
+            editingGoalPill(isPeeking: isPeeking)
+        } else {
+            Button {
+                onTapOrb(kind)
+            } label: {
+                pillContent(kind, isPeeking: isPeeking)
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(pillAccessibilityLabel(kind)))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityIdentifier(pillIdentifier(kind, isPeeking: isPeeking))
         }
     }
 
-    private func orbButton<Label: View>(
+    private func pillContent(
         _ kind: SessionTopOrbKind,
-        identifier: String,
-        @ViewBuilder label: () -> Label,
+        isPeeking: Bool,
     ) -> some View {
-        Button {
-            onTapOrb(kind)
-        } label: {
-            label()
-                .frame(width: 36, height: 36)
-                .contentShape(.circle)
+        let badge: ((CGFloat) -> AnyView)? = kind == .interactions
+            ? { visual in AnyView(interactionsBadge(visual: visual)) }
+            : nil
+        return TopDockMorphPill(
+            progress: isPeeking ? 1 : 0,
+            isPeeking: isPeeking,
+            reduceMotion: reduceMotion,
+            maxExpandedWidth: maxExpandedPillWidth,
+            glassID: kind.glassID,
+            glassNamespace: dockGlass,
+            badge: badge,
+        ) { visual in
+            orbIcon(kind, isPeeking: isPeeking, visual: visual)
+        } detail: {
+            orbDetail(kind, isPeeking: isPeeking)
         }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .circle)
-        .glassEffectID(kind.glassID, in: dockGlass)
-        .glassEffectTransition(.matchedGeometry)
-        .accessibilityIdentifier(identifier)
     }
 
-    private var interactionsOrb: some View {
-        orbButton(.interactions, identifier: "session.interactionsChip") {
-            ZStack {
-                Image(systemName: interactionsSymbol)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Theme.waiting)
-                Text(verbatim: "\(min(interactionsCount, 99))")
-                    .font(.caption2.bold().monospacedDigit())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 3)
-                    .frame(minWidth: 15, minHeight: 15)
-                    .background(
-                        interactionsCount > 1 ? Theme.failed : Theme.waiting,
-                        in: Capsule(),
-                    )
-                    .offset(x: 11, y: -11)
-            }
+    @ViewBuilder
+    private func editingGoalPill(isPeeking: Bool) -> some View {
+        let pill = TopDockMorphPill(
+            progress: isPeeking ? 1 : 0,
+            isPeeking: isPeeking,
+            reduceMotion: reduceMotion,
+            maxExpandedWidth: maxExpandedPillWidth,
+            glassID: SessionTopOrbKind.goal.glassID,
+            glassNamespace: dockGlass,
+        ) { visual in
+            orbIcon(.goal, isPeeking: isPeeking, visual: visual)
+        } detail: {
+            orbDetail(.goal, isPeeking: isPeeking)
         }
-        .accessibilityLabel(
-            Text(interactionsCount == 1
-                ? String(localized: "1 request waiting")
-                : String(format: String(localized: "%lld requests waiting"), interactionsCount)),
-        )
+        .accessibilityIdentifier("session.goalChip")
+
+        if isPeeking {
+            pill
+                .overlay {
+                    HStack(spacing: 0) {
+                        Rectangle()
+                            .fill(.clear)
+                            .contentShape(.rect)
+                            .onTapGesture { onTapOrb(.goal) }
+                            .accessibilityHidden(true)
+                        Rectangle()
+                            .fill(.clear)
+                            .frame(width: 46)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .accessibilityAddTraits(.isButton)
+        } else {
+            pill
+                .contentShape(.capsule)
+                .onTapGesture { onTapOrb(.goal) }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text("Editing goal"))
+                .accessibilityAddTraits(.isButton)
+        }
     }
 
-    private var goalOrb: some View {
-        let editing = isEditingGoal
-        let symbol: String = {
-            if editing { return "pencil" }
-            guard let goal else { return "target" }
-            switch goal.phase {
-            case .active: return "target"
-            case .paused: return "pause.circle"
-            case .blocked: return "exclamationmark.triangle"
-            case .complete: return "checkmark.circle"
-            }
-        }()
-        let color: Color = editing ? Theme.accentText : (goal.map(goalPhaseColor) ?? .secondary)
-        return orbButton(.goal, identifier: "session.goalChip") {
-            Image(systemName: symbol)
+    @ViewBuilder
+    private func orbIcon(
+        _ kind: SessionTopOrbKind,
+        isPeeking: Bool,
+        visual: CGFloat,
+    ) -> some View {
+        switch kind {
+        case .interactions:
+            Image(systemName: interactionsSymbol)
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(color)
+                .foregroundStyle(Theme.waiting)
+                .symbolEffect(
+                    .pulse,
+                    options: .repeat(.continuous),
+                    isActive: isPeeking && drawersStill,
+                )
+                .frame(width: 18, height: 36)
+        case .goal:
+            Image(systemName: goalOrbSymbol)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(goalOrbColor)
+                .frame(width: 18, height: 36)
+        case .plan:
+            planOrbIcon(visual: visual)
+        case .git:
+            gitOrbIcon(visual: visual)
         }
     }
 
-    private var planOrb: some View {
+    private var goalOrbSymbol: String {
+        if isEditingGoal { return "pencil" }
+        guard let goal else { return "target" }
+        switch goal.phase {
+        case .active: return "target"
+        case .paused: return "pause.circle"
+        case .blocked: return "exclamationmark.triangle"
+        case .complete: return "checkmark.circle"
+        }
+    }
+
+    private var goalOrbColor: Color {
+        if isEditingGoal { return Theme.accentText }
+        guard let goal else { return .secondary }
+        return goalPhaseColor(goal)
+    }
+
+    private func planOrbIcon(visual: CGFloat) -> some View {
         let progress: CGFloat = {
             guard let plan, !plan.steps.isEmpty else { return 0 }
             return CGFloat(plan.completedCount) / CGFloat(plan.steps.count)
         }()
-        return orbButton(.plan, identifier: "session.planChip") {
-            ZStack {
-                Circle()
-                    .stroke(Color.primary.opacity(0.12), lineWidth: 1.5)
-                Circle()
-                    .trim(from: 0, to: progress)
-                    .stroke(
-                        Theme.accentText,
-                        style: StrokeStyle(lineWidth: 1.5, lineCap: .round),
-                    )
-                    .rotationEffect(.degrees(-90))
-                Image(systemName: "list.bullet.rectangle")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(plan?.hasStepInProgress == true ? Theme.accentText : .secondary)
+        let ornamentOpacity = max(0, 1 - visual * 2.5)
+        let ornamentScale = 1 - 0.35 * min(1, visual * 1.8)
+        return Image(systemName: "list.bullet.rectangle")
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(plan?.hasStepInProgress == true ? Theme.accentText : .secondary)
+            .frame(width: 18, height: 36)
+            .overlay {
+                ZStack {
+                    Circle()
+                        .stroke(Color.primary.opacity(0.12), lineWidth: 1.5)
+                    Circle()
+                        .trim(from: 0, to: progress)
+                        .stroke(
+                            Theme.accentText,
+                            style: StrokeStyle(lineWidth: 1.5, lineCap: .round),
+                        )
+                        .rotationEffect(.degrees(-90))
+                }
+                .frame(width: 30, height: 30)
+                .scaleEffect(ornamentScale)
+                .opacity(ornamentOpacity)
             }
-            .frame(width: 30, height: 30)
+    }
+
+    private func gitOrbIcon(visual: CGFloat) -> some View {
+        let dirty = (workspaceGit?.files ?? 0) > 0
+        let ornamentOpacity = max(0, 1 - visual * 2.5)
+        let ornamentScale = 1 - 0.35 * min(1, visual * 1.8)
+        return Image(systemName: "arrow.triangle.branch")
+            .font(.system(size: 13.5, weight: .semibold))
+            .foregroundStyle(dirty ? Color.primary : Color.secondary)
+            .frame(width: 18, height: 36)
+            .overlay {
+                if let git = workspaceGit, git.files > 0 {
+                    gitIndicator(git)
+                        .offset(x: 7, y: -7)
+                        .scaleEffect(ornamentScale)
+                        .opacity(ornamentOpacity)
+                }
+            }
+    }
+
+    private func interactionsBadge(visual: CGFloat) -> some View {
+        let ornamentOpacity = max(0, 1 - visual * 2.5)
+        let ornamentScale = 1 - 0.35 * min(1, visual * 1.8)
+        return Text(verbatim: "\(min(interactionsCount, 99))")
+            .font(.caption2.bold().monospacedDigit())
+            .foregroundStyle(.white)
+            .padding(.horizontal, 3)
+            .frame(minWidth: 15, minHeight: 15)
+            .background(
+                interactionsCount > 1 ? Theme.failed : Theme.waiting,
+                in: Capsule(),
+            )
+            .offset(x: 2, y: -3)
+            .scaleEffect(ornamentScale)
+            .opacity(ornamentOpacity)
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func orbDetail(
+        _ kind: SessionTopOrbKind,
+        isPeeking: Bool,
+    ) -> some View {
+        switch kind {
+        case .interactions:
+            HStack(spacing: 8) {
+                Text(interactionsCount == 1
+                    ? String(localized: "1 request waiting")
+                    : String(format: String(localized: "%lld requests waiting"), interactionsCount))
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+            }
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+        case .goal:
+            goalOrbDetail(isPeeking: isPeeking)
+        case .plan:
+            HStack(spacing: 8) {
+                Text(formatPlan(plan))
+                    .monospacedDigit()
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.tertiary)
+            }
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+        case .git:
+            gitOrbDetail
         }
     }
 
-    private var gitOrb: some View {
-        let dirty = (workspaceGit?.files ?? 0) > 0
-        return orbButton(.git, identifier: "session.gitChip") {
-            ZStack {
-                Image(systemName: "arrow.triangle.branch")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(dirty ? Color.primary : Color.secondary)
-                if let git = workspaceGit, git.files > 0 {
-                    gitIndicator(git)
-                        .offset(x: 8, y: -8)
+    @ViewBuilder
+    private func goalOrbDetail(isPeeking: Bool) -> some View {
+        if isEditingGoal {
+            HStack(spacing: 8) {
+                Text("Editing goal")
+                Button(action: onCancelGoalEdit) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(.rect)
                 }
+                .buttonStyle(.pressable(scale: 0.88))
+                .accessibilityLabel(Text("Cancel editing"))
+                .accessibilityIdentifier("composer.goalEditing.cancel")
+            }
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+        } else if let goal {
+            HStack(spacing: 8) {
+                Text(goalPhaseLabel(goal))
+                goalElapsedView(goal, isPeeking: isPeeking)
+            }
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private func goalElapsedView(_ goal: SessionGoal, isPeeking: Bool) -> some View {
+        if isPeeking && goal.phase == .active {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                Text(SessionGoalDuration.text(from: goal.createdAt, to: context.date))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            Text(SessionGoalDuration.text(
+                from: goal.createdAt,
+                to: goal.phase == .active ? .now : goal.updatedAt,
+            ))
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private var gitOrbDetail: some View {
+        HStack(spacing: 5) {
+            if let git = workspaceGit, git.files > 0 {
+                Text(git.files == 1
+                    ? String(localized: "1 file")
+                    : String(format: String(localized: "%lld files"), git.files))
+                    .foregroundStyle(.primary)
+                Text(verbatim: "+\(git.additions)")
+                    .foregroundStyle(Theme.running)
+                Text(verbatim: "−\(git.deletions)")
+                    .foregroundStyle(Theme.failed)
+            } else {
+                Text("Clean")
+                    .foregroundStyle(.secondary)
+            }
+            Image(systemName: "chevron.down")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.tertiary)
+        }
+        .font(.subheadline.weight(.semibold))
+        .monospacedDigit()
+        .lineLimit(1)
+    }
+
+    private func pillIdentifier(
+        _ kind: SessionTopOrbKind,
+        isPeeking: Bool,
+    ) -> String {
+        switch kind {
+        case .interactions: isPeeking ? "interactions.tucked" : "session.interactionsChip"
+        case .goal: "session.goalChip"
+        case .plan: "session.planChip"
+        case .git: "session.gitChip"
+        }
+    }
+
+    private func pillAccessibilityLabel(_ kind: SessionTopOrbKind) -> String {
+        switch kind {
+        case .interactions:
+            interactionsCount == 1
+                ? String(localized: "1 request waiting")
+                : String(format: String(localized: "%lld requests waiting"), interactionsCount)
+        case .goal:
+            if let goal {
+                "\(goalPhaseLabel(goal)), \(SessionGoalDuration.text(from: goal.createdAt, to: goal.phase == .active ? .now : goal.updatedAt))"
+            } else {
+                String(localized: "Editing goal")
+            }
+        case .plan:
+            formatPlan(plan)
+        case .git:
+            if let git = workspaceGit, git.files > 0 {
+                git.files == 1
+                    ? String(localized: "1 file")
+                    : String(format: String(localized: "%lld files"), git.files)
+            } else {
+                String(localized: "Clean")
             }
         }
     }
@@ -550,202 +1087,36 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         }
     }
 
-    // MARK: Peeks
-
-    @ViewBuilder
-    private func peekSlot(_ kind: SessionTopOrbKind) -> some View {
-        switch kind {
-        case .interactions: interactionsPeek
-        case .goal: goalPeek
-        case .plan: planPeek
-        case .git: gitPeek
-        }
-    }
-
-    private var interactionsPeek: some View {
-        Button {
-            onTapOrb(.interactions)
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: interactionsSymbol)
-                    .foregroundStyle(Theme.waiting)
-                    .symbolEffect(.pulse, options: .repeat(.continuous), isActive: drawersStill)
-                Text(interactionsCount == 1
-                    ? String(localized: "1 request waiting")
-                    : String(format: String(localized: "%lld requests waiting"), interactionsCount))
-                Image(systemName: "chevron.down")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.secondary)
-            }
-            .font(.subheadline.weight(.semibold))
-            .lineLimit(1)
-            .padding(.horizontal, 14)
-            .frame(height: 36)
-            .contentShape(.capsule)
-        }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .glassEffectID(SessionTopOrbKind.interactions.glassID, in: dockGlass)
-        .glassEffectTransition(.matchedGeometry)
-        .accessibilityIdentifier("interactions.tucked")
-    }
-
-    @ViewBuilder
-    private var goalPeek: some View {
-        if isEditingGoal {
-            HStack(spacing: 8) {
-                Image(systemName: "pencil")
-                    .foregroundStyle(Theme.accentText)
-                Text("Editing goal")
-                Button(action: onCancelGoalEdit) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.pressable(scale: 0.88))
-                .accessibilityLabel(Text("Cancel editing"))
-                .accessibilityIdentifier("composer.goalEditing.cancel")
-            }
-            .font(.subheadline.weight(.semibold))
-            .lineLimit(1)
-            .padding(.horizontal, 12)
-            .frame(height: 36)
-            .contentShape(.capsule)
-            .glassEffect(.regular.interactive(), in: .capsule)
-            .glassEffectID(SessionTopOrbKind.goal.glassID, in: dockGlass)
-            .glassEffectTransition(.matchedGeometry)
-            .accessibilityIdentifier("session.goalChip")
-        } else if let goal {
-            if goal.phase == .active {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    goalPeekButton(
-                        goal,
-                        elapsed: SessionGoalDuration.text(from: goal.createdAt, to: context.date),
-                    )
-                }
-            } else {
-                goalPeekButton(
-                    goal,
-                    elapsed: SessionGoalDuration.text(from: goal.createdAt, to: goal.updatedAt),
-                )
-            }
-        }
-    }
-
-    private func goalPeekButton(_ goal: SessionGoal, elapsed: String) -> some View {
-        Button {
-            onTapOrb(.goal)
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: goalPhaseIcon(goal))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(goalPhaseColor(goal))
-                Text(goalPhaseLabel(goal))
-                Text(elapsed)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
-            .font(.subheadline.weight(.semibold))
-            .lineLimit(1)
-            .padding(.horizontal, 14)
-            .frame(height: 36)
-            .contentShape(.capsule)
-        }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .glassEffectID(SessionTopOrbKind.goal.glassID, in: dockGlass)
-        .glassEffectTransition(.matchedGeometry)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("\(goalPhaseLabel(goal)), \(elapsed)"))
-        .accessibilityAddTraits(.isButton)
-        .accessibilityIdentifier("session.goalChip")
-    }
-
-    private var planPeek: some View {
-        Button {
-            onTapOrb(.plan)
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "list.bullet.rectangle")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(plan?.hasStepInProgress == true ? Theme.accentText : Color.secondary)
-                Text(formatPlan(plan))
-                    .monospacedDigit()
-            }
-            .font(.subheadline.weight(.semibold))
-            .lineLimit(1)
-            .padding(.horizontal, 14)
-            .frame(height: 36)
-            .contentShape(.capsule)
-        }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .glassEffectID(SessionTopOrbKind.plan.glassID, in: dockGlass)
-        .glassEffectTransition(.matchedGeometry)
-        .accessibilityIdentifier("session.planChip")
-    }
-
-    private var gitPeek: some View {
-        Button {
-            onTapOrb(.git)
-        } label: {
-            HStack(spacing: 7) {
-                Image(systemName: "arrow.triangle.branch")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle((workspaceGit?.files ?? 0) > 0 ? Color.primary : Color.secondary)
-                if let git = workspaceGit, git.files > 0 {
-                    Text(git.files == 1
-                        ? String(localized: "1 file")
-                        : String(format: String(localized: "%lld files"), git.files))
-                        .foregroundStyle(.primary)
-                    Text(verbatim: "+\(git.additions)")
-                        .foregroundStyle(Theme.running)
-                    Text(verbatim: "−\(git.deletions)")
-                        .foregroundStyle(Theme.failed)
-                } else {
-                    Text("Clean")
-                        .foregroundStyle(.secondary)
-                }
-                Image(systemName: "chevron.down")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.tertiary)
-            }
-            .font(.subheadline.weight(.semibold))
-            .monospacedDigit()
-            .lineLimit(1)
-            .padding(.horizontal, 14)
-            .frame(height: 36)
-            .contentShape(.capsule)
-        }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .glassEffectID(SessionTopOrbKind.git.glassID, in: dockGlass)
-        .glassEffectTransition(.matchedGeometry)
-        .accessibilityIdentifier("session.gitChip")
-    }
-
     // MARK: Expanded cards
 
     private func expandedSlot(_ kind: SessionTopOrbKind) -> some View {
-        AppleCardHeightCap(maxHeight: maxCardHeight) {
-            ViewThatFits(in: .vertical) {
-                expandedContent(kind)
-                    .fixedSize(horizontal: false, vertical: true)
-                ScrollView(.vertical) {
+        let cornerRadius = ConversationAppleMetrics.goalCardRadius
+        return Group {
+            if kind == .git {
+                AppleCardHeightCap(maxHeight: maxGitCardHeight) {
                     expandedContent(kind)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
-                .scrollBounceBehavior(.basedOnSize)
+            } else {
+                AppleCardHeightCap(maxHeight: maxCardHeight) {
+                    ViewThatFits(in: .vertical) {
+                        expandedContent(kind)
+                            .fixedSize(horizontal: false, vertical: true)
+                        ScrollView(.vertical) {
+                            expandedContent(kind)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .clipShape(RoundedRectangle(cornerRadius: ConversationAppleMetrics.goalCardRadius, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .glassEffect(
             .regular.tint(kind == .interactions ? Theme.waiting.opacity(0.08) : nil),
-            in: .rect(cornerRadius: ConversationAppleMetrics.goalCardRadius, style: .continuous),
+            in: .rect(cornerRadius: cornerRadius, style: .continuous),
         )
         .glassEffectID(kind.glassID, in: dockGlass)
         .glassEffectTransition(.matchedGeometry)
@@ -778,6 +1149,7 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
                     loading: workspaceGitDetailLoading,
                     errorMessage: workspaceGitDetailError,
                     unlocked: workspaceGitUnlocked,
+                    maxCardHeight: maxGitCardHeight,
                     onRefresh: onRefreshGit,
                     onSelectFile: onSelectGitFile,
                     onCopyPath: onCopyGitPath,
@@ -807,15 +1179,6 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         case .paused: String(localized: "Goal paused")
         case .blocked: String(localized: "Goal blocked")
         case .complete: String(localized: "Goal complete")
-        }
-    }
-
-    private func goalPhaseIcon(_ goal: SessionGoal) -> String {
-        switch goal.phase {
-        case .active: "target"
-        case .paused: "pause.circle"
-        case .blocked: "exclamationmark.triangle"
-        case .complete: "checkmark.circle"
         }
     }
 

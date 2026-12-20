@@ -312,4 +312,62 @@ struct WorkspaceGitDetailTests {
             .frame(width: Self.width, alignment: .leading),
         )
     }
+
+    @Test
+    func cardGrowsGenerouslyForManyFilesAndStillHugsShortLists() {
+        func entries(_ count: Int) -> [WorkspaceGitFileEntry] {
+            (0..<count).map { index in
+                WorkspaceGitFileEntry(
+                    path: "Sources/Feature\(index + 1)/WorkspaceGitDetail+Part\(index + 1).swift",
+                    status: index.isMultiple(of: 2) ? .modified : .added,
+                    additions: 12 + index * 3,
+                    deletions: 4 + index,
+                )
+            }
+        }
+
+        func measuredHeight(_ files: [WorkspaceGitFileEntry]) -> CGFloat {
+            let additions = files.reduce(0) { $0 + $1.additions }
+            let deletions = files.reduce(0) { $0 + $1.deletions }
+            let detail = WorkspaceGitDetail(
+                branch: "main",
+                detached: false,
+                head: "447f6cc",
+                files: files.count,
+                additions: additions,
+                deletions: deletions,
+                truncated: false,
+                entries: files,
+            )
+            let card = SessionWorkspaceGitCard(
+                summary: WorkspaceGitStatus(
+                    files: files.count,
+                    additions: additions,
+                    deletions: deletions,
+                ),
+                detail: detail,
+                loading: false,
+                errorMessage: nil,
+                unlocked: true,
+                maxCardHeight: 680,
+                onRefresh: {},
+                onSelectFile: { _ in },
+                onCopyPath: { _ in },
+                onOpenPaywall: {},
+            )
+            .frame(width: Self.width, alignment: .leading)
+            let controller = UIHostingController(rootView: card)
+            controller.safeAreaRegions = []
+            controller.view.backgroundColor = .clear
+            return controller.sizeThatFits(in: Self.proposed).height
+        }
+
+        let tall = measuredHeight(entries(16))
+        #expect(tall > 500, "tall Git card \(tall)")
+        #expect(tall <= 681, "tall Git card capped at 680, got \(tall)")
+
+        let short = measuredHeight(entries(3))
+        #expect(short > 0, "short Git card \(short)")
+        #expect(short < 360, "short Git card must hug content, got \(short)")
+    }
 }

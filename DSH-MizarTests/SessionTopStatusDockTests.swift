@@ -198,16 +198,218 @@ struct SessionTopStatusDockTests {
         let dock = try AppSourceContract.text(
             at: "DSH-Mizar/Views/Conversation/SessionTopStatusDock.swift",
         )
-        let orbStart = try #require(dock.range(of: "private var goalOrb"))
-        let planOrb = try #require(dock.range(of: "private var planOrb"))
-        let orb = String(dock[orbStart.lowerBound..<planOrb.lowerBound])
-        #expect(!orb.contains("TimelineView"))
+        let elapsedStart = try #require(dock.range(of: "private func goalElapsedView"))
+        let elapsedEnd = try #require(dock.range(of: "private var gitOrbDetail"))
+        let elapsed = String(dock[elapsedStart.lowerBound..<elapsedEnd.lowerBound])
+        #expect(elapsed.contains("if isPeeking && goal.phase == .active"))
+        #expect(elapsed.contains("TimelineView(.periodic(from: .now, by: 1))"))
+        #expect(elapsed.contains("goal.phase == .active ? .now : goal.updatedAt"))
+        #expect(elapsed.contains("from: goal.createdAt"))
+        #expect(dock.components(separatedBy: "TimelineView(.periodic").count - 1 == 1)
+    }
 
-        let peekStart = try #require(dock.range(of: "private var goalPeek"))
-        let peekEnd = try #require(dock.range(of: "private func goalPeekButton"))
-        let peek = String(dock[peekStart.lowerBound..<peekEnd.lowerBound])
-        #expect(peek.contains("TimelineView(.periodic"))
-        #expect(dock.contains("effective == .collapsed"))
+    // MARK: - Dock layout geometry
+
+    private struct MorphProbe: View {
+        let progress: CGFloat
+        let detailWidth: CGFloat
+
+        var body: some View {
+            TopDockMorphPillLayout(progress: progress) {
+                Color.red.frame(width: 18, height: 36)
+                Color.green.frame(width: detailWidth, height: 36)
+            }
+        }
+    }
+
+    private struct OrbRowProbe: View {
+        let progress: CGFloat
+
+        var body: some View {
+            TopDockOrbRowLayout(spacing: 8, orbSize: 36) {
+                Color.red.frame(width: 36, height: 36)
+                TopDockMorphPillLayout(progress: progress) {
+                    Color.red.frame(width: 18, height: 36)
+                    Color.green.frame(width: 120, height: 36)
+                }
+                Color.blue.frame(width: 36, height: 36)
+            }
+        }
+    }
+
+    private final class DetailPlacementBox: @unchecked Sendable {
+        var placedWidth: CGFloat = 0
+        var proposalWidth: CGFloat = 0
+    }
+
+    private struct RecordingDetailLayout: Layout {
+        let box: DetailPlacementBox
+
+        func sizeThatFits(
+            proposal: ProposedViewSize,
+            subviews: Subviews,
+            cache: inout (),
+        ) -> CGSize {
+            guard let first = subviews.first else { return .zero }
+            return first.sizeThatFits(proposal)
+        }
+
+        func placeSubviews(
+            in bounds: CGRect,
+            proposal: ProposedViewSize,
+            subviews: Subviews,
+            cache: inout (),
+        ) {
+            box.placedWidth = bounds.width
+            box.proposalWidth = proposal.width ?? -1
+            for subview in subviews {
+                subview.place(
+                    at: bounds.origin,
+                    proposal: ProposedViewSize(width: bounds.width, height: bounds.height),
+                )
+            }
+        }
+    }
+
+    private struct DetailPlacementProbe: View {
+        let box: DetailPlacementBox
+
+        var body: some View {
+            TopDockMorphPillLayout(progress: 0.5, maxExpandedWidth: 226) {
+                Color.red.frame(width: 18, height: 36)
+                RecordingDetailLayout(box: box) {
+                    Color.green.frame(width: 120, height: 36)
+                }
+            }
+        }
+    }
+
+    private func measure<V: View>(_ view: V, width: CGFloat, height: CGFloat = 36) -> CGSize {
+        let controller = UIHostingController(rootView: view)
+        controller.safeAreaRegions = []
+        controller.view.backgroundColor = .clear
+        return controller.sizeThatFits(in: CGSize(width: width, height: height))
+    }
+
+    @Test("TopDockMorphPillLayout grows monotonically from a 36pt circle to the full capsule")
+    func morphPillLayoutGeometry() {
+        let collapsed = measure(MorphProbe(progress: 0, detailWidth: 120), width: 260)
+        let mid = measure(MorphProbe(progress: 0.5, detailWidth: 120), width: 260)
+        let expanded = measure(MorphProbe(progress: 1, detailWidth: 120), width: 260)
+
+        #expect(abs(collapsed.width - 36) < 0.5)
+        #expect(abs(collapsed.height - 36) < 0.5)
+        #expect(mid.width > collapsed.width)
+        #expect(mid.width < expanded.width)
+        #expect(abs(mid.width - 100) < 0.5)
+        // 10 leading + 18 icon + 5 gap + 120 detail + 11 trailing
+        #expect(abs(expanded.width - 164) < 0.5)
+        #expect(expanded.width <= 260)
+
+        let narrowCollapsed = measure(MorphProbe(progress: 0, detailWidth: 120), width: 100)
+        let narrowExpanded = measure(MorphProbe(progress: 1, detailWidth: 120), width: 100)
+        #expect(abs(narrowCollapsed.width - 36) < 0.5)
+        #expect(abs(narrowExpanded.width - 100) < 0.5)
+        #expect(narrowExpanded.width <= 100)
+    }
+
+    @Test("TopDockOrbRowLayout reports a tight cluster width and widens as the active pill grows")
+    func orbRowLayoutPushesSiblings() {
+        let collapsed = measure(OrbRowProbe(progress: 0), width: 300)
+        let mid = measure(OrbRowProbe(progress: 0.5), width: 300)
+        let expanded = measure(OrbRowProbe(progress: 1), width: 300)
+
+        // 36 + 36 + 36 + two 8pt gaps
+        #expect(abs(collapsed.width - 124) < 0.5)
+        // 36 + 100 + 36 + 16
+        #expect(abs(mid.width - 188) < 0.5)
+        // 36 + 164 + 36 + 16
+        #expect(abs(expanded.width - 252) < 0.5)
+        #expect(abs(expanded.width - collapsed.width - 128) < 0.5)
+        #expect(expanded.height <= 36.5)
+
+        // On a narrow proposal the active pill is capped so all three orbs still fit.
+        let narrow = measure(OrbRowProbe(progress: 1), width: 200)
+        #expect(abs(narrow.width - 200) < 0.5)
+        #expect(narrow.width <= 200)
+    }
+
+    @Test("TopDockMorphPillLayout keeps detail at its full width while bounds are mid-morph")
+    func morphPillDetailKeepsFullWidthMidFlight() async throws {
+        let box = DetailPlacementBox()
+        let controller = UIHostingController(rootView: DetailPlacementProbe(box: box))
+        controller.safeAreaRegions = []
+        controller.view.backgroundColor = .clear
+        controller.view.frame = CGRect(x: 0, y: 0, width: 226, height: 36)
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            window = UIWindow(windowScene: scene)
+        } else {
+            window = UIWindow(frame: CGRect(x: 0, y: 0, width: 226, height: 36))
+        }
+        window.frame = CGRect(x: 0, y: 0, width: 226, height: 36)
+        window.rootViewController = controller
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        let fitted = controller.sizeThatFits(in: CGSize(width: 226, height: 36))
+        // 36 + (164 - 36) * 0.5 = 100pt bounds mid-flight.
+        #expect(abs(fitted.width - 100) < 0.5)
+
+        try await Task.sleep(for: .milliseconds(50))
+        controller.view.setNeedsLayout()
+        controller.view.layoutIfNeeded()
+
+        #expect(abs(box.placedWidth - 120) < 0.5)
+        #expect(abs(box.proposalWidth - 120) < 0.5)
+    }
+
+    @Test("dock uses one persistent morph pill, a non-observed rect box, and no structural peek swap")
+    func dockMorphSourceContract() throws {
+        let dock = try AppSourceContract.text(
+            at: "DSH-Mizar/Views/Conversation/SessionTopStatusDock.swift",
+        )
+        #expect(dock.contains("struct TopDockMorphPill"))
+        #expect(dock.contains("TopDockMorphPill("))
+        #expect(dock.contains("final class TopDockRectBox"))
+        #expect(dock.contains("@State private var interactiveRectBox = TopDockRectBox()"))
+        #expect(dock.contains("interactiveRectBox.rect"))
+        #expect(!dock.contains("@State private var interactiveRect ="))
+        #expect(!dock.contains("excludedLocalRectProvider: { interactiveRect }"))
+        #expect(!dock.contains("if effective == .peek(kind)"))
+        #expect(!dock.contains("private func orbSlot"))
+        #expect(!dock.contains("private func peekSlot"))
+        #expect(dock.contains("TopDockOrbRowLayout(spacing: 8)"))
+        #expect(dock.contains("if !effective.isExpanded"))
+        #expect(dock.contains("maxExpandedWidth: maxExpandedPillWidth"))
+        #expect(dock.contains(".transaction(value: effective)"))
+        #expect(dock.contains("maxCardHeight: maxGitCardHeight"))
+        #expect(dock.contains("static func animation("))
+        #expect(dock.contains("SessionTopDockAnimation.pick(from: from, to: to)"))
+    }
+
+    @Test("session routes dock changes through one spring and layers expanded dock above composer")
+    func sessionDockMotionAndLayeringContract() throws {
+        let session = try AppSourceContract.text(
+            at: "DSH-Mizar/Views/Conversation/SessionDetailView.swift",
+        )
+        #expect(session.contains("private func setTopDockPresentation("))
+        #expect(session.contains("SessionTopDockAnimation.pick("))
+        #expect(session.contains("withMizarAnimation(spring)"))
+        #expect(session.contains("topDockMaxGitCardHeight: topDockMaxGitCardHeight"))
+        #expect(session.contains("private var topDockMaxGitCardHeight: CGFloat"))
+        #expect(session.contains("topDockPresentation.isExpanded ? 20 : 10"))
+        #expect(session.contains("appleBridge.openCard != nil ? 20 : 10"))
+        let directAssignments = session
+            .split(separator: "\n")
+            .filter { $0.contains("topDockPresentation = ") }
+        #expect(directAssignments.count == 2)
+        let appleOverlay = try #require(session.range(of: "AppleComposerOverlay(bridge: appleBridge)"))
+        let drawer = try #require(session.range(of: "ModelDrawer("))
+        #expect(appleOverlay.lowerBound < drawer.lowerBound)
     }
 
     // MARK: - Env-gated 3x visual audit
@@ -244,6 +446,16 @@ struct SessionTopStatusDockTests {
                 CGSize(width: 390, height: 340),
             ),
             ("06-diff-sheet.png", AnyView(world.diffSheetScene()), CGSize(width: 390, height: 700)),
+            (
+                "07-expanded-git-tall-over-composer.png",
+                AnyView(world.tallGitOverComposerScene()),
+                CGSize(width: 390, height: 720),
+            ),
+            (
+                "08-mid-morph-peek-push.png",
+                AnyView(world.midMorphPeekPushScene()),
+                CGSize(width: 390, height: 180),
+            ),
         ]
 
         let scale: CGFloat = 3
@@ -269,6 +481,7 @@ struct SessionTopStatusDockTests {
             }
         let controller = UIHostingController(rootView: content)
         controller.overrideUserInterfaceStyle = .dark
+        controller.safeAreaRegions = []
         controller.view.backgroundColor = .clear
         controller.view.frame = CGRect(origin: .zero, size: size)
         let window: UIWindow
@@ -293,7 +506,7 @@ struct SessionTopStatusDockTests {
         format.scale = scale
         format.opaque = true
         let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            window.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
         }
         guard let data = image.pngData() else {
             throw AppSourceContract.ContractFailure(
@@ -313,6 +526,9 @@ private struct TopDockAuditWorld {
     let git: WorkspaceGitStatus
     let detail: WorkspaceGitDetail
     let entries: [WorkspaceGitFileEntry]
+    let manyGit: WorkspaceGitStatus
+    let manyDetail: WorkspaceGitDetail
+    let manyEntries: [WorkspaceGitFileEntry]
 
     init() throws {
         let now = Date()
@@ -364,6 +580,37 @@ private struct TopDockAuditWorld {
             deletions: 88,
             truncated: false,
             entries: entries,
+        )
+        manyEntries = (0..<16).map { index in
+            let status: WorkspaceGitFileStatus = switch index % 4 {
+            case 0: .added
+            case 1: .modified
+            case 2: .deleted
+            default: .untracked
+            }
+            return WorkspaceGitFileEntry(
+                path: "Sources/Feature\(index + 1)/SessionTopStatusDock+Part\(index + 1).swift",
+                status: status,
+                additions: index % 3 == 2 ? 0 : 12 + index * 5,
+                deletions: index % 4 == 3 ? 0 : 4 + index * 2,
+            )
+        }
+        let manyAdditions = manyEntries.reduce(0) { $0 + $1.additions }
+        let manyDeletions = manyEntries.reduce(0) { $0 + $1.deletions }
+        manyGit = WorkspaceGitStatus(
+            files: manyEntries.count,
+            additions: manyAdditions,
+            deletions: manyDeletions,
+        )
+        manyDetail = WorkspaceGitDetail(
+            branch: "main",
+            detached: false,
+            head: "447f6cc",
+            files: manyEntries.count,
+            additions: manyAdditions,
+            deletions: manyDeletions,
+            truncated: false,
+            entries: manyEntries,
         )
     }
 
@@ -456,5 +703,125 @@ private struct TopDockAuditWorld {
         )
         .environment(model)
         .background(Color(red: 0.05, green: 0.055, blue: 0.07))
+    }
+
+    func tallGitOverComposerScene() -> some View {
+        let shownGoal = goal
+        let model = AppModel(conversations: InMemoryConversationCache())
+        return ZStack(alignment: .top) {
+            Color(red: 0.05, green: 0.055, blue: 0.07)
+                .ignoresSafeArea()
+            VStack(spacing: 10) {
+                Spacer(minLength: 0)
+                HStack(spacing: 10) {
+                    Capsule()
+                        .fill(.ultraThinMaterial)
+                        .frame(height: 52)
+                        .overlay {
+                            Text("Ask your agent…")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    Circle()
+                        .fill(.ultraThinMaterial)
+                        .frame(width: 52, height: 52)
+                        .overlay {
+                            Image(systemName: "plus")
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(.primary)
+                        }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+            }
+            SessionTopStatusDock(
+                goal: shownGoal,
+                plan: plan,
+                interactionsCount: 1,
+                workspaceGit: manyGit,
+                workspaceGitDetail: manyDetail,
+                workspaceGitUnlocked: true,
+                presentation: .expanded(.git),
+                maxCardHeight: 360,
+                maxGitCardHeight: 702,
+                onDismiss: {},
+                onOpenGitPaywall: {},
+                goalCard: {
+                    SessionGoalCard(
+                        goal: shownGoal,
+                        now: .now,
+                        notice: nil,
+                        onEdit: {},
+                        onPause: {},
+                        onResume: {},
+                        onDelete: {},
+                    )
+                },
+                planCard: {
+                    SessionPlanCard(plan: plan)
+                },
+            )
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+        }
+        .environment(model)
+    }
+
+    func midMorphPeekPushScene() -> some View {
+        let model = AppModel(conversations: InMemoryConversationCache())
+        return ZStack {
+            Color(red: 0.05, green: 0.055, blue: 0.07)
+                .ignoresSafeArea()
+            VStack {
+                TopDockOrbRowLayout(spacing: 8) {
+                    auditOrb(symbol: "hand.raised.fill", color: Theme.waiting)
+                    auditOrb(symbol: "target", color: Theme.accentText)
+                    auditOrb(symbol: "list.bullet.rectangle", color: .secondary)
+                    TopDockMorphPill(
+                        progress: 0.5,
+                        isPeeking: true,
+                        reduceMotion: false,
+                        maxExpandedWidth: 226,
+                    ) { _ in
+                        Image(systemName: "arrow.triangle.branch")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 18, height: 36)
+                    } detail: {
+                        HStack(spacing: 5) {
+                            Text(verbatim: String(format: String(localized: "%lld files"), 16))
+                                .foregroundStyle(.primary)
+                            Text(verbatim: "+340")
+                                .foregroundStyle(Theme.running)
+                            Text(verbatim: "−88")
+                                .foregroundStyle(Theme.failed)
+                            Image(systemName: "chevron.down")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .center)
+            }
+        }
+        .environment(model)
+    }
+
+    private func auditOrb(symbol: String, color: Color) -> some View {
+        TopDockMorphPill(
+            progress: 0,
+            isPeeking: false,
+            reduceMotion: false,
+        ) { _ in
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(color)
+                .frame(width: 18, height: 36)
+        } detail: {
+            EmptyView()
+        }
     }
 }

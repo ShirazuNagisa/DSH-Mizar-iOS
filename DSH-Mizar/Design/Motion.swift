@@ -35,6 +35,15 @@ extension Animation {
     /// The same surface going back into its control. Critically damped, so the
     /// glass shrinks home and stops.
     static let mizarMorphOut = Animation.spring(duration: 0.28, bounce: 0.0)
+    /// Top status dock orb -> peek capsule, and mutually exclusive peek switches:
+    /// a responsive, organic push with a little breath at the edge.
+    static let mizarDockExpand = Animation.spring(duration: 0.44, bounce: 0.14)
+    /// A peek capsule (or orb) blooming into its larger R=28 detail card:
+    /// poised and weighty, with a barely-there settle.
+    static let mizarDockCardExpand = Animation.spring(duration: 0.44, bounce: 0.07)
+    /// Critically damped fold-home for peek -> collapsed, expanded -> collapsed
+    /// and expanded -> peek.
+    static let mizarDockCollapse = Animation.spring(duration: 0.34, bounce: 0.0)
     /// What every one of them becomes under Reduce Motion.
     static let mizarFade = Animation.easeInOut(duration: 0.22)
 }

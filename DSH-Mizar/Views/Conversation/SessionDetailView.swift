@@ -604,6 +604,73 @@ struct SessionDetailView: View {
         max(220, min(460, scrollViewportHeight * 0.55))
     }
 
+    private var topDockMaxGitCardHeight: CGFloat {
+        let available = scrollViewportHeight > 0 ? scrollViewportHeight - 18 : 640
+        return max(320, available)
+    }
+
+    @ViewBuilder
+    private var topDockOverlayContent: some View {
+        if composerStyle == .appleDesign {
+            SessionGoalPlanChrome(
+                goal: topGoal,
+                plan: topPlan,
+                openCard: openTopCard,
+                onToggle: { toggleTopCard($0) },
+                onDismiss: { dismissTopDock() },
+                topDockPresentation: topDockPresentation,
+                workspaceGit: topDockWorkspaceGit,
+                workspaceGitDetail: workspaceGitDetail,
+                workspaceGitDetailLoading: workspaceGitDetailLoading,
+                workspaceGitDetailError: workspaceGitDetailError,
+                workspaceGitUnlocked: model.workspaceGitDetailUnlocked,
+                interactionsCount: sessionPendingInteractionIDs.count,
+                interactionsSymbol: topDockInteractionSymbol,
+                isEditingGoal: goalEdit != nil,
+                transientNotice: appleTransientNotice,
+                topDockMaxCardHeight: topDockMaxCardHeight,
+                topDockMaxGitCardHeight: topDockMaxGitCardHeight,
+                onTapOrb: { kind in tapTopOrb(kind) },
+                onCancelGoalEdit: { cancelGoalEdit() },
+                onDismissTransient: { dismissTopTransient() },
+                onRefreshGit: { loadWorkspaceGitDetail(force: true) },
+                onSelectGitFile: { entry in selectGitEntry(entry) },
+                onCopyGitPath: { path in copyGitPath(path) },
+                onAskAboutGitFile: { path in askAboutGitFile(path) },
+                onOpenGitPaywall: { showingGitPaywall = true },
+                onInteractionsExpand: { composerFocused = false },
+                onQuestionAnswered: { text in showAnswerReceipt(text) },
+                onApprovalReceipt: { note in showTopReceipt(note) },
+            ) {
+                if let goal = topGoal {
+                    goalCard(goal)
+                }
+            } planCard: {
+                if let plan = topPlan {
+                    SessionPlanCard(plan: plan, onCollapse: { dismissTopDock() })
+                }
+            }
+            .padding(.top, 6)
+            .padding(.horizontal, 16)
+        } else {
+            VStack(spacing: 8) {
+                SessionTopStatusRow(
+                    goal: topGoal,
+                    plan: topPlan,
+                    openCard: openTopCard,
+                    onToggle: { toggleTopCard($0) },
+                )
+                if let openTopCard {
+                    topCard(openTopCard)
+                        .padding(.horizontal, 16)
+                        .transition(.rise(distance: -8, blur: 6))
+                }
+            }
+            .padding(.top, 6)
+            .animation(Motion.pick(.mizarSmooth), value: openTopCard)
+        }
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             // The gated scroll view and the furniture are two views on
@@ -670,70 +737,16 @@ struct SessionDetailView: View {
                 // The session's goal and plan, and the card one of them opens.
                 // It is the page's own chrome rather than a modal: it rides
                 // under the model drawer like the rest.
-                .overlay(alignment: .top) {
-                    if topRowVisible {
-                        if composerStyle == .appleDesign {
-                            SessionGoalPlanChrome(
-                                goal: topGoal,
-                                plan: topPlan,
-                                openCard: openTopCard,
-                                onToggle: { toggleTopCard($0) },
-                                onDismiss: { dismissTopDock() },
-                                topDockPresentation: topDockPresentation,
-                                workspaceGit: topDockWorkspaceGit,
-                                workspaceGitDetail: workspaceGitDetail,
-                                workspaceGitDetailLoading: workspaceGitDetailLoading,
-                                workspaceGitDetailError: workspaceGitDetailError,
-                                workspaceGitUnlocked: model.workspaceGitDetailUnlocked,
-                                interactionsCount: sessionPendingInteractionIDs.count,
-                                interactionsSymbol: topDockInteractionSymbol,
-                                isEditingGoal: goalEdit != nil,
-                                transientNotice: appleTransientNotice,
-                                topDockMaxCardHeight: topDockMaxCardHeight,
-                                onTapOrb: { kind in tapTopOrb(kind) },
-                                onCancelGoalEdit: { cancelGoalEdit() },
-                                onDismissTransient: { dismissTopTransient() },
-                                onRefreshGit: { loadWorkspaceGitDetail(force: true) },
-                                onSelectGitFile: { entry in selectGitEntry(entry) },
-                                onCopyGitPath: { path in copyGitPath(path) },
-                                onAskAboutGitFile: { path in askAboutGitFile(path) },
-                                onOpenGitPaywall: { showingGitPaywall = true },
-                                onInteractionsExpand: { composerFocused = false },
-                                onQuestionAnswered: { text in showAnswerReceipt(text) },
-                                onApprovalReceipt: { note in showTopReceipt(note) },
-                            ) {
-                                if let goal = topGoal {
-                                    goalCard(goal)
-                                }
-                            } planCard: {
-                                if let plan = topPlan {
-                                    SessionPlanCard(plan: plan, onCollapse: { dismissTopDock() })
-                                }
-                            }
-                            .padding(.top, 6)
-                            .padding(.horizontal, 16)
-                        } else {
-                            VStack(spacing: 8) {
-                                SessionTopStatusRow(
-                                    goal: topGoal,
-                                    plan: topPlan,
-                                    openCard: openTopCard,
-                                    onToggle: { toggleTopCard($0) },
-                                )
-                                if let openTopCard {
-                                    topCard(openTopCard)
-                                        .padding(.horizontal, 16)
-                                        .transition(.rise(distance: -8, blur: 6))
-                                }
-                            }
-                            .padding(.top, 6)
-                            .animation(Motion.pick(.mizarSmooth), value: openTopCard)
-                        }
-                    }
-                }
                 .overlay {
-                    if composerStyle == .appleDesign {
-                        AppleComposerOverlay(bridge: appleBridge)
+                    ZStack(alignment: .top) {
+                        if composerStyle == .appleDesign {
+                            AppleComposerOverlay(bridge: appleBridge)
+                                .zIndex(appleBridge.openCard != nil ? 20 : 10)
+                        }
+                        if topRowVisible {
+                            topDockOverlayContent
+                                .zIndex(topDockPresentation.isExpanded ? 20 : 10)
+                        }
                     }
                 }
                 // The model drawer sits above the conversation and the composer
@@ -952,7 +965,7 @@ struct SessionDetailView: View {
             if composerStyle == .appleDesign {
                 let editingGoal = goalEdit != nil && topDockPresentation == .peek(.goal)
                 if !editingGoal, topDockPresentation != .collapsed {
-                    topDockPresentation = .collapsed
+                    setTopDockPresentation(.collapsed)
                 }
             }
         }
@@ -965,7 +978,7 @@ struct SessionDetailView: View {
             openTopCard = nil
             goalEdit = nil
             topDockDismissTask?.cancel()
-            topDockPresentation = .collapsed
+            setTopDockPresentation(.collapsed, animated: false)
             workspaceGitDetail = nil
             workspaceGitDetailLoading = false
             workspaceGitDetailError = nil
@@ -1000,55 +1013,65 @@ struct SessionDetailView: View {
             let departed = seenInteractionIDs.subtracting(newIDs)
             seenInteractionIDs = newIDs
             if !arrived.isEmpty {
-                topDockPresentation = SessionTopDockReducer.onInteractionsArrived(
-                    current: topDockPresentation,
-                    composerFocused: composerFocused,
+                setTopDockPresentation(
+                    SessionTopDockReducer.onInteractionsArrived(
+                        current: topDockPresentation,
+                        composerFocused: composerFocused,
+                    ),
                 )
             } else if !departed.isEmpty {
-                topDockPresentation = SessionTopDockReducer.reconcile(
-                    current: topDockPresentation,
-                    visibleKinds: topDockVisibleKinds,
+                setTopDockPresentation(
+                    SessionTopDockReducer.reconcile(
+                        current: topDockPresentation,
+                        visibleKinds: topDockVisibleKinds,
+                    ),
                 )
             }
         }
         .onChange(of: topDockVisibleKinds) { _, kinds in
             guard composerStyle == .appleDesign else { return }
-            topDockPresentation = SessionTopDockReducer.reconcile(
-                current: topDockPresentation,
-                visibleKinds: kinds,
+            setTopDockPresentation(
+                SessionTopDockReducer.reconcile(
+                    current: topDockPresentation,
+                    visibleKinds: kinds,
+                ),
             )
         }
         .onChange(of: composerFocused) { _, focused in
             guard composerStyle == .appleDesign else { return }
-            topDockPresentation = SessionTopDockReducer.onComposerFocusChanged(
-                focused: focused,
-                current: topDockPresentation,
-                hasInteractions: !sessionPendingInteractionIDs.isEmpty,
+            setTopDockPresentation(
+                SessionTopDockReducer.onComposerFocusChanged(
+                    focused: focused,
+                    current: topDockPresentation,
+                    hasInteractions: !sessionPendingInteractionIDs.isEmpty,
+                ),
             )
             if focused, topDockPresentation == .expanded(.interactions) {
-                topDockPresentation = .peek(.interactions)
+                setTopDockPresentation(.peek(.interactions))
             }
         }
         .onChange(of: goalEdit) { _, edit in
             guard composerStyle == .appleDesign else { return }
             if edit != nil {
-                topDockPresentation = .peek(.goal)
+                setTopDockPresentation(.peek(.goal))
             } else {
-                topDockPresentation = SessionTopDockReducer.reconcile(
-                    current: topDockPresentation,
-                    visibleKinds: topDockVisibleKinds,
+                setTopDockPresentation(
+                    SessionTopDockReducer.reconcile(
+                        current: topDockPresentation,
+                        visibleKinds: topDockVisibleKinds,
+                    ),
                 )
             }
         }
         .onChange(of: appleBridge.openCard) { _, card in
             guard composerStyle == .appleDesign, card != nil else { return }
             if goalEdit == nil {
-                topDockPresentation = .collapsed
+                setTopDockPresentation(.collapsed)
             }
         }
         .onChange(of: composerExpanded) { _, expanded in
             if expanded, composerStyle == .appleDesign {
-                topDockPresentation = .collapsed
+                setTopDockPresentation(.collapsed)
             }
         }
         .onChange(of: isHistoricalSession, initial: true) { _, historical in
@@ -1064,7 +1087,7 @@ struct SessionDetailView: View {
             composerExpanded = false
             openTopCard = nil
             goalEdit = nil
-            topDockPresentation = .collapsed
+            setTopDockPresentation(.collapsed, animated: false)
         }
         .onChange(of: shownStats?.title) { _, title in
             turnIndex.publish(sessionId: sessionId, title: title, turns: shownTurns)
@@ -1779,6 +1802,24 @@ struct SessionDetailView: View {
 
     // MARK: - Top status dock actions
 
+    private func setTopDockPresentation(
+        _ next: SessionTopDockPresentation,
+        animated: Bool = true,
+    ) {
+        guard next != topDockPresentation else { return }
+        guard animated else {
+            topDockPresentation = next
+            return
+        }
+        let spring = SessionTopDockAnimation.pick(
+            from: topDockPresentation,
+            to: next,
+        )
+        withMizarAnimation(spring) {
+            topDockPresentation = next
+        }
+    }
+
     private func tapTopOrb(_ kind: SessionTopOrbKind) {
         goalNotice = nil
         let transition = SessionTopDockReducer.tapOrb(
@@ -1789,7 +1830,7 @@ struct SessionDetailView: View {
         if transition.dismissKeyboard {
             composerFocused = false
         }
-        topDockPresentation = transition.next
+        setTopDockPresentation(transition.next)
     }
 
     private func dismissTopDock() {
@@ -1807,12 +1848,16 @@ struct SessionDetailView: View {
                 try? await Task.sleep(for: .milliseconds(180))
                 guard !Task.isCancelled else { return }
                 if topDockPresentation == .expanded(.interactions) {
-                    topDockPresentation = SessionTopDockReducer.dismiss(current: topDockPresentation)
+                    setTopDockPresentation(
+                        SessionTopDockReducer.dismiss(current: topDockPresentation),
+                    )
                 }
             }
             return
         }
-        topDockPresentation = SessionTopDockReducer.dismiss(current: topDockPresentation)
+        setTopDockPresentation(
+            SessionTopDockReducer.dismiss(current: topDockPresentation),
+        )
     }
 
     private func loadWorkspaceGitDetail(force: Bool = false) {
@@ -1834,16 +1879,18 @@ struct SessionDetailView: View {
             guard !Task.isCancelled,
                   sessionId == session,
                   model.connectionGeneration == epoch else { return }
-            workspaceGitDetailLoading = false
-            switch answer {
-            case .detail(let detail):
-                workspaceGitDetail = detail
-            case .locked:
-                workspaceGitDetail = nil
-            case .unsupported:
-                workspaceGitDetailError = String(localized: "The computer does not support this yet.")
-            case .failed:
-                workspaceGitDetailError = String(localized: "Could not load workspace changes")
+            withMizarAnimation(.mizarSmooth) {
+                workspaceGitDetailLoading = false
+                switch answer {
+                case .detail(let detail):
+                    workspaceGitDetail = detail
+                case .locked:
+                    workspaceGitDetail = nil
+                case .unsupported:
+                    workspaceGitDetailError = String(localized: "The computer does not support this yet.")
+                case .failed:
+                    workspaceGitDetailError = String(localized: "Could not load workspace changes")
+                }
             }
         }
     }
@@ -1894,7 +1941,7 @@ struct SessionDetailView: View {
     }
 
     private func askAboutGitFile(_ path: String) {
-        topDockPresentation = .collapsed
+        setTopDockPresentation(.collapsed)
         if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             draft = path
         } else {

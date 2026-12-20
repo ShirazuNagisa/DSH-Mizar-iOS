@@ -249,6 +249,7 @@ struct SessionGoalPlanChrome<GoalCard: View, PlanCard: View>: View {
     var isEditingGoal: Bool = false
     var transientNotice: SessionTopTransientNotice? = nil
     var topDockMaxCardHeight: CGFloat = 420
+    var topDockMaxGitCardHeight: CGFloat = 620
     var onTapOrb: ((SessionTopOrbKind) -> Void)? = nil
     var onCancelGoalEdit: () -> Void = {}
     var onDismissTransient: () -> Void = {}
@@ -289,6 +290,7 @@ struct SessionGoalPlanChrome<GoalCard: View, PlanCard: View>: View {
                 transientNotice: transientNotice,
                 presentation: topDockPresentation,
                 maxCardHeight: topDockMaxCardHeight,
+                maxGitCardHeight: topDockMaxGitCardHeight,
                 onTapOrb: { kind in onTapOrb?(kind) },
                 onDismiss: onDismiss,
                 onCancelGoalEdit: onCancelGoalEdit,

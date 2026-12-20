@@ -225,6 +225,7 @@ struct SessionWorkspaceGitCard: View {
     let loading: Bool
     let errorMessage: String?
     let unlocked: Bool
+    var maxCardHeight: CGFloat = 620
     let onRefresh: () -> Void
     let onSelectFile: (WorkspaceGitFileEntry) -> Void
     let onCopyPath: (String) -> Void
@@ -238,6 +239,7 @@ struct SessionWorkspaceGitCard: View {
         loading: Bool,
         errorMessage: String?,
         unlocked: Bool,
+        maxCardHeight: CGFloat = 620,
         onRefresh: @escaping () -> Void,
         onSelectFile: @escaping (WorkspaceGitFileEntry) -> Void,
         onCopyPath: @escaping (String) -> Void,
@@ -250,6 +252,7 @@ struct SessionWorkspaceGitCard: View {
         self.loading = loading
         self.errorMessage = errorMessage
         self.unlocked = unlocked
+        self.maxCardHeight = maxCardHeight
         self.onRefresh = onRefresh
         self.onSelectFile = onSelectFile
         self.onCopyPath = onCopyPath
@@ -269,8 +272,10 @@ struct SessionWorkspaceGitCard: View {
                 summaryRow
             }
             content
+                .transition(.opacity)
         }
         .padding(16)
+        .animation(Motion.pick(.mizarSmooth), value: detail?.entries.count)
         .accessibilityIdentifier("git.card")
     }
 
@@ -318,7 +323,6 @@ struct SessionWorkspaceGitCard: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text("Collapse Git details"))
-                .accessibilityIdentifier("git.collapse")
             } else {
                 headerLeft
                 Spacer(minLength: 0)
@@ -341,6 +345,18 @@ struct SessionWorkspaceGitCard: View {
             .disabled(loading)
             .accessibilityLabel(Text("Refresh workspace changes"))
             .accessibilityIdentifier("git.refresh")
+            if let onCollapse {
+                Button(action: onCollapse) {
+                    Image(systemName: "chevron.up")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 32, height: 32)
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Collapse Git details"))
+                .accessibilityIdentifier("git.collapse")
+            }
         }
     }
 
@@ -492,9 +508,10 @@ struct SessionWorkspaceGitCard: View {
     }
 
     private func fileList(_ detail: WorkspaceGitDetail) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if detail.entries.count <= 8 {
-                AppleCardHeightCap(maxHeight: 280) {
+        let listCap = maxListHeight(truncated: detail.truncated)
+        return VStack(alignment: .leading, spacing: 6) {
+            if detail.entries.count <= 24 {
+                AppleCardHeightCap(maxHeight: listCap) {
                     ViewThatFits(in: .vertical) {
                         VStack(spacing: 4) {
                             ForEach(detail.entries) { entry in
@@ -509,7 +526,7 @@ struct SessionWorkspaceGitCard: View {
                                 }
                             }
                         }
-                        .scrollIndicators(.hidden)
+                        .scrollIndicators(.automatic)
                         .scrollBounceBehavior(.basedOnSize)
                     }
                 }
@@ -521,9 +538,9 @@ struct SessionWorkspaceGitCard: View {
                         }
                     }
                 }
-                .scrollIndicators(.hidden)
+                .scrollIndicators(.automatic)
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(height: 280)
+                .frame(height: listCap)
             }
 
             if detail.truncated {
@@ -534,6 +551,11 @@ struct SessionWorkspaceGitCard: View {
                     .accessibilityIdentifier("git.truncated")
             }
         }
+    }
+
+    private func maxListHeight(truncated: Bool) -> CGFloat {
+        let overhead: CGFloat = truncated ? 156 : 134
+        return max(200, maxCardHeight - overhead)
     }
 
     private func fileRow(_ entry: WorkspaceGitFileEntry) -> some View {
