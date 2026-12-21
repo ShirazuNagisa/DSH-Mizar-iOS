@@ -109,7 +109,8 @@ final class PreviewPaneUITests: XCTestCase {
             (code.value as? String)?.contains("MIZAR_SOURCE_MARKER") == true,
             "the source preview does not hold the file's text: \(String(describing: code.value))",
         )
-        XCTAssertTrue(app.buttons["preview.close"].exists, "the sheet cannot be closed")
+        XCTAssertTrue(app.buttons["preview.code.menu"].waitForExistence(timeout: Self.patience), "the code options menu never appeared")
+        XCTAssertFalse(app.buttons["preview.close"].exists, "source preview should show only the code options menu on the trailing side")
     }
 
     /// A delivered PNG opens in the image viewer.

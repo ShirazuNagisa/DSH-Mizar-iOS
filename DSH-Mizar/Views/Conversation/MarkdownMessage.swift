@@ -132,6 +132,8 @@ struct MarkdownBlocksView: View {
 
     /// Where a tapped local link goes, when this screen has somewhere to send it.
     @Environment(\.openDeliveredFile) private var openDeliveredFile
+    /// The page's scroll, read at tap time so a drag cannot open a link.
+    @Environment(\.conversationScrollActivity) private var scrollActivity
     /// Dark mode draws links in white, the accent colour, which is the same
     /// colour as body text there. An underline is the only thing left that says
     /// "this is a file that opens".
@@ -186,6 +188,9 @@ struct MarkdownBlocksView: View {
         // computer and silently did nothing. A previewable one now opens the
         // drawer's preview page instead.
         .environment(\.openURL, OpenURLAction { url in
+            if scrollActivity?.allowsLinkTap() == false {
+                return .handled
+            }
             if let path = LocalFileLink.path(in: url),
                PreviewKind(fileName: path).isPreviewable,
                let openDeliveredFile {
@@ -469,27 +474,37 @@ struct MarkdownBlocksView: View {
         font: Font,
         wrap: Bool,
     ) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let language, !language.isEmpty {
-                Text(language.uppercased())
+        let detected = CodeSyntaxLanguage.detect(languageHint: language)
+        let highlighted = CodeHighlightMemo.attributed(
+            text: text,
+            language: detected,
+            font: font,
+            colorScheme: colorScheme,
+        )
+        return VStack(alignment: .leading, spacing: 6) {
+            if let label = codeLanguageLabel(language, detected: detected) {
+                Text(label)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }
             if wrap {
-                Text(text.isEmpty ? " " : text)
-                    .font(font)
+                classicCodeBody(text: text, font: font, highlighted: highlighted)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                ScrollView(.horizontal, showsIndicators: false) {
+                ScrollView(.horizontal) {
                     // An empty fence still needs a line's height, or the block
-                    // collapses to a border with nothing inside it.
-                    Text(text.isEmpty ? " " : text)
-                        .font(font)
+                    // collapses to a border with nothing inside it. The line is
+                    // fixed to its own width so an unwrapped fence can scroll
+                    // sideways instead of clipping.
+                    classicCodeBody(text: text, font: font, highlighted: highlighted)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .scrollIndicators(.automatic)
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 // A horizontal ScrollView is greedy in both directions unless told
                 // otherwise; without this the block took the whole screen's height.
                 .fixedSize(horizontal: false, vertical: true)
@@ -506,6 +521,25 @@ struct MarkdownBlocksView: View {
         )
     }
 
+    /// The fence's label: the language's own name when we know it, otherwise
+    /// the info string the model wrote, in capitals.
+    private func codeLanguageLabel(_ language: String?, detected: CodeSyntaxLanguage) -> String? {
+        guard let language, !language.isEmpty else { return nil }
+        if detected != .plain { return detected.displayName }
+        return language.uppercased()
+    }
+
+    @ViewBuilder
+    private func classicCodeBody(text: String, font: Font, highlighted: AttributedString?) -> some View {
+        if let highlighted {
+            Text(highlighted)
+                .font(font)
+        } else {
+            Text(text.isEmpty ? " " : text)
+                .font(font)
+        }
+    }
+
     /// A GFM table, as a grid that scrolls sideways when it is wider than the
     /// column of text it sits in.
     ///
@@ -516,9 +550,12 @@ struct MarkdownBlocksView: View {
     /// grid measures its own columns and gives each a definite width, so a cell
     /// that does not fit wraps and its row grows.
     private func tableView(_ table: MarkdownTable) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        ScrollView(.horizontal) {
             MarkdownTableGrid(table: table)
         }
+        .scrollIndicators(.automatic)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .frame(maxWidth: .infinity, alignment: .leading)
         // Same reason as the code block: a horizontal scroll view left to
         // itself takes the height it is offered, which in a conversation row is
         // the rest of the screen.
@@ -543,13 +580,38 @@ private struct MarkdownCodeBlock: View {
     let wrap: Bool
     var selectableText: Bool = false
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var copied = false
+
+    private var detectedLanguage: CodeSyntaxLanguage {
+        CodeSyntaxLanguage.detect(languageHint: language)
+    }
+
+    private var languageLabel: String? {
+        guard let language, !language.isEmpty else { return nil }
+        if detectedLanguage != .plain { return detectedLanguage.displayName }
+        return language.uppercased()
+    }
+
+    private var highlighted: AttributedString? {
+        CodeHighlightMemo.attributed(
+            text: text,
+            language: detectedLanguage,
+            font: font,
+            colorScheme: colorScheme,
+        )
+    }
+
+    private var highlightedNS: NSAttributedString? {
+        let scaled = readingScale == 1 ? codeUIFont : codeUIFont.withSize(codeUIFont.pointSize * readingScale)
+        return CodeHighlightMemo.nsAttributed(text: text, language: detectedLanguage, font: scaled)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
-                if let language, !language.isEmpty {
-                    Text(language.uppercased())
+                if let languageLabel {
+                    Text(languageLabel)
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
@@ -576,18 +638,34 @@ private struct MarkdownCodeBlock: View {
 
             if wrap {
                 if selectableText {
-                    SelectableTextView(
-                        text: text.isEmpty ? " " : text,
-                        markdown: false,
-                        font: codeUIFont,
-                        readingScale: readingScale,
-                        lineSpacing: 0,
-                        underlinePreviewLinks: false,
-                    )
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 12)
-                    .padding(.top, 2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if let highlightedNS {
+                        HighlightedCodeText(attributed: highlightedNS)
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 12)
+                            .padding(.top, 2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        SelectableTextView(
+                            text: text.isEmpty ? " " : text,
+                            markdown: false,
+                            font: codeUIFont,
+                            readingScale: readingScale,
+                            lineSpacing: 0,
+                            underlinePreviewLinks: false,
+                        )
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 12)
+                        .padding(.top, 2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else if let highlighted {
+                    Text(highlighted)
+                        .font(font)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 12)
+                        .padding(.top, 2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text(text.isEmpty ? " " : text)
                         .font(font)
@@ -598,14 +676,26 @@ private struct MarkdownCodeBlock: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    Text(text.isEmpty ? " " : text)
-                        .font(font)
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 12)
-                        .padding(.top, 2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                ScrollView(.horizontal) {
+                    if let highlighted {
+                        Text(highlighted)
+                            .font(font)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 12)
+                            .padding(.top, 2)
+                    } else {
+                        Text(text.isEmpty ? " " : text)
+                            .font(font)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 12)
+                            .padding(.top, 2)
+                    }
                 }
+                .scrollIndicators(.automatic)
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -623,6 +713,110 @@ private struct MarkdownCodeBlock: View {
             guard !Task.isCancelled else { return }
             copied = false
         }
+    }
+}
+
+/// A selectable code block whose characters are already coloured.
+///
+/// `SelectableTextView` draws a plain string. This is the same passive text
+/// view with the highlighted attributed string, so a wrapped fence can still
+/// be selected without losing the syntax colours.
+private struct HighlightedCodeText: UIViewRepresentable {
+    let attributed: NSAttributedString
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.isScrollEnabled = false
+        view.backgroundColor = .clear
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        view.textContainer.widthTracksTextView = true
+        view.showsVerticalScrollIndicator = false
+        view.showsHorizontalScrollIndicator = false
+        view.dataDetectorTypes = []
+        view.isFindInteractionEnabled = false
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.attributedText = attributed
+        return view
+    }
+
+    func updateUIView(_ uiView: UITextView, context: Context) {
+        guard uiView.attributedText != attributed else { return }
+        uiView.attributedText = attributed
+    }
+
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        uiView: UITextView,
+        context: Context,
+    ) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        let measured = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        return CGSize(width: width, height: ceil(measured.height))
+    }
+}
+
+/// Short conversation fences, remembered so a scrolling transcript does not
+/// re-lex the same block on every frame. A fence past the budget stays plain;
+/// the source preview has its own page for a whole file.
+@MainActor
+private enum CodeHighlightMemo {
+    static let byteBudget = 65_536
+
+    private struct Key: Hashable {
+        let text: String
+        let language: CodeSyntaxLanguage
+        let dark: Bool
+        let font: String
+    }
+
+    private static var swiftStore: [Key: AttributedString] = [:]
+    private static var nsStore: [String: NSAttributedString] = [:]
+
+    static func attributed(
+        text: String,
+        language: CodeSyntaxLanguage,
+        font: Font,
+        colorScheme: ColorScheme,
+    ) -> AttributedString? {
+        guard language != .plain, !text.isEmpty, text.utf8.count <= byteBudget else { return nil }
+        let key = Key(
+            text: text,
+            language: language,
+            dark: colorScheme == .dark,
+            font: String(describing: font),
+        )
+        if let hit = swiftStore[key] { return hit }
+        let value = CodeSyntaxTheme.attributedString(
+            for: text,
+            language: language,
+            font: font,
+            colorScheme: colorScheme,
+        )
+        if swiftStore.count > 32 { swiftStore.removeAll(keepingCapacity: true) }
+        swiftStore[key] = value
+        return value
+    }
+
+    static func nsAttributed(
+        text: String,
+        language: CodeSyntaxLanguage,
+        font: UIFont,
+    ) -> NSAttributedString? {
+        guard language != .plain, !text.isEmpty, text.utf8.count <= byteBudget else { return nil }
+        let key = "\(language.rawValue)\u{0}\(font.pointSize)\u{0}\(text)"
+        if let hit = nsStore[key] { return hit }
+        let value = CodeSyntaxTheme.attributedNSString(
+            for: text,
+            language: language,
+            font: font,
+            lineSpacing: 1,
+        )
+        if nsStore.count > 32 { nsStore.removeAll(keepingCapacity: true) }
+        nsStore[key] = value
+        return value
     }
 }
 

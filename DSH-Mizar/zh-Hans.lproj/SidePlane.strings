@@ -113,3 +113,16 @@
 "P2P direct connections do not carry file previews yet. Turn P2P direct off in Settings → Transfer, or connect over the local network or the relay." = "P2P 直连暂时不承载文件预览。可在设置 → 传输中关闭 P2P 直连，或改用局域网/中继连接。";
 "Done" = "完成";
 "Saved copy — shown without asking the computer" = "本地副本 —— 未向电脑确认";
+
+/* 源码预览：代码菜单和安静的说明。 */
+
+"Code options" = "代码选项";
+"Find in file" = "在文件中查找";
+"Copy code" = "拷贝代码";
+"Code copied" = "已拷贝";
+"Wrap lines" = "自动换行";
+"Don't wrap lines" = "不换行";
+"Showing the first 1 MB." = "仅显示前 1 MB。";
+"Opened as %@" = "以 %@ 打开";
+"1 line" = "1 行";
+"%lld lines" = "%lld 行";

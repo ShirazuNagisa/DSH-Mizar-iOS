@@ -1232,6 +1232,9 @@
 "This computer's AGI Mizar doesn't sync skills yet. Update the desktop app and they'll appear here." = "This computer's AGI Mizar doesn't sync skills yet. Update the desktop app and they'll appear here.";
 "The on-device agent has no skills. Connect a computer to browse them." = "The on-device agent has no skills. Connect a computer to browse them.";
 "No skills have been synced yet." = "No skills have been synced yet.";
+"Hide full description" = "Hide full description";
+"Insert %@" = "Insert %@";
+"Show full description" = "Show full description";
 /* Unified Live Activity destinations and feedback. */
 "Allowed once" = "Allowed once";
 "Approval" = "Approval";

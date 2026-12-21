@@ -11,10 +11,11 @@
 //  and the subagents, where a document had to fit in a 300-point column.
 //
 //  The chrome is the app's own, and only the app's own: a circular share button
-//  on the left, the file's original name in the middle, a circular close button
-//  on the right, and the viewer underneath. QuickLook draws its own system bar
-//  inside a Word document; that is the system's chrome and the requirement is
-//  that there is no *second app* toolbar, which there is not.
+//  on the left, the file's original name in the middle, and on the right a
+//  circular close button — or, for source, only the code options menu. QuickLook
+//  draws its own system bar inside a Word document; that is the system's chrome
+//  and the requirement is that there is no *second app* toolbar, which there is
+//  not.
 //
 
 import MizarKit
@@ -34,59 +35,156 @@ struct PreviewSheet: View {
     @State private var shareAnchor: UIView?
     /// Whether a share copy is being prepared.
     @State private var exporting = false
-    /// Why a share could not be prepared, when it could not. Drawn as one line
-    /// under the header rather than as an alert: the sheet is already modal.
+    /// Why a share could not be prepared, when it could not. Drawn as a floating
+    /// capsule rather than a bar, so it never interrupts the soft top edge.
     @State private var shareNote: String?
+    /// The source file's language and length, reported by ``SourcePreview``.
+    @State private var sourceMetadata: SourcePreviewMetadata?
+    /// Whether source lines wrap. Same switch as conversation code blocks.
+    @State private var sourceWrapLines = UserDefaults.standard.bool(forKey: MizarSettings.wrapCodeBlocksKey)
+    /// Incremented to present the system find bar over the source view.
+    @State private var sourceFindToken = 0
+    /// The "Copied" capsule. Clears itself after a moment.
+    @State private var sourceCopied = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
+        NavigationStack {
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Theme.paneBackground)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { previewToolbar }
+                .scrollEdgeEffectStyle(.soft, for: .vertical)
+        }
+        .background(Theme.paneBackground)
+        .overlay(alignment: .top) {
             if let shareNote {
                 Text(shareNote)
                     .font(.caption)
                     .foregroundStyle(Theme.waiting)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 6)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .liquidCapsule(interactive: false)
+                    .padding(.top, 8)
+                    .padding(.horizontal, 20)
                     .accessibilityIdentifier("preview.share.error")
             }
-            Divider()
-                .opacity(0.5)
-            content
         }
-        .background(Theme.paneBackground)
+        .overlay(alignment: .bottom) {
+            if sourceCopied {
+                Text(String(localized: "Code copied", table: SidePlaneTable.name))
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .liquidCapsule(interactive: false)
+                    .padding(.bottom, 28)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .animation(.snappy(duration: 0.25), value: sourceCopied)
+        .mizarFeedback(.success, trigger: sourceCopied) { _, isCopied in isCopied }
+        .task(id: sourceCopied) {
+            guard sourceCopied else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            sourceCopied = false
+        }
+        .onChange(of: preview.state) { _, _ in
+            if preview.current?.kind != .source {
+                sourceMetadata = nil
+                sourceWrapLines = UserDefaults.standard.bool(forKey: MizarSettings.wrapCodeBlocksKey)
+                sourceFindToken = 0
+            }
+        }
         // No identifier on this container: SwiftUI propagates a container's
         // accessibility identifier to every element below it, which would replace
         // the share/close buttons' and the viewers' own identifiers with one
         // name for the whole sheet.
     }
 
-    // MARK: - Header
+    // MARK: - Toolbar
 
-    /// Share, name, close. The name is centred on the *sheet*, not between the
-    /// buttons, so a longer accessibility label beside it cannot shift it.
-    private var header: some View {
-        ZStack {
-            Text(title)
-                .font(.headline)
-                .lineLimit(2)
-                .truncationMode(.middle)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 56)
-                // VoiceOver reads the whole name even when it truncates.
-                .accessibilityLabel(Text(title))
-                .accessibilityIdentifier("preview.title")
-
-            HStack(spacing: 0) {
-                shareButton
-                Spacer(minLength: 0)
+    @ToolbarContentBuilder
+    private var previewToolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            shareButton
+        }
+        ToolbarItem(placement: .principal) {
+            VStack(spacing: 1) {
+                Text(title)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .accessibilityLabel(Text(title))
+                    .accessibilityIdentifier("preview.title")
+                if let meta = sourceMetadata, preview.current?.kind == .source {
+                    sourceSubtitle(meta)
+                }
+            }
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            if preview.current?.kind == .source {
+                codeMenu
+                    .disabled(sourceMetadata == nil)
+            } else {
                 closeButton
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .frame(minHeight: 56)
+    }
+
+    /// Language and length. The caption identifier stays on the bottom pill
+    /// when that pill is showing, so VoiceOver does not hear it twice.
+    @ViewBuilder
+    private func sourceSubtitle(_ meta: SourcePreviewMetadata) -> some View {
+        let label = Text(verbatim: "\(meta.language.displayName) · \(lineCountText(meta.lineCount))")
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        if meta.truncated || meta.encoding != .utf8 {
+            label
+        } else {
+            label.accessibilityIdentifier("preview.source.caption")
+        }
+    }
+
+    private func lineCountText(_ count: Int) -> String {
+        count == 1
+            ? String(localized: "1 line", table: SidePlaneTable.name)
+            : String(format: String(localized: "%lld lines", table: SidePlaneTable.name), Int64(count))
+    }
+
+    private var codeMenu: some View {
+        Menu {
+            Button {
+                sourceFindToken += 1
+            } label: {
+                Label(String(localized: "Find in file", table: SidePlaneTable.name), systemImage: "magnifyingglass")
+            }
+            Button {
+                guard let text = sourceMetadata?.rawText else { return }
+                UIPasteboard.general.string = text
+                sourceCopied = true
+            } label: {
+                Label(String(localized: "Copy code", table: SidePlaneTable.name), systemImage: "doc.on.doc")
+            }
+            Button {
+                sourceWrapLines.toggle()
+            } label: {
+                // Two literals: `String(localized:)` only accepts a localization
+                // value, and a runtime ternary collapses to `String`.
+                if sourceWrapLines {
+                    Label(String(localized: "Don't wrap lines", table: SidePlaneTable.name), systemImage: "text.alignleft")
+                } else {
+                    Label(String(localized: "Wrap lines", table: SidePlaneTable.name), systemImage: "arrow.turn.down.left")
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .accessibilityLabel(Text(String(localized: "Code options", table: SidePlaneTable.name)))
+        .accessibilityIdentifier("preview.code.menu")
     }
 
     /// The file's original name, falling back to the cache's own when the
@@ -106,15 +204,9 @@ struct PreviewSheet: View {
         Button {
             share()
         } label: {
-            GlassCircleLabel(size: 40) {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(canShare ? Theme.accentText : Color.secondary)
-            }
+            Image(systemName: "square.and.arrow.up")
         }
-        .buttonStyle(.plain)
         .disabled(!canShare || exporting)
-        .frame(width: 44, height: 44)
         .accessibilityLabel(Text(String(localized: "Share file", table: SidePlaneTable.name)))
         .accessibilityIdentifier("preview.share")
         // The unit that pins the popover on iPad. Zero-sized on purpose: the
@@ -129,14 +221,8 @@ struct PreviewSheet: View {
         Button {
             preview.dismiss(requestId: request.id)
         } label: {
-            GlassCircleLabel(size: 40) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.primary)
-            }
+            Image(systemName: "xmark")
         }
-        .buttonStyle(.plain)
-        .frame(width: 44, height: 44)
         .accessibilityLabel(Text(String(localized: "Close preview", table: SidePlaneTable.name)))
         .accessibilityIdentifier("preview.close")
     }
@@ -205,7 +291,13 @@ struct PreviewSheet: View {
         case .word:
             DocumentPreview(url: url)
         case .source:
-            SourcePreview(url: url)
+            SourcePreview(
+                url: url,
+                fileName: preview.current?.name,
+                wrapLines: sourceWrapLines,
+                findRequestToken: sourceFindToken,
+                onMetadata: { sourceMetadata = $0 },
+            )
         case .image:
             ImagePreview(url: url)
         case .other:

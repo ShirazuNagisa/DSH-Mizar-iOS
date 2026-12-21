@@ -112,3 +112,16 @@
 "P2P direct connections do not carry file previews yet. Turn P2P direct off in Settings → Transfer, or connect over the local network or the relay." = "P2P direct connections do not carry file previews yet. Turn P2P direct off in Settings → Transfer, or connect over the local network or the relay.";
 "Done" = "Done";
 "Saved copy — shown without asking the computer" = "Saved copy — shown without asking the computer";
+
+/* Source preview: the code menu and the quiet caption. */
+
+"Code options" = "Code options";
+"Find in file" = "Find in file";
+"Copy code" = "Copy code";
+"Code copied" = "Code copied";
+"Wrap lines" = "Wrap lines";
+"Don't wrap lines" = "Don't wrap lines";
+"Showing the first 1 MB." = "Showing the first 1 MB.";
+"Opened as %@" = "Opened as %@";
+"1 line" = "1 line";
+"%lld lines" = "%lld lines";

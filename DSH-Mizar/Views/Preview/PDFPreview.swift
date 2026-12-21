@@ -27,6 +27,7 @@ struct PDFPreview: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             PDFDocumentView(url: url)
+                .ignoresSafeArea(.container, edges: [.top, .bottom])
             if pages > 1 {
                 Text(String(format: String(localized: "%lld pages"), pages))
                     .font(.caption2)
@@ -60,14 +61,28 @@ private struct PDFDocumentView: UIViewRepresentable {
         view.displayDirection = .vertical
         view.backgroundColor = .clear
         view.document = PDFDocument(url: url)
+        softenEdges(view)
         context.coordinator.url = url
         return view
     }
 
     func updateUIView(_ view: PDFView, context: Context) {
+        softenEdges(view)
         guard context.coordinator.url != url else { return }
         context.coordinator.url = url
         view.document = PDFDocument(url: url)
+        softenEdges(view)
+    }
+
+    /// The PDF's own scroller, so pages blur into the navigation bar the way
+    /// a text page does. PDFKit builds that scroller when the document lands.
+    private func softenEdges(_ view: PDFView) {
+        guard let scroll = view.subviews.compactMap({ $0 as? UIScrollView }).first else { return }
+        scroll.contentInsetAdjustmentBehavior = .automatic
+        if #available(iOS 26.0, *) {
+            scroll.topEdgeEffect.style = .soft
+            scroll.bottomEdgeEffect.style = .soft
+        }
     }
 
     func makeCoordinator() -> Coordinator {

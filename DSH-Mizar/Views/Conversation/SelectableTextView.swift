@@ -31,6 +31,148 @@ extension EnvironmentValues {
     }
 }
 
+/// Whether the conversation is moving under the finger.
+///
+/// Not observed: a scroll tick must not redraw the transcript. Message links
+/// read it at the moment of the tap.
+@MainActor
+final class ConversationScrollActivity {
+    var isScrolling = false
+    var lastScrollEndedAt: Date?
+
+    /// Records a scroll-phase transition. The cooldown clock starts only when
+    /// a drag, coast, or bounce actually ends.
+    func noteScrolling(_ scrolling: Bool, now: Date = .now) {
+        if isScrolling, !scrolling {
+            lastScrollEndedAt = now
+        }
+        isScrolling = scrolling
+    }
+
+    func timeSinceScrollEnded(at now: Date = .now) -> TimeInterval? {
+        lastScrollEndedAt.map { now.timeIntervalSince($0) }
+    }
+
+    func allowsLinkTap(at now: Date = .now) -> Bool {
+        LinkTapGuard.allowsActivation(
+            beganWhileScrolling: isScrolling,
+            currentlyScrolling: isScrolling,
+            touchMovement: 0,
+            scrollOffsetDrift: 0,
+            timeSinceScrollEnded: timeSinceScrollEnded(at: now),
+        )
+    }
+}
+
+private struct ConversationScrollActivityKey: EnvironmentKey {
+    static let defaultValue: ConversationScrollActivity? = nil
+}
+
+extension EnvironmentValues {
+    var conversationScrollActivity: ConversationScrollActivity? {
+        get { self[ConversationScrollActivityKey.self] }
+        set { self[ConversationScrollActivityKey.self] = newValue }
+    }
+}
+
+/// A tap on a link is a tap only when the finger and the page both stayed put.
+enum LinkTapGuard {
+    static let maxTapMovement: CGFloat = 8
+    static let maxScrollDrift: CGFloat = 2
+    static let scrollCooldown: TimeInterval = 0.18
+
+    static func allowsActivation(
+        beganWhileScrolling: Bool,
+        currentlyScrolling: Bool,
+        touchMovement: CGFloat,
+        scrollOffsetDrift: CGFloat,
+        timeSinceScrollEnded: TimeInterval?,
+    ) -> Bool {
+        if beganWhileScrolling || currentlyScrolling { return false }
+        if touchMovement > maxTapMovement { return false }
+        if scrollOffsetDrift > maxScrollDrift { return false }
+        if let timeSinceScrollEnded, timeSinceScrollEnded < scrollCooldown { return false }
+        return true
+    }
+}
+
+/// The conversation's text view: selectable, but it does not scroll itself.
+///
+/// Link activation is refused while the enclosing conversation is dragging,
+/// coasting, or still inside the short cooldown after a scroll. A finger that
+/// moved, or a page that drifted, is a scroll, not a tap.
+@MainActor
+final class PassiveSelectableTextView: UITextView {
+    weak var scrollActivity: ConversationScrollActivity?
+    private var touchBeganWindowPoint: CGPoint?
+    private var touchMovement: CGFloat = 0
+    private var touchBeganScrollOffset: CGPoint?
+    private var touchBeganWhileScrolling = false
+    private var touchBeganTimeSinceScrollEnd: TimeInterval?
+
+    /// The first scroll view above this one. This view is itself a scroll view
+    /// with scrolling turned off, so the walk starts at the superview.
+    private var enclosingScrollView: UIScrollView? {
+        var view = superview
+        while let current = view {
+            if let scroll = current as? UIScrollView { return scroll }
+            view = current.superview
+        }
+        return nil
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let touch = touches.first {
+            touchBeganWindowPoint = touch.location(in: nil)
+            touchMovement = 0
+            touchBeganScrollOffset = enclosingScrollView?.contentOffset
+            let scroll = enclosingScrollView
+            touchBeganWhileScrolling = (scrollActivity?.isScrolling == true)
+                || (scroll?.isDragging == true)
+                || (scroll?.isDecelerating == true)
+            touchBeganTimeSinceScrollEnd = scrollActivity?.timeSinceScrollEnded()
+        }
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let touch = touches.first, let began = touchBeganWindowPoint {
+            let point = touch.location(in: nil)
+            touchMovement = max(touchMovement, hypot(point.x - began.x, point.y - began.y))
+        }
+        super.touchesMoved(touches, with: event)
+    }
+
+    var allowsLinkActivation: Bool {
+        let scroll = enclosingScrollView
+        let currentlyScrolling = (scrollActivity?.isScrolling == true)
+            || (scroll?.isDragging == true)
+            || (scroll?.isDecelerating == true)
+        let drift: CGFloat
+        if let began = touchBeganScrollOffset, let offset = scroll?.contentOffset {
+            drift = hypot(offset.x - began.x, offset.y - began.y)
+        } else {
+            drift = 0
+        }
+        return LinkTapGuard.allowsActivation(
+            beganWhileScrolling: touchBeganWhileScrolling,
+            currentlyScrolling: currentlyScrolling,
+            touchMovement: touchMovement,
+            scrollOffsetDrift: drift,
+            timeSinceScrollEnded: Self.earliest(touchBeganTimeSinceScrollEnd, scrollActivity?.timeSinceScrollEnded()),
+        )
+    }
+
+    private static func earliest(_ first: TimeInterval?, _ second: TimeInterval?) -> TimeInterval? {
+        switch (first, second) {
+        case let (a?, b?): min(a, b)
+        case let (a?, nil): a
+        case let (nil, b?): b
+        case (nil, nil): nil
+        }
+    }
+}
+
 struct SelectableTextView: UIViewRepresentable {
     let text: String
     /// Parse inline Markdown (paragraphs, headings, list items, quotes) or draw
@@ -51,13 +193,15 @@ struct SelectableTextView: UIViewRepresentable {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openDeliveredFile) private var openDeliveredFile
+    @Environment(\.conversationScrollActivity) private var scrollActivity
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
 
-    func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+    func makeUIView(context: Context) -> PassiveSelectableTextView {
+        let view = PassiveSelectableTextView()
+        view.scrollActivity = scrollActivity
         view.isEditable = false
         view.isSelectable = true
         view.isScrollEnabled = false
@@ -76,7 +220,8 @@ struct SelectableTextView: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ uiView: UITextView, context: Context) {
+    func updateUIView(_ uiView: PassiveSelectableTextView, context: Context) {
+        uiView.scrollActivity = scrollActivity
         context.coordinator.openDeliveredFile = openDeliveredFile
         let resolvedFont = resolvedFont
         let fingerprint = RenderFingerprint(
@@ -105,7 +250,7 @@ struct SelectableTextView: UIViewRepresentable {
 
     func sizeThatFits(
         _ proposal: ProposedViewSize,
-        uiView: UITextView,
+        uiView: PassiveSelectableTextView,
         context: Context,
     ) -> CGSize? {
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
@@ -214,22 +359,78 @@ struct SelectableTextView: UIViewRepresentable {
         var lastFingerprint: RenderFingerprint?
         var openDeliveredFile: (@MainActor (String) -> Void)?
 
+        /// A link's primary action. The handler runs later, on the tap, and
+        /// never opens a file while this method itself is only being asked
+        /// what the action should be.
+        func primaryAction(
+            for url: URL,
+            in textView: UITextView,
+            defaultAction: UIAction,
+        ) -> UIAction? {
+            if let path = LocalFileLink.path(in: url),
+               PreviewKind(fileName: path).isPreviewable,
+               openDeliveredFile != nil {
+                return UIAction { [weak self, weak textView] _ in
+                    // UIKit performs the action on the main thread. The handler
+                    // is a preconcurrency block, so isolation is assumed rather
+                    // than hopped — a hop would open the file a turn too late.
+                    MainActor.assumeIsolated {
+                        guard let self, let textView, self.allowsActivation(in: textView) else { return }
+                        self.openDeliveredFile?(path)
+                    }
+                }
+            }
+            if url.scheme == nil || url.scheme?.lowercased() == "file" || LocalFileLink.path(in: url) != nil {
+                return nil
+            }
+            return UIAction { [weak self, weak textView] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let textView, self.allowsActivation(in: textView) else { return }
+                    UIApplication.shared.open(url)
+                }
+            }
+        }
+
+        /// The floating menu for a link. Previewable files have none: the tap
+        /// opens them. Anything else keeps the system menu, unless the page is
+        /// still moving.
+        func menuConfiguration(
+            for url: URL,
+            in textView: UITextView,
+            defaultMenu: UIMenu,
+        ) -> UITextItem.MenuConfiguration? {
+            if let path = LocalFileLink.path(in: url),
+               PreviewKind(fileName: path).isPreviewable,
+               openDeliveredFile != nil {
+                return nil
+            }
+            guard allowsActivation(in: textView) else { return nil }
+            return UITextItem.MenuConfiguration(menu: defaultMenu)
+        }
+
+        func allowsActivation(in textView: UITextView) -> Bool {
+            guard let passive = textView as? PassiveSelectableTextView else { return true }
+            return passive.allowsLinkActivation
+        }
+
         func textView(
             _ textView: UITextView,
             primaryActionFor textItem: UITextItem,
             defaultAction: UIAction,
         ) -> UIAction? {
             guard case .link(let url) = textItem.content else { return defaultAction }
-            if let path = LocalFileLink.path(in: url),
-               PreviewKind(fileName: path).isPreviewable,
-               let openDeliveredFile {
-                openDeliveredFile(path)
-                return nil
+            return primaryAction(for: url, in: textView, defaultAction: defaultAction)
+        }
+
+        func textView(
+            _ textView: UITextView,
+            menuConfigurationFor textItem: UITextItem,
+            defaultMenu: UIMenu,
+        ) -> UITextItem.MenuConfiguration? {
+            guard case .link(let url) = textItem.content else {
+                return UITextItem.MenuConfiguration(menu: defaultMenu)
             }
-            if url.scheme == nil || url.scheme?.lowercased() == "file" {
-                return nil
-            }
-            return defaultAction
+            return menuConfiguration(for: url, in: textView, defaultMenu: defaultMenu)
         }
     }
 }

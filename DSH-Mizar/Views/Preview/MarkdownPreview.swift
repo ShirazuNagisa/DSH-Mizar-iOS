@@ -36,8 +36,14 @@ struct MarkdownPreview: View {
                 ScrollView {
                     MarkdownBlocksView(blocks: blocks)
                         .padding(.horizontal, 16)
+                        .padding(.top, 12)
                         .padding(.bottom, 28)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .containerRelativeFrame(.horizontal)
                 }
+                // The page slides under the floating navigation bar, and the
+                // same soft edge continues to the bottom of the sheet.
+                .scrollEdgeEffectStyle(.soft, for: .vertical)
                 // Selectable: a report is something an operator copies out of.
                 .textSelection(.enabled)
                 .accessibilityIdentifier("preview.markdown")

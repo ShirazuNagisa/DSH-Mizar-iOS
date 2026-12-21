@@ -402,6 +402,9 @@ struct SessionDetailView: View {
     /// an instant scroll in the middle of a bounce is the page jumping out
     /// from under the thumb instead of springing back.
     @State private var userScrolling = false
+    /// Read by message links at tap time. Not observed, so a scroll tick does
+    /// not redraw the transcript.
+    @State private var conversationScrollActivity = ConversationScrollActivity()
     /// Which bottom seek is current, so a later one takes over from an
     /// earlier one instead of the two of them aiming in turns.
     @State private var bottomSeek = 0
@@ -682,6 +685,7 @@ struct SessionDetailView: View {
             // while a page is being placed, which is the one thing the gate
             // must not do.
             conversationScroll(proxy: proxy)
+                .environment(\.conversationScrollActivity, conversationScrollActivity)
                 .task(id: PlacementKey(sessionId: sessionId, round: placementRound)) {
                     await placeInitially(proxy: proxy)
                 }
@@ -1443,6 +1447,7 @@ struct SessionDetailView: View {
             // the spring back from past either end. Not `.animating`, which
             // is this screen's own scrolls.
             userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
+            conversationScrollActivity.noteScrolling(userScrolling)
             if userScrolling {
                 userHasScrolled = true
                 bottomSeek &+= 1
