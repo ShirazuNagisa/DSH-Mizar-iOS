@@ -89,7 +89,7 @@ struct OnboardingView: View {
     }
 
     private static let desktopReleaseURL = URL(
-        string: "https://github.com/ShirazuNagisa/AGI-Mizar/releases",
+        string: "https://github.com/DSH-Mizar-Dev/AGI-Mizar/releases",
     )!
 
     private var visibleSteps: [OnboardingStep] {

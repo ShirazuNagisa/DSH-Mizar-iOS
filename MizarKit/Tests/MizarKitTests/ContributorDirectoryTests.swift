@@ -35,8 +35,8 @@ private final class Clock: @unchecked Sendable {
 }
 
 private let repos = [
-    ContributorRepo(owner: "ShirazuNagisa", name: "DSH-Mizar"),
-    ContributorRepo(owner: "ShirazuNagisa", name: "DSH-Mizar-Android"),
+    ContributorRepo(owner: "DSH-Mizar-Dev", name: "DSH-Mizar"),
+    ContributorRepo(owner: "DSH-Mizar-Dev", name: "DSH-Mizar-Android"),
 ]
 
 private func contributorJSON(_ login: String, _ commits: Int) -> String {
@@ -160,9 +160,9 @@ func sumsCommitsAcrossRepositories() async throws {
         cacheDirectory: directory,
         transport: transport,
         repositories: [
-            ContributorRepo(owner: "ShirazuNagisa", name: "DSH-Mizar"),
-            ContributorRepo(owner: "ShirazuNagisa", name: "DSH-Mizar-iOS"),
-            ContributorRepo(owner: "ShirazuNagisa", name: "DSH-Mizar-Android"),
+            ContributorRepo(owner: "DSH-Mizar-Dev", name: "DSH-Mizar"),
+            ContributorRepo(owner: "DSH-Mizar-Dev", name: "DSH-Mizar-iOS"),
+            ContributorRepo(owner: "DSH-Mizar-Dev", name: "DSH-Mizar-Android"),
         ],
     )
     let snapshot = try #require(await store.refresh(force: true))

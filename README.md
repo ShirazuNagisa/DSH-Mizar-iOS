@@ -20,7 +20,7 @@
   <img alt="iPadOS 26+" src="https://img.shields.io/badge/iPadOS-26%2B-1C2033?style=flat-square&logo=apple&logoColor=white">
   <img alt="Liquid Glass" src="https://img.shields.io/badge/UI-Liquid_Glass-4D6BFE?style=flat-square">
   <a href="LICENSE"><img alt="GPL-3.0" src="https://img.shields.io/badge/License-GPL--3.0-4D6BFE?style=flat-square"></a>
-  <a href="https://github.com/ShirazuNagisa/DSH-Mizar-iOS/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/ShirazuNagisa/DSH-Mizar-iOS?style=flat-square&logo=github&label=Stars&color=4D6BFE"></a>
+  <a href="https://github.com/DSH-Mizar-Dev/DSH-Mizar-iOS/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/DSH-Mizar-Dev/DSH-Mizar-iOS?style=flat-square&logo=github&label=Stars&color=4D6BFE"></a>
 </p>
 
 [界面美学](#showcase) · [三步上手](#start) · [核心能力](#features) · [连接架构](#link) · [锁屏与本地 Agent](#platform) · [账户与隐私](#account) · [生态仓库](#repos) · [开发指南](#dev)
@@ -141,14 +141,14 @@ DSH-Mizar 以 **Apple Design** 为默认视觉语言，围绕 **iOS 26+ Liquid G
 
 **立即安装：**
 - **App Store（推荐）**：[**下载 DSH-Mizar**](https://apps.apple.com/app/dsh-mizar/id6822806461)（需要 iOS / iPadOS 26 及以上）
-- **电脑端宿主**：在 macOS 或 Windows 安装 [**AGI Mizar**](https://github.com/ShirazuNagisa/AGI-Mizar)，装上 `dsh-mizar` 插件并重启 DSH
+- **电脑端宿主**：在 macOS 或 Windows 安装 [**AGI Mizar**](https://github.com/DSH-Mizar-Dev/AGI-Mizar)，装上 `dsh-mizar` 插件并重启 DSH
 - **抢先测试版（可选）**：[TestFlight 公测通道](https://testflight.apple.com/join/MyaqdT1z) · 想自行编译请看 [开发指南](#dev)
 
 <table>
   <tr>
     <td valign="top" width="33%">
       <b>① 准备电脑宿主</b><br><br>
-      <sub>安装 <a href="https://github.com/ShirazuNagisa/AGI-Mizar">AGI Mizar</a> 桌面端，在插件面板装好 <code>dsh-mizar</code> 并重启 DSH。</sub>
+      <sub>安装 <a href="https://github.com/DSH-Mizar-Dev/AGI-Mizar">AGI Mizar</a> 桌面端，在插件面板装好 <code>dsh-mizar</code> 并重启 DSH。</sub>
     </td>
     <td valign="top" width="33%">
       <b>② 登录同一账户</b><br><br>
@@ -230,7 +230,7 @@ flowchart LR
 ```
 
 - **局域网优先（可选）**：在「设置 → 传输 → 局域网优先」开启后，手动刷新或回到前台时会自动探测同网段主机，严格校验 **Host ID 一致** 后无感切至直连，绝不误连他人设备。
-- **自建中继无限制**：中继端 [DSH-Mizar-Relay](https://github.com/ShirazuNagisa/DSH-Mizar-Relay) 完全开源，部署后在首次引导或「设置 → 服务器」填入地址即可使用。
+- **自建中继无限制**：中继端 [DSH-Mizar-Relay](https://github.com/DSH-Mizar-Dev/DSH-Mizar-Relay) 完全开源，部署后在首次引导或「设置 → 服务器」填入地址即可使用。
 
 | 维度 | 局域网直连 | 官方中继（免费） | 官方中继（付费） | 自建中继 |
 |---|---|---|---|---|
@@ -291,10 +291,10 @@ flowchart LR
 
 | 仓库 | 定位 |
 |---|---|
-| [**AGI Mizar**](https://github.com/ShirazuNagisa/AGI-Mizar) | 电脑侧宿主：配对管理、中继隧道、推送与协议核心（**先装它**） |
-| [**DSH-Mizar**](https://github.com/ShirazuNagisa/DSH-Mizar) | DSH 插件：将本机 DSH 进程接入 AGI Mizar |
-| [**DSH-Mizar-Relay**](https://github.com/ShirazuNagisa/DSH-Mizar-Relay) | 开源中继服务器，支持一键自建 |
-| [**Mizarllm**](https://github.com/ShirazuNagisa/Mizarllm) | 桌面端可选的回合完成判官模型 |
+| [**AGI Mizar**](https://github.com/DSH-Mizar-Dev/AGI-Mizar) | 电脑侧宿主：配对管理、中继隧道、推送与协议核心（**先装它**） |
+| [**DSH-Mizar**](https://github.com/DSH-Mizar-Dev/DSH-Mizar) | DSH 插件：将本机 DSH 进程接入 AGI Mizar |
+| [**DSH-Mizar-Relay**](https://github.com/DSH-Mizar-Dev/DSH-Mizar-Relay) | 开源中继服务器，支持一键自建 |
+| [**Mizarllm**](https://github.com/DSH-Mizar-Dev/Mizarllm) | 桌面端可选的回合完成判官模型 |
 | **本仓库（DSH-Mizar-iOS）** | iOS / iPadOS 原生客户端 |
 
 <br>
@@ -309,7 +309,7 @@ flowchart LR
 需要 **Xcode 26+** 与 **iOS / iPadOS 26+** SDK。
 
 ```sh
-git clone git@github.com:ShirazuNagisa/DSH-Mizar-iOS.git
+git clone git@github.com:DSH-Mizar-Dev/DSH-Mizar-iOS.git
 cd DSH-Mizar-iOS
 npm install                      # 仅安装 ws 供模拟主机使用；App 本体零第三方依赖
 scripts/ios.sh run               # 编译并启动模拟器
@@ -368,7 +368,7 @@ scripts/release.sh upload        # 上传至 App Store Connect
 | `media/` | README 展示截图（浅色 / 深色 / iPad） |
 | `scripts/` | 编译、测试、模拟主机、打包与门禁脚本 |
 
-**CI**（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在每个 PR 上自动执行内核校验、单元测试与快照套件；添加 `ui` 标签后运行 UI 套件。协议规范详见桌面端 [`docs/protocol-v1.md`](https://github.com/ShirazuNagisa/AGI-Mizar/blob/main/docs/protocol-v1.md)。
+**CI**（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在每个 PR 上自动执行内核校验、单元测试与快照套件；添加 `ui` 标签后运行 UI 套件。协议规范详见桌面端 [`docs/protocol-v1.md`](https://github.com/DSH-Mizar-Dev/AGI-Mizar/blob/main/docs/protocol-v1.md)。
 
 </details>
 

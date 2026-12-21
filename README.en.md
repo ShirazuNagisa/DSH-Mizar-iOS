@@ -20,7 +20,7 @@
   <img alt="iPadOS 26+" src="https://img.shields.io/badge/iPadOS-26%2B-1C2033?style=flat-square&logo=apple&logoColor=white">
   <img alt="Liquid Glass" src="https://img.shields.io/badge/UI-Liquid_Glass-4D6BFE?style=flat-square">
   <a href="LICENSE"><img alt="GPL-3.0" src="https://img.shields.io/badge/License-GPL--3.0-4D6BFE?style=flat-square"></a>
-  <a href="https://github.com/ShirazuNagisa/DSH-Mizar-iOS/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/ShirazuNagisa/DSH-Mizar-iOS?style=flat-square&logo=github&label=Stars&color=4D6BFE"></a>
+  <a href="https://github.com/DSH-Mizar-Dev/DSH-Mizar-iOS/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/DSH-Mizar-Dev/DSH-Mizar-iOS?style=flat-square&logo=github&label=Stars&color=4D6BFE"></a>
 </p>
 
 [Interface &amp; Craft](#showcase) · [Quick Start](#start) · [Capabilities](#features) · [Transport](#link) · [Lock Screen &amp; Local Agent](#platform) · [Account &amp; Privacy](#account) · [Ecosystem](#repos) · [Development](#dev)
@@ -141,14 +141,14 @@ On iPad, the interface opens up into a spacious studio layout: the conversation 
 
 **Install:**
 - **App Store (Recommended)**: [**Download DSH-Mizar**](https://apps.apple.com/app/dsh-mizar/id6822806461) (requires iOS / iPadOS 26 or later)
-- **Desktop Host**: Install [**AGI Mizar**](https://github.com/ShirazuNagisa/AGI-Mizar) on macOS or Windows, add the `dsh-mizar` plugin, and restart DSH
+- **Desktop Host**: Install [**AGI Mizar**](https://github.com/DSH-Mizar-Dev/AGI-Mizar) on macOS or Windows, add the `dsh-mizar` plugin, and restart DSH
 - **Early Beta (Optional)**: [TestFlight channel](https://testflight.apple.com/join/MyaqdT1z) · Building from source? Jump to [Development](#dev)
 
 <table>
   <tr>
     <td valign="top" width="33%">
       <b>1. Set up the desktop host</b><br><br>
-      <sub>Install <a href="https://github.com/ShirazuNagisa/AGI-Mizar">AGI Mizar</a> on your Mac or PC, install the <code>dsh-mizar</code> plugin, and restart DSH.</sub>
+      <sub>Install <a href="https://github.com/DSH-Mizar-Dev/AGI-Mizar">AGI Mizar</a> on your Mac or PC, install the <code>dsh-mizar</code> plugin, and restart DSH.</sub>
     </td>
     <td valign="top" width="33%">
       <b>2. Sign in to the same account</b><br><br>
@@ -230,7 +230,7 @@ flowchart LR
 ```
 
 - **LAN first (optional)**: enable **Settings → Transport → LAN first** to probe the local network on manual refresh or foreground return, switching seamlessly to a direct socket only after verifying an exact **host ID match**.
-- **Self-hostable relay**: [DSH-Mizar-Relay](https://github.com/ShirazuNagisa/DSH-Mizar-Relay) is completely open source — point the app to your own server from onboarding or **Settings → Server**.
+- **Self-hostable relay**: [DSH-Mizar-Relay](https://github.com/DSH-Mizar-Dev/DSH-Mizar-Relay) is completely open source — point the app to your own server from onboarding or **Settings → Server**.
 
 | Capability | Direct LAN | Official Relay (Free) | Official Relay (Paid) | Self-Hosted Relay |
 |---|---|---|---|---|
@@ -291,10 +291,10 @@ Legal: [Privacy Policy](https://dsh-mizar.shirazu-nagisa.com/privacy/) · [Terms
 
 | Repository | Role |
 |---|---|
-| [**AGI Mizar**](https://github.com/ShirazuNagisa/AGI-Mizar) | Desktop host: pairing, relay tunnel, push notifications, and protocol core (**install first**) |
-| [**DSH-Mizar**](https://github.com/ShirazuNagisa/DSH-Mizar) | DSH plugin bridging your local DSH process into AGI Mizar |
-| [**DSH-Mizar-Relay**](https://github.com/ShirazuNagisa/DSH-Mizar-Relay) | Open-source relay server, ready for self-hosting |
-| [**Mizarllm**](https://github.com/ShirazuNagisa/Mizarllm) | Optional desktop judge model for turn completion |
+| [**AGI Mizar**](https://github.com/DSH-Mizar-Dev/AGI-Mizar) | Desktop host: pairing, relay tunnel, push notifications, and protocol core (**install first**) |
+| [**DSH-Mizar**](https://github.com/DSH-Mizar-Dev/DSH-Mizar) | DSH plugin bridging your local DSH process into AGI Mizar |
+| [**DSH-Mizar-Relay**](https://github.com/DSH-Mizar-Dev/DSH-Mizar-Relay) | Open-source relay server, ready for self-hosting |
+| [**Mizarllm**](https://github.com/DSH-Mizar-Dev/Mizarllm) | Optional desktop judge model for turn completion |
 | **This repository (DSH-Mizar-iOS)** | Native iOS / iPadOS client |
 
 <br>
@@ -309,7 +309,7 @@ Legal: [Privacy Policy](https://dsh-mizar.shirazu-nagisa.com/privacy/) · [Terms
 Requires **Xcode 26+** and the **iOS / iPadOS 26+** SDK.
 
 ```sh
-git clone git@github.com:ShirazuNagisa/DSH-Mizar-iOS.git
+git clone git@github.com:DSH-Mizar-Dev/DSH-Mizar-iOS.git
 cd DSH-Mizar-iOS
 npm install                      # only `ws` for the mock host; the app itself has zero external deps
 scripts/ios.sh run               # build and launch in the simulator
@@ -368,7 +368,7 @@ Signing requires a paid Apple Developer account (`MIZAR_TEAM_ID` overrides the t
 | `media/` | Light, Dark, and iPad README showcase assets |
 | `scripts/` | Build, test, mock host, release, and gate scripts |
 
-**CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the kernel check, unit suite, and snapshots on every PR; adding the `ui` label triggers the UI suite. Protocol specification lives in [`docs/protocol-v1.md`](https://github.com/ShirazuNagisa/AGI-Mizar/blob/main/docs/protocol-v1.md).
+**CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the kernel check, unit suite, and snapshots on every PR; adding the `ui` label triggers the UI suite. Protocol specification lives in [`docs/protocol-v1.md`](https://github.com/DSH-Mizar-Dev/AGI-Mizar/blob/main/docs/protocol-v1.md).
 
 </details>
 

@@ -31,10 +31,10 @@ public struct ContributorRepo: Sendable, Hashable, Codable {
 
     /// The four repositories the app is built from.
     public static let all: [ContributorRepo] = [
-        ContributorRepo(owner: "ShirazuNagisa", name: "DSH-Mizar"),
-        ContributorRepo(owner: "ShirazuNagisa", name: "DSH-Mizar-iOS"),
-        ContributorRepo(owner: "ShirazuNagisa", name: "DSH-Mizar-Relay"),
-        ContributorRepo(owner: "ShirazuNagisa", name: "DSH-Mizar-Android"),
+        ContributorRepo(owner: "DSH-Mizar-Dev", name: "DSH-Mizar"),
+        ContributorRepo(owner: "DSH-Mizar-Dev", name: "DSH-Mizar-iOS"),
+        ContributorRepo(owner: "DSH-Mizar-Dev", name: "DSH-Mizar-Relay"),
+        ContributorRepo(owner: "DSH-Mizar-Dev", name: "DSH-Mizar-Android"),
     ]
 }
 

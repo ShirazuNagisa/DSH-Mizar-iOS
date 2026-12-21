@@ -210,7 +210,7 @@ struct AboutSettingsView: View {
     private func openSource() {
         // The system's own opener, so the operator's browser choice is honoured
         // and nothing here pretends to be a browser view.
-        guard let url = URL(string: "https://github.com/ShirazuNagisa/DSH-Mizar") else { return }
+        guard let url = URL(string: "https://github.com/DSH-Mizar-Dev/DSH-Mizar") else { return }
         openURL(url)
     }
 
