@@ -36,7 +36,9 @@ struct MizarNetQUICEngineTests {
         punchRounds: 6,
         punchInterval: .milliseconds(60),
         streamChunkBytes: 512,
-        stunBudget: .milliseconds(500),
+        // Leave headroom for heavily loaded shared CI runners; dial timeouts
+        // are passed explicitly per call and are unaffected by this budget.
+        stunBudget: .seconds(5),
     )
 
     /// A started engine, plus the loopback address its peers can dial.
