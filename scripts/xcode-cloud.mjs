@@ -185,7 +185,7 @@ async function paginate(pathname) {
   return items
 }
 
-async function resolveProduct(token) {
+async function resolveProduct() {
   const json = await api('/v1/ciProducts?include=app&limit=200')
   const apps = new Map((json.included || []).filter((i) => i.type === 'apps').map((a) => [a.id, a]))
   const products = json.data || []
@@ -203,7 +203,7 @@ async function resolveProduct(token) {
   )
 }
 
-async function resolveWorkflow(token, productId, wanted) {
+async function resolveWorkflow(productId, wanted) {
   const workflows = await paginate(`/v1/ciProducts/${productId}/workflows?limit=200`)
   if (!workflows.length) throw new ApiError(0, 'the product has no workflows yet')
   const byName = workflows.find((w) => (w.attributes?.name || '').toLowerCase() === wanted.toLowerCase())
@@ -216,7 +216,7 @@ async function resolveWorkflow(token, productId, wanted) {
   )
 }
 
-async function repositoryIdOf(token, workflowId) {
+async function repositoryIdOf(workflowId) {
   const json = await api(`/v1/ciWorkflows/${workflowId}?include=repository`)
   const repo = (json.included || []).find((i) => i.type === 'scmRepositories')
   const id = repo?.id || json.data?.relationships?.repository?.data?.id
@@ -224,7 +224,7 @@ async function repositoryIdOf(token, workflowId) {
   return id
 }
 
-async function gitReferenceId(token, repoId, branch) {
+async function gitReferenceId(repoId, branch) {
   const refs = await paginate(`/v1/scmRepositories/${repoId}/gitReferences?limit=200`)
   const ref = refs.find((r) => r.attributes?.kind === 'BRANCH' && r.attributes?.name === branch)
   if (!ref) {
@@ -289,7 +289,7 @@ function printIssues(issues) {
   if (issues.length > 25) log(`  ... and ${issues.length - 25} more`)
 }
 
-async function collectIssues(token, buildRunId) {
+async function collectIssues(buildRunId) {
   const actions = await paginate(`/v1/ciBuildRuns/${buildRunId}/actions?limit=50`)
   const out = []
   for (const action of actions) {
@@ -337,7 +337,7 @@ const TEST_DESTINATION = {
  * fall back to the product's primary repository and the "Latest Release"
  * Xcode/macOS pair the API exposes.
  */
-async function environmentFor(token, productId, existing) {
+async function environmentFor(productId, existing) {
   const current = existing[0]
   if (current) {
     const json = await api(`/v1/ciWorkflows/${current.id}?include=repository,xcodeVersion,macOsVersion`)
@@ -418,9 +418,9 @@ function describeWorkflow(w) {
 }
 
 async function cmdSetup(flags) {
-  const { product } = await resolveProduct(token)
+  const { product } = await resolveProduct()
   let workflows = await paginate(`/v1/ciProducts/${product.id}/workflows?limit=200`)
-  const env = await environmentFor(token, product.id, workflows)
+  const env = await environmentFor(product.id, workflows)
   if (env.copiedFrom) log(`environment: copied from '${env.copiedFrom}'`)
   else log('environment: Latest Release Xcode + macOS, product primary repository')
 
@@ -462,9 +462,9 @@ async function cmdDoctor() {
     return EXIT.bad
   }
 
-  const token = mintToken(creds)
-  log(`creds: key ${creds.keyId}, token minted (15 min)`)
-  const { product, app } = await resolveProduct(token)
+  authToken()
+  log(`creds: key ${creds.keyId}, token minted (re-signed every 10 min)`)
+  const { product, app } = await resolveProduct()
   log(`product: ${app?.attributes?.name || product.id} (${BUNDLE_ID}) id=${product.id}`)
   const workflows = await paginate(`/v1/ciProducts/${product.id}/workflows?limit=200`)
   if (!workflows.length) {
@@ -480,7 +480,7 @@ async function cmdDoctor() {
 }
 
 async function cmdWorkflows() {
-  const { product } = await resolveProduct(token)
+  const { product } = await resolveProduct()
   const workflows = await paginate(`/v1/ciProducts/${product.id}/workflows?limit=200`)
   for (const w of workflows) {
     log(`${w.attributes?.name}\t${w.id}\t${w.attributes?.isEnabled ? 'enabled' : 'disabled'}`)
@@ -489,7 +489,7 @@ async function cmdWorkflows() {
 }
 
 async function cmdStatus(flags, positional) {
-  const { product } = await resolveProduct(token)
+  const { product } = await resolveProduct()
   const id = positional[0]
   if (id) {
     const run = await api(`/v1/ciBuildRuns/${id}`)
@@ -497,7 +497,7 @@ async function cmdStatus(flags, positional) {
     return EXIT.ok
   }
   const wanted = flags.workflow || 'ios-ui'
-  const workflow = await resolveWorkflow(token, product.id, wanted)
+  const workflow = await resolveWorkflow(product.id, wanted)
   let runs = []
   try {
     const page = await api(`/v1/ciBuildRuns?filter[workflow]=${workflow.id}&sort=-number&limit=1`)
@@ -560,7 +560,7 @@ async function cmdWatch(flags, positional) {
 
 async function cmdIssues(id) {
   if (!id) throw new UsageError('issues needs a build run id')
-  const issues = await collectIssues(token, id)
+  const issues = await collectIssues(id)
   printIssues(issues)
   return EXIT.ok
 }
@@ -589,10 +589,10 @@ async function cmdRun(flags, positional) {
     log(`warn: --allow-stale; cloud will build origin/${branch} ${state.remote.slice(0, 10)}`)
   }
 
-  const { product, app } = await resolveProduct(token)
-  const workflow = await resolveWorkflow(token, product.id, wanted)
-  const repoId = await repositoryIdOf(token, workflow.id)
-  const ref = await gitReferenceId(token, repoId, branch)
+  const { product, app } = await resolveProduct()
+  const workflow = await resolveWorkflow(product.id, wanted)
+  const repoId = await repositoryIdOf(workflow.id)
+  const ref = await gitReferenceId(repoId, branch)
 
   const created = await api('/v1/ciBuildRuns', {
     method: 'POST',
@@ -634,7 +634,7 @@ async function cmdRun(flags, positional) {
       const status = a.completionStatus
       log(`  ${workflow.attributes?.name} finished: ${status}`)
       if (status === 'SUCCEEDED') return EXIT.ok
-      const issues = await collectIssues(token, run.id).catch(() => [])
+      const issues = await collectIssues(run.id).catch(() => [])
       printIssues(issues)
       return status === 'CANCELED' || status === 'SKIPPED' ? EXIT.cancelled : EXIT.failed
     }
