@@ -85,6 +85,7 @@ export function helloFrameText(
     appVersion?: string
     deviceModel?: string
     protocolVersion?: number
+    locale?: string
   },
 ): string {
   const HELLO_AUTH = process.env['MIZAR_TEST_AUTH'] ?? 'unused-on-a-local-kernel'
@@ -97,6 +98,7 @@ export function helloFrameText(
   if (overrides?.appVersion !== undefined) pairs.push(['appVersion', overrides.appVersion])
   if (overrides?.deviceModel !== undefined) pairs.push(['deviceModel', overrides.deviceModel])
   if (overrides?.protocolVersion !== undefined) pairs.push(['protocolVersion', overrides.protocolVersion])
+  if (overrides?.locale !== undefined) pairs.push(['locale', overrides.locale])
   return JSON.stringify(Object.fromEntries(pairs))
 }
 

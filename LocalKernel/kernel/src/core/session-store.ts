@@ -30,6 +30,7 @@
 import { fromCallback, type PlatformHost } from '../host/host.ts'
 import { MethodError } from '../protocol/method-error.ts'
 import { eventOf, findRunningTurn, makeRecord, type SessionRecord } from './records.ts'
+import { abandonNarrative, type StoredNarrative } from './narrative.ts'
 
 /** The selected model of a session, as the client sets and stats reports it. */
 export interface SelectedModel {
@@ -78,6 +79,12 @@ export interface SessionMeta {
   /** Milliseconds spent in engine calls and in tool execution. */
   llmMs: number
   toolMs: number
+  /**
+   * The narrative snapshot last published for this session.
+   * Null until the first turn opens one. Not a log record: the log stays the
+   * desktop's record vocabulary, and this is the lightweight process copy.
+   */
+  narrative: StoredNarrative | null
 }
 
 /** One loaded session: meta plus its in-memory log. */
@@ -140,6 +147,13 @@ export class SessionStore {
         this.#host.log('warn', `sessions/${name}: meta names ${meta.sessionId}; skipping`)
         continue
       }
+      if (
+        meta.narrative == null ||
+        typeof meta.narrative !== 'object' ||
+        !Array.isArray(meta.narrative.segments)
+      ) {
+        meta.narrative = null
+      }
       const records = await this.#loadLog(name)
       const session: LoadedSession = { meta, records }
       // Into the map first: the restart closure below appends through the
@@ -153,6 +167,9 @@ export class SessionStore {
           reason: { kind: 'stopped' },
         })
         await this.#persistRecord(name, record)
+        if (meta.narrative !== null) {
+          meta.narrative = abandonNarrative(meta.narrative, record.event.time)
+        }
         meta.runningTurn = null
         meta.updatedAt = record.event.time
         await this.#persistMeta(name, meta)
@@ -245,6 +262,7 @@ export class SessionStore {
       usage: null,
       llmMs: 0,
       toolMs: 0,
+      narrative: null,
     }
     await fromCallback<void>((cb) => this.#host.fs.makeDir(this.#sessionDir(sessionId), cb))
     await this.#persistMeta(sessionId, meta)
@@ -315,6 +333,20 @@ export class SessionStore {
   async flushMeta(sessionId: string): Promise<void> {
     const session = this.#sessions.get(sessionId)
     if (session === undefined) return
+    await this.#persistMeta(sessionId, session.meta)
+  }
+
+  /**
+   * Replace the session's narrative snapshot.
+   *
+   * This does not move `lastSeq` or `updatedAt`. A process row is not a log
+   * record, and a focus change must not look like a new message to the
+   * history cursor.
+   */
+  async saveNarrative(sessionId: string, narrative: StoredNarrative): Promise<void> {
+    const session = this.#sessions.get(sessionId)
+    if (session === undefined) return
+    session.meta.narrative = narrative
     await this.#persistMeta(sessionId, session.meta)
   }
 

@@ -411,24 +411,18 @@ private struct AppleMediaAccessibility: ViewModifier {
 
 /// The agent's answer: the page, not a bubble.
 private struct AgentText: View {
-    /// The gate that holds a reveal while a drawer moves.
-    @Environment(\.drawerGate) private var drawerGate
-    private var design = ConversationDesign()
     let text: String
-    /// Whether this answer is being typed onto the page as it arrives.
+    /// Accepted so a caller can still say an answer just arrived. The row
+    /// draws the text that is already here; it does not invent a typewriter.
     var typing: Bool = false
     /// Called when that reveal begins.
     var onTypingStarted: () -> Void = {}
 
     var body: some View {
-        TypewriterMessage(text: text, typing: typing, gate: drawerGate, onStarted: onTypingStarted)
-            .font(.body)
-            .modifier(ClassicBodySpacing(enabled: !design.isApple))
-            .foregroundStyle(.primary)
-            // A readable measure on a wide screen; edge to edge on a phone.
-            .frame(maxWidth: 680, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 2)
+        StreamingAnswerView(text: text, streaming: false)
+            .onAppear {
+                if typing { onTypingStarted() }
+            }
     }
 }
 
@@ -453,16 +447,4 @@ private struct SystemNote: View {
     }
 }
 
-/// The old answer measure. Apple Design sets the 3.5pt spacing on each block
-/// instead, so the two do not add.
-private struct ClassicBodySpacing: ViewModifier {
-    let enabled: Bool
 
-    func body(content: Content) -> some View {
-        if enabled {
-            content.lineSpacing(4)
-        } else {
-            content
-        }
-    }
-}

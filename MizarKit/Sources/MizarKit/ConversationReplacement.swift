@@ -416,6 +416,8 @@ public enum ConversationReplacementCommit {
             deliveredSeq: candidate.newestDeliveredSeq,
             syncedUpdatedAt: candidate.target.sourceUpdatedAt ?? current?.syncedUpdatedAt,
             contentRevision: contentRevision,
+            narratives: current?.narratives,
+            provenance: current?.provenance,
         )
     }
 
@@ -451,6 +453,8 @@ public enum ConversationReplacementCommit {
                 .max(),
             syncedUpdatedAt: syncedUpdatedAt,
             contentRevision: contentRevision,
+            narratives: current?.narratives,
+            provenance: current?.provenance,
         )
     }
 

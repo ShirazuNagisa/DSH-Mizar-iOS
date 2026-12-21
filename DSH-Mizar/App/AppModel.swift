@@ -1991,7 +1991,15 @@ final class AppModel {
     /// access. Active composition, prompting and runtime evidence deliberately
     /// never consult this set.
     func isHistoricalSession(_ sessionId: String) -> Bool {
-        historicalHostSessions.contains { $0.sessionId == sessionId }
+        // A live catalog row on an open socket is the session itself. The
+        // readonly set only wins once that socket is gone, or the id was
+        // never in the live list: an archived hop must stay readable, and a
+        // later live row must not stay stuck read-only.
+        if hostSessions.contains(where: { $0.sessionId == sessionId }), isConnected {
+            return false
+        }
+        if delegationReadonlySessionIds.contains(sessionId) { return true }
+        return historicalHostSessions.contains { $0.sessionId == sessionId }
     }
 
     /// When each computer's last stash pull started, for the throttle.
@@ -2046,6 +2054,20 @@ final class AppModel {
     @ObservationIgnored private let multiHostLiveActivity = MultiHostLiveActivityMonitor()
     @ObservationIgnored private var multiHostLiveActivityTask: Task<Void, Never>?
     @ObservationIgnored private var aggregateLiveActivityState: LiveActivityState?
+    /// Process rows the phone is drawing, keyed by session.
+    ///
+    /// The open conversation reads this. Pushes and the snapshot write it.
+    /// A cache file is the copy that survives a relaunch; this is the live one.
+    var narrativeStates: [String: NarrativeState] = [:]
+    /// One generation per session so a slow cache write cannot replace a newer row.
+    @ObservationIgnored private var narrativePersistGeneration: [String: UInt64] = [:]
+    /// The focus last handed to the Live Activity. An unchanged sentence does not refresh the card.
+    @ObservationIgnored private var narrativeFocusPublished: [String: String] = [:]
+    /// Sessions a delegation hop opened that are not a live catalog row.
+    /// Membership is by session id. A connected `hostSessions` row still wins.
+    var delegationReadonlySessionIds: Set<String> = []
+    /// A light line when a hop stayed here, or opened a saved copy.
+    var delegationNotice: String?
     @ObservationIgnored private var isUnpairing = false
     @ObservationIgnored private var liveActivityAuthorizationRevision: UInt64 = 0
     @ObservationIgnored private var liveActivityUnpairRevision: UInt64 = 0
@@ -2160,8 +2182,9 @@ final class AppModel {
             ),
         ), !Task.isCancelled, !isUnpairing,
            authorizationAtStart == liveActivityAuthorizationRevision {
-            aggregateLiveActivityState = state
-            await liveActivity.refresh(state: state)
+            let focused = applyingNarrativeFocus(state)
+            aggregateLiveActivityState = focused
+            await liveActivity.refresh(state: focused)
         }
     }
 
@@ -3949,8 +3972,9 @@ final class AppModel {
             ), !isUnpairing,
                unpairAtStart == liveActivityUnpairRevision,
                authorizationAtStart == liveActivityAuthorizationRevision {
-                aggregateLiveActivityState = state
-                await liveActivity.refresh(state: state)
+                let focused = applyingNarrativeFocus(state)
+                aggregateLiveActivityState = focused
+                await liveActivity.refresh(state: focused)
             }
         } catch {
             log.add(.connection, "background activity registration could not load paired hosts")
@@ -4534,7 +4558,7 @@ final class AppModel {
         hosts.removeAll {
             $0.credentialStorageIdentity == forgottenHost.credentialStorageIdentity
         }
-        let state = multiHostLiveActivity.forget(hostId: hostId)
+        let state = applyingNarrativeFocus(multiHostLiveActivity.forget(hostId: hostId))
         aggregateLiveActivityState = state
         try? await credentials.remove(forgottenHost)
         if !isLocalAgentMode, settings.values.liveActivitiesEnabled {
@@ -5580,6 +5604,12 @@ final class AppModel {
                 }
                 if name == "engine_status" {
                     self.applyEngineStatus(data, from: opened, tag: tag)
+                    continue
+                }
+                if name == "narrative.update" || name == "narrative.answer" {
+                    if let event = NarrativeReducer.decode(name: name, data: data) {
+                        self.absorbNarrative(event)
+                    }
                     continue
                 }
                 // Any other event name is for a future build; ignoring it is not
@@ -10583,6 +10613,8 @@ final class AppModel {
             stats: statsFrame(carrying: page.context, over: known.stats),
             deliveredSeq: known.deliveredSeq,
             contentRevision: known.contentRevision,
+            narratives: NarrativeFlow.union(known.narratives, page.narratives),
+            provenance: page.provenance ?? known.provenance,
         )
     }
 
@@ -11302,6 +11334,8 @@ final class AppModel {
                 deliveredSeq: base.deliveredSeq,
                 syncedUpdatedAt: updatedAt,
                 contentRevision: base.contentRevision,
+                narratives: base.narratives,
+                provenance: base.provenance,
             )
         }
         return historyValidity?() ?? true
@@ -11364,6 +11398,7 @@ final class AppModel {
         baseline: String? = nil,
         historyValidity: (@MainActor () -> Bool)? = nil,
         newestRunRewind: Bool = false,
+        forceRead: Bool = false,
     ) async -> SyncedConversation {
         guard let cache = conversationCache(for: sessionId) else {
             return SyncedConversation(items: [], stats: nil, succeeded: false)
@@ -11372,7 +11407,7 @@ final class AppModel {
         // exact one that wrote the body, which is what makes this cache lookup
         // safe, but its archived state must not turn the page into a live sync
         // or a send target.
-        if isHistoricalSession(sessionId) {
+        if isHistoricalSession(sessionId), !forceRead {
             let cached = await cache.load(sessionId: sessionId)
             return SyncedConversation(
                 items: cached?.items ?? [],
@@ -11489,6 +11524,8 @@ final class AppModel {
                     // stale delta cannot prove a revision. Only the staged
                     // verified commit may advance it.
                     contentRevision: cached?.contentRevision,
+                    narratives: NarrativeFlow.union(cached?.narratives, result.narratives),
+                    provenance: result.provenance ?? cached?.provenance,
                 )
             }
             guard historyValidity?() ?? true else { throw CancellationError() }
@@ -11803,6 +11840,8 @@ final class AppModel {
                 stats: known?.stats,
                 deliveredSeq: known?.deliveredSeq,
                 contentRevision: known?.contentRevision,
+                narratives: known?.narratives,
+                provenance: known?.provenance,
             )
         }
     }
@@ -11952,6 +11991,8 @@ final class AppModel {
                 stats: frame,
                 deliveredSeq: existing?.deliveredSeq,
                 contentRevision: existing?.contentRevision,
+                narratives: existing?.narratives,
+                provenance: existing?.provenance,
             )
         }
         if let scope = sessionSettingsScope(for: sessionId) {
@@ -13807,6 +13848,626 @@ final class AppModel {
         if failure.error is WebSocketUpgradeRefused { return 4 }
         if let mizar = failure.error as? MizarError, mizar.known != nil { return 4 }
         return failure.isRelay ? 2 : 1
+    }
+
+    // MARK: - Delegation hops
+
+    /// Where the phone is, so a failed hop can put it back.
+    private struct DelegationPlace {
+        var local: Bool
+        var hostId: String?
+        var engine: AgentEngine?
+        var surface: AgentSurface?
+        var sessionId: String?
+        var readonly: Set<String>
+    }
+
+    /// Open the session a delegation action names.
+    func openDelegatedSession(_ target: DelegationTarget) async {
+        await performDelegation(RemoteDelegationPortal.endpoint(from: target))
+    }
+
+    /// Open the caller session recorded on a delegated page.
+    func returnToDelegationCaller(from sessionId: String) async {
+        guard let provenance = narrativeProvenance(for: sessionId) else { return }
+        await performDelegation(RemoteDelegationPortal.endpoint(from: provenance))
+    }
+
+    /// Put away the hop notice. The pill and the Classic line both call this.
+    func dismissDelegationNotice() {
+        delegationNotice = nil
+    }
+
+    private var delegationCurrentHostId: String? {
+        if isLocalAgentMode { return Self.localHostId }
+        return host?.hostId
+    }
+
+    private var delegationCurrentEngine: String {
+        engineScope?.rawValue ?? host?.engine ?? AgentEngine.dsh.rawValue
+    }
+
+    private func captureDelegationPlace() -> DelegationPlace {
+        DelegationPlace(
+            local: isLocalAgentMode,
+            hostId: isLocalAgentMode ? Self.localHostId : host?.hostId,
+            engine: engineScope,
+            surface: surfaceScope,
+            sessionId: selectedSessionId,
+            readonly: delegationReadonlySessionIds,
+        )
+    }
+
+    private func performDelegation(_ destination: RemoteDelegationEndpoint) async {
+        let sessionId = destination.sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sessionId.isEmpty else { return }
+        let engine = destination.engine.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedEngine = engine.isEmpty ? delegationCurrentEngine : engine
+        let cacheAvailable = await delegationCacheExists(
+            hostId: destination.hostId,
+            engine: resolvedEngine,
+            sessionId: sessionId,
+        )
+        let trimmedHost = destination.hostId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let online = trimmedHost.flatMap { value -> Bool? in
+            value.isEmpty ? nil : delegationHostIsOnline(value)
+        } ?? true
+        let decision = RemoteDelegationPortal.decide(
+            currentHostId: delegationCurrentHostId,
+            currentEngine: delegationCurrentEngine,
+            destination: destination,
+            hostOnline: online,
+            cacheAvailable: cacheAvailable,
+        )
+        switch decision {
+        case .selectSession(let sessionId, let archived):
+            await landDelegatedSession(
+                sessionId: sessionId,
+                archived: archived,
+                offline: false,
+                hostName: "",
+                resetReadonly: false,
+            )
+        case .switchEngine(let engine, let sessionId, let archived):
+            await switchDelegationEngine(engine, sessionId: sessionId, archived: archived)
+        case .switchHost(let hostId, let engine, let sessionId, let archived):
+            await switchDelegationHost(
+                hostId: hostId,
+                engine: engine,
+                sessionId: sessionId,
+                archived: archived,
+                knownOffline: false,
+                hostName: destination.hostName,
+            )
+        case .openOfflineCache(let hostId, let engine, let sessionId, let hostName):
+            await switchDelegationHost(
+                hostId: hostId,
+                engine: engine,
+                sessionId: sessionId,
+                archived: true,
+                knownOffline: true,
+                hostName: hostName,
+            )
+        case .stayOffline(let hostName):
+            delegationNotice = RemoteDelegationPortal.offlineNotice(hostName: hostName)
+        }
+    }
+
+    private func switchDelegationEngine(
+        _ raw: String,
+        sessionId: String,
+        archived: Bool,
+    ) async {
+        let place = captureDelegationPlace()
+        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if isLocalAgentMode || host == nil {
+            if let engine = AgentEngine(rawValue: key) {
+                engineScope = engine
+                surfaceScope = engine.hasSurfaces
+                    ? Self.storedSurface(for: Self.localHostId, engine: engine)
+                    : nil
+            }
+            await landDelegatedSession(
+                sessionId: sessionId,
+                archived: archived,
+                offline: false,
+                hostName: "",
+                resetReadonly: false,
+            )
+            return
+        }
+        guard let hostId = host?.hostId,
+              let target = delegationAgentTarget(engine: raw, hostId: hostId) else { return }
+        await chooseAgent(target, for: hostId)
+        if engineScope == target.engine {
+            await landDelegatedSession(
+                sessionId: sessionId,
+                archived: archived,
+                offline: false,
+                hostName: host?.displayName ?? hostId,
+                resetReadonly: false,
+            )
+            return
+        }
+        if await delegationCacheExists(hostId: hostId, engine: raw, sessionId: sessionId) {
+            await landDelegatedSession(
+                sessionId: sessionId,
+                archived: true,
+                offline: true,
+                hostName: host?.displayName ?? hostId,
+                resetReadonly: false,
+            )
+            return
+        }
+        await restoreDelegationPlace(place, failedHostId: nil)
+    }
+
+    private func switchDelegationHost(
+        hostId: String,
+        engine: String,
+        sessionId: String,
+        archived: Bool,
+        knownOffline: Bool,
+        hostName: String,
+    ) async {
+        let place = captureDelegationPlace()
+        let display = hostName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? hostId
+            : hostName
+        if hostId == Self.localHostId {
+            await enterLocalAgent()
+            if let parsed = AgentEngine(rawValue: engine.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+                engineScope = parsed
+                surfaceScope = parsed.hasSurfaces
+                    ? Self.storedSurface(for: hostId, engine: parsed)
+                    : nil
+            }
+            guard isLocalAgentMode else {
+                delegationNotice = RemoteDelegationPortal.offlineNotice(hostName: display)
+                await restoreDelegationPlace(place, failedHostId: hostId)
+                return
+            }
+            let offline = knownOffline || !isConnected
+            if offline {
+                let cached = await loadScopedConversation(sessionId) != nil
+                guard cached || knownOffline else {
+                    delegationNotice = RemoteDelegationPortal.offlineNotice(hostName: display)
+                    await restoreDelegationPlace(place, failedHostId: hostId)
+                    return
+                }
+            }
+            await landDelegatedSession(
+                sessionId: sessionId,
+                archived: archived || offline,
+                offline: offline,
+                hostName: display,
+                resetReadonly: place.hostId != hostId,
+            )
+            return
+        }
+        if let target = delegationAgentTarget(engine: engine, hostId: hostId) {
+            await chooseAgent(target, for: hostId)
+        } else if hostsOnCurrentServer.contains(where: { $0.hostId == hostId })
+            || hosts.contains(where: { $0.hostId == hostId }) {
+            await open(hostId: hostId)
+        } else {
+            delegationNotice = RemoteDelegationPortal.offlineNotice(hostName: display)
+            return
+        }
+        let landed = isLocalAgentMode ? Self.localHostId : host?.hostId
+        guard landed == hostId else {
+            delegationNotice = RemoteDelegationPortal.offlineNotice(hostName: display)
+            await restoreDelegationPlace(place, failedHostId: hostId)
+            return
+        }
+        let offline = knownOffline || !isConnected
+        if offline {
+            let cached = await loadScopedConversation(sessionId) != nil
+            guard cached else {
+                delegationNotice = RemoteDelegationPortal.offlineNotice(hostName: display)
+                await restoreDelegationPlace(place, failedHostId: hostId)
+                return
+            }
+        }
+        await landDelegatedSession(
+            sessionId: sessionId,
+            archived: archived || offline,
+            offline: offline,
+            hostName: display,
+            resetReadonly: place.hostId != hostId,
+        )
+    }
+
+    /// Select the session after the host and engine are already right.
+    ///
+    /// An online hop fetches before the id is marked read-only, then selects,
+    /// so the first paint reads a cache that already has the transcript. An
+    /// offline hop marks the id first and selects the saved copy.
+    private func landDelegatedSession(
+        sessionId: String,
+        archived: Bool,
+        offline: Bool,
+        hostName: String,
+        resetReadonly: Bool,
+    ) async {
+        let clean = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        if resetReadonly {
+            delegationReadonlySessionIds = []
+        }
+        if offline {
+            delegationReadonlySessionIds.insert(clean)
+            await primeNarrative(sessionId: clean)
+            let hostId = delegationCurrentHostId ?? ""
+            openLiveActivity(.session(hostId: hostId, sessionId: clean))
+            delegationNotice = RemoteDelegationPortal.offlineCacheNotice(hostName: hostName)
+            return
+        }
+        guard isConnected else {
+            if archived { delegationReadonlySessionIds.insert(clean) }
+            await primeNarrative(sessionId: clean)
+            delegationNotice = nil
+            let hostId = delegationCurrentHostId ?? ""
+            openLiveActivity(.session(hostId: hostId, sessionId: clean))
+            return
+        }
+        delegationReadonlySessionIds.remove(clean)
+        _ = await syncConversation(for: clean, forceRead: true)
+        await alignNarrative(sessionId: clean, force: true)
+        delegationNotice = nil
+        let live = hostSessions.contains { $0.sessionId == clean }
+        if archived, !live {
+            delegationReadonlySessionIds.insert(clean)
+        }
+        let hostId = delegationCurrentHostId ?? ""
+        openLiveActivity(.session(hostId: hostId, sessionId: clean))
+    }
+
+    private func restoreDelegationPlace(
+        _ place: DelegationPlace,
+        failedHostId: String?,
+    ) async {
+        delegationReadonlySessionIds = place.readonly
+        if place.local {
+            if !isLocalAgentMode {
+                await enterLocalAgent()
+            }
+            if let engine = place.engine {
+                engineScope = engine
+                surfaceScope = place.surface
+            }
+            selectedSessionId = place.sessionId
+            return
+        }
+        let current = isLocalAgentMode ? Self.localHostId : host?.hostId
+        let canReturn = place.hostId != nil && place.hostId != failedHostId
+        if canReturn, current != place.hostId, let hostId = place.hostId {
+            if let engine = place.engine {
+                let surface = engine.hasSurfaces ? place.surface : nil
+                await chooseAgent(AgentTarget(engine: engine, surface: surface), for: hostId)
+            } else {
+                await open(hostId: hostId)
+            }
+        } else if canReturn,
+                  let engine = place.engine,
+                  engineScope != engine,
+                  let hostId = place.hostId {
+            let surface = engine.hasSurfaces ? place.surface : nil
+            await chooseAgent(AgentTarget(engine: engine, surface: surface), for: hostId)
+        }
+        selectedSessionId = place.sessionId
+    }
+
+    private func delegationAgentTarget(engine raw: String, hostId: String) -> AgentTarget? {
+        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let engine = AgentEngine(rawValue: key) else { return nil }
+        return AgentTarget(
+            engine: engine,
+            surface: Self.storedSurface(for: hostId, engine: engine),
+        )
+    }
+
+    /// Account desktops use the tunnel flag. Any other paired computer is
+    /// tried. An unknown id is offline, so the hop does not leave the page.
+    private func delegationHostIsOnline(_ hostId: String) -> Bool {
+        if hostId == Self.localHostId {
+            return isLocalAgentMode && isConnected
+        }
+        if let desktop = account.desktops.first(where: { $0.deviceId == hostId }) {
+            return desktop.online
+        }
+        let paired = hostsOnCurrentServer.contains { $0.hostId == hostId }
+            || hosts.contains { $0.hostId == hostId }
+        if host?.hostId == hostId { return isConnected }
+        return paired
+    }
+
+    private func delegationServerScope(hostId: String) -> RemoteServerScope? {
+        if hostId == Self.localHostId {
+            return RemoteServerScope(
+                serverMode: .local,
+                canonicalOrigin: RemoteServerScope.localOrigin,
+            )
+        }
+        switch serverSelection.mode {
+        case .official:
+            guard let accountId = account.session?.profile.id else { return nil }
+            return RemoteServerScope(
+                serverMode: .official,
+                canonicalOrigin: RemoteServerScope.officialOrigin,
+                accountId: accountId,
+            )
+        case .selfHosted:
+            guard let origin = selfHostedOrigin else { return nil }
+            return RemoteServerScope(serverMode: .selfHosted, canonicalOrigin: origin)
+        }
+    }
+
+    /// Whether this phone already has that session's transcript.
+    ///
+    /// The current computer uses the cache the rest of the app reads. Another
+    /// computer is looked up by its own scope. An unscoped direct pairing is
+    /// only the computer that is open.
+    private func delegationCacheExists(
+        hostId: String?,
+        engine: String,
+        sessionId: String,
+    ) async -> Bool {
+        let cleanSession = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSession.isEmpty else { return false }
+        let destination = hostId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let current = delegationCurrentHostId
+        let sameHost = destination == nil || destination?.isEmpty == true || destination == current
+        if sameHost {
+            return await loadScopedConversation(cleanSession) != nil
+        }
+        guard let destination, !destination.isEmpty else { return false }
+        guard let server = delegationServerScope(hostId: destination),
+              let scope = RemoteStorageScope(
+                server: server,
+                hostId: destination,
+                agentId: engine,
+              ) else { return false }
+        let cache = ScopedConversationCache(
+            base: conversations,
+            scope: scope,
+            legacyIndexStore: isLocalAgentMode ? nil : indexStore,
+            legacyBindings: isLocalAgentMode ? [] : legacyHostBindingsForStorage(),
+            currentHostEngine: engine,
+        )
+        return await cache.load(sessionId: cleanSession) != nil
+    }
+
+    // MARK: - Narrative
+
+    /// How far a server segment may have started before a local placeholder and still replace it.
+    private static let localPendingCoverSlackMs: Int64 = 1_500
+
+    /// The process rows for one session. An unknown session is an empty state, not a crash.
+    func narrativeState(for sessionId: String) -> NarrativeState {
+        narrativeStates[sessionId] ?? NarrativeState(sessionId: sessionId)
+    }
+
+    /// Whether this session still has a process row that should shimmer.
+    func narrativeIsLive(_ sessionId: String) -> Bool {
+        narrativeState(for: sessionId).segments.contains(where: \.isLive)
+    }
+
+    /// Lineage for a delegated session, when the phone has any.
+    func narrativeProvenance(for sessionId: String) -> DelegationProvenance? {
+        narrativeStates[sessionId]?.provenance
+    }
+
+    /// Paint the cached rows immediately. A newer in-memory row wins on the same id.
+    func primeNarrative(sessionId: String) async {
+        guard !sessionId.isEmpty else { return }
+        let cached = await loadScopedConversation(sessionId)
+        var current = narrativeStates[sessionId] ?? NarrativeState(sessionId: sessionId)
+        let memoryEmpty = current.revision == 0 && current.segments.isEmpty && current.answers.isEmpty
+        if memoryEmpty {
+            current.segments = cached?.narratives ?? []
+            current.provenance = cached?.provenance
+            current.segments = current.orderedSegments
+            narrativeStates[sessionId] = current
+            return
+        }
+        if let merged = NarrativeFlow.union(cached?.narratives, current.segments) {
+            current.segments = NarrativeState(sessionId: sessionId, segments: merged).orderedSegments
+        }
+        if current.provenance == nil {
+            current.provenance = cached?.provenance
+        }
+        narrativeStates[sessionId] = current
+    }
+
+    /// Cache first, then one `session.narrative` snapshot. A historical page stops after the cache.
+    ///
+    /// `force` still asks the host. A delegation hop uses it to read an archived
+    /// session before the page is marked read-only.
+    func alignNarrative(sessionId: String, force: Bool = false) async {
+        await primeNarrative(sessionId: sessionId)
+        guard (force || !isHistoricalSession(sessionId)), isConnected, let connection else { return }
+        let snapshot: SessionNarrativeSnapshot
+        do {
+            snapshot = try await connection.sessionNarrative(sessionId: sessionId)
+        } catch {
+            return
+        }
+        guard !Task.isCancelled else { return }
+        absorbNarrative(.snapshot(snapshot))
+    }
+
+    /// The sentence under a bubble the moment the operator sends, before the host has answered.
+    func beginOptimisticNarrative(sessionId: String) {
+        guard !sessionId.isEmpty else { return }
+        var state = narrativeStates[sessionId] ?? NarrativeState(sessionId: sessionId)
+        let started = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+        let segment = TurnNarrativeSegment(
+            segmentId: "local-pending-\(String(format: "%016lld", started))-\(UUID().uuidString)",
+            phase: .starting,
+            focus: String(localized: "Understanding your request…"),
+            startedAt: started,
+        )
+        state.segments.append(segment)
+        state.segments = state.orderedSegments
+        narrativeStates[sessionId] = state
+        publishNarrativeFocusIfChanged(sessionId: sessionId)
+    }
+
+    /// Fold one push or snapshot into the session it names.
+    ///
+    /// A brand-new segment replaces the oldest local placeholder. A snapshot
+    /// replaces the list, then puts a placeholder back when no server row has
+    /// started for that send yet. Answer fragments update the text only.
+    func absorbNarrative(_ event: NarrativeEvent) {
+        let sessionId = Self.narrativeSessionId(event)
+        guard !sessionId.isEmpty else { return }
+        var state = narrativeStates[sessionId] ?? NarrativeState(sessionId: sessionId)
+        switch event {
+        case .update(let update):
+            let known = state.segments.contains { $0.segmentId == update.segment.segmentId }
+            let reduced = NarrativeReducer.reduce(state, event)
+            let applied = reduced.segments.contains { $0.segmentId == update.segment.segmentId }
+            state = reduced
+            if !known, applied {
+                state.segments = Self.droppingOldestLocalPending(state.segments)
+            }
+        case .snapshot:
+            let locals = state.segments.filter(Self.isLocalPending)
+            state = NarrativeReducer.reduce(state, event)
+            state.segments = Self.restoringUncoveredLocals(locals, into: state.segments)
+            state.segments = state.orderedSegments
+        case .answer:
+            state = NarrativeReducer.reduce(state, event)
+        }
+        narrativeStates[sessionId] = state
+        switch event {
+        case .update, .snapshot:
+            scheduleNarrativePersist(sessionId)
+        case .answer:
+            break
+        }
+        publishNarrativeFocusIfChanged(sessionId: sessionId)
+    }
+
+    /// Put the active segment's sentence on the Live Activity rows that name those sessions.
+    ///
+    /// A row that already has a focus keeps it when this phone has no sentence:
+    /// the poll rebuilds rows without one, and wiping it would blank the island.
+    private func applyingNarrativeFocus(_ state: LiveActivityState) -> LiveActivityState {
+        var copy = state
+        copy.rows = state.rows.map { row in
+            guard let focus = liveActivityNarrativeFocus(sessionId: row.id) else { return row }
+            return LiveActivityRow(
+                id: row.id,
+                prompt: row.prompt,
+                title: row.title,
+                elapsed: row.elapsed,
+                countingSince: row.countingSince,
+                hostId: row.hostId,
+                hostName: row.hostName,
+                status: row.status,
+                waitingSince: row.waitingSince,
+                focus: focus,
+            )
+        }
+        return copy
+    }
+
+    private func liveActivityNarrativeFocus(sessionId: String) -> String? {
+        guard let state = narrativeStates[sessionId] else { return nil }
+        let ordered = state.orderedSegments
+        guard let segment = ordered.last(where: \.isLive) ?? ordered.last else { return nil }
+        let raw = segment.isLive ? segment.focus : (segment.summary ?? segment.focus)
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private func publishNarrativeFocusIfChanged(sessionId: String) {
+        let focus = liveActivityNarrativeFocus(sessionId: sessionId) ?? ""
+        guard narrativeFocusPublished[sessionId] != focus else { return }
+        narrativeFocusPublished[sessionId] = focus
+        guard var aggregate = aggregateLiveActivityState else { return }
+        aggregate = applyingNarrativeFocus(aggregate)
+        aggregateLiveActivityState = aggregate
+        let published = aggregate
+        Task { await liveActivity.refresh(state: published) }
+    }
+
+    /// Write the rows beside an existing conversation. A session with no cache file is left alone.
+    private func scheduleNarrativePersist(_ sessionId: String) {
+        narrativePersistGeneration[sessionId, default: 0] &+= 1
+        let generation = narrativePersistGeneration[sessionId] ?? 0
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let existing = await self.loadScopedConversation(sessionId) else { return }
+            guard self.narrativePersistGeneration[sessionId] == generation else { return }
+            guard let state = self.narrativeStates[sessionId] else { return }
+            guard let cache = self.conversationCache(for: sessionId) else { return }
+            let replacement = existing.replacingNarrative(
+                segments: state.segments,
+                provenance: state.provenance,
+            )
+            let result = await cache.compareAndWrite(
+                sessionId: sessionId,
+                expected: existing,
+                replacement: replacement,
+            )
+            guard self.narrativePersistGeneration[sessionId] == generation else { return }
+            guard case .changed(let current?) = result,
+                  let latest = self.narrativeStates[sessionId] else { return }
+            _ = await cache.compareAndWrite(
+                sessionId: sessionId,
+                expected: current,
+                replacement: current.replacingNarrative(
+                    segments: latest.segments,
+                    provenance: latest.provenance,
+                ),
+            )
+        }
+    }
+
+    private static func narrativeSessionId(_ event: NarrativeEvent) -> String {
+        switch event {
+        case .update(let update): update.sessionId
+        case .answer(let answer): answer.sessionId
+        case .snapshot(let snapshot): snapshot.sessionId
+        }
+    }
+
+    private static func isLocalPending(_ segment: TurnNarrativeSegment) -> Bool {
+        segment.segmentId.hasPrefix("local-pending-")
+    }
+
+    private static func droppingOldestLocalPending(
+        _ segments: [TurnNarrativeSegment],
+    ) -> [TurnNarrativeSegment] {
+        guard let oldest = segments.filter(isLocalPending).min(by: {
+            if $0.startedAt != $1.startedAt { return $0.startedAt < $1.startedAt }
+            return $0.segmentId < $1.segmentId
+        }) else { return segments }
+        return segments.filter { $0.segmentId != oldest.segmentId }
+    }
+
+    /// Keep a placeholder whose send has no server segment yet.
+    ///
+    /// A server row covers it when that row started no more than
+    /// ``localPendingCoverSlackMs`` before the placeholder, or any time after.
+    private static func restoringUncoveredLocals(
+        _ locals: [TurnNarrativeSegment],
+        into segments: [TurnNarrativeSegment],
+    ) -> [TurnNarrativeSegment] {
+        var next = segments
+        for local in locals {
+            let covered = segments.contains { segment in
+                !isLocalPending(segment)
+                    && segment.startedAt &+ localPendingCoverSlackMs >= local.startedAt
+            }
+            if !covered, !next.contains(where: { $0.segmentId == local.segmentId }) {
+                next.append(local)
+            }
+        }
+        return next
     }
 }
 

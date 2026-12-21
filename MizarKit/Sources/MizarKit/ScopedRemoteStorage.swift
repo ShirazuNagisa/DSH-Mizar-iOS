@@ -725,6 +725,8 @@ private extension CachedConversation {
             deliveredSeq: deliveredSeq,
             syncedUpdatedAt: syncedUpdatedAt,
             contentRevision: contentRevision,
+            narratives: narratives,
+            provenance: provenance,
         )
     }
 }

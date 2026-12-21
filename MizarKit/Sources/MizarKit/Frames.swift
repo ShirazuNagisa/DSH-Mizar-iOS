@@ -23,8 +23,14 @@ public let mizarProtocolVersion = 1
 ///
 /// `stash.v1` is the offline stash: a computer that sees it knows this phone can
 /// read letters delivered while the phone was away, and only then is anything
-/// written for it. A build that speaks the baseline says nothing at all.
-public let mizarClientCapabilities = ["stash.v1"]
+/// written for it. `narrative.v1` asks for the structured process stream.
+/// `delegation.portal.v1` asks for the remote-session lineage. A build that
+/// speaks the baseline says nothing at all.
+public let mizarClientCapabilities = [
+    "stash.v1",
+    "narrative.v1",
+    "delegation.portal.v1",
+]
 
 /// Path of the authenticated WebSocket endpoint.
 public let mizarWebSocketPath = "/mizar/v1/ws"
@@ -235,6 +241,9 @@ public enum ClientFrame: Sendable, Equatable {
         // to decide what to send -- the offline stash is only written for a
         // phone that says it can read it.
         capabilities: [String] = [],
+        /// `"zh"` or `"en"`. Omitted when the caller has nothing to say, so an
+        /// older encoded hello stays byte-for-byte what it was.
+        locale: String? = nil,
     )
     case request(id: String, type: String, payload: JSONValue?)
 }
@@ -242,7 +251,7 @@ public enum ClientFrame: Sendable, Equatable {
 extension ClientFrame: Encodable {
     private enum CodingKeys: String, CodingKey {
         case v, type, id, token, appVersion, deviceModel, protocolVersion, payload, engine
-        case accountId, capabilities
+        case accountId, capabilities, locale
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -250,7 +259,7 @@ extension ClientFrame: Encodable {
         try container.encode(mizarProtocolVersion, forKey: .v)
 
         switch self {
-        case .hello(let id, let token, let appVersion, let deviceModel, let engine, let accountId, let capabilities):
+        case .hello(let id, let token, let appVersion, let deviceModel, let engine, let accountId, let capabilities, let locale):
             try container.encode("hello", forKey: .type)
             try container.encodeIfPresent(id, forKey: .id)
             try container.encode(token, forKey: .token)
@@ -272,6 +281,7 @@ extension ClientFrame: Encodable {
             if !capabilities.isEmpty {
                 try container.encode(capabilities, forKey: .capabilities)
             }
+            try container.encodeIfPresent(locale, forKey: .locale)
 
         case .request(let id, let type, let payload):
             try container.encode(type, forKey: .type)

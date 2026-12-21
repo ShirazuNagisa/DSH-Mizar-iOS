@@ -402,6 +402,7 @@ public enum SessionDirectory {
             context: incoming.context ?? current.context,
             turnStartedAt: incoming.turnStartedAt ?? current.turnStartedAt,
             contentRevision: carriedRevision,
+            provenance: incoming.provenance ?? current.provenance,
         )
     }
 

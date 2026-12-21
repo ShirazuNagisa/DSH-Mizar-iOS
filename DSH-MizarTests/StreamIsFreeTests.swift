@@ -21,24 +21,12 @@ struct StreamIsFreeTests {
     @Test("the live stream, its fold and its state frames carry no plan check")
     func streamIsNotGated() throws {
         let files = [
-            "DSH-Mizar/Views/Conversation/ConversationStreamView.swift",
+            "DSH-Mizar/Views/Conversation/NarrativeProcessView.swift",
+            "DSH-Mizar/Views/Conversation/StreamingAnswerView.swift",
             "DSH-Mizar/Views/Conversation/SessionDetailView.swift",
-            // `ConversationView` still carries the dormant running-detail
-            // drawer's gate (`guard false`), which is not this feature; the
-            // stream it draws lives in `ConversationStreamView`.
-            "DSH-Mizar/Views/Conversation/TurnStream.swift",
-            "DSH-Mizar/Views/Conversation/StreamFold.swift",
         ]
         for file in files {
-            let source: String
-            do {
-                source = try AppSourceContract.text(at: file)
-            } catch {
-                // A file that has been renamed away is not a gate; the test is
-                // about the gates, and the stream's file list is pinned by the
-                // build, not here.
-                continue
-            }
+            let source = try AppSourceContract.text(at: file)
             for gate in Self.gates where source.contains(gate) {
                 Issue.record("\(file) mentions \(gate): the live stream is for every account")
             }

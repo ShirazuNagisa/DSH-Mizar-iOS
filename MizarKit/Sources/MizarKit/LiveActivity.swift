@@ -282,6 +282,11 @@ public struct LiveActivityRow: Codable, Sendable, Hashable, Identifiable {
     public let status: LiveActivitySessionStatus
     /// When this session entered its current waiting state, if known.
     public let waitingSince: Date?
+    /// The macro stage sentence for this session, when the host has one.
+    ///
+    /// Optional on the wire: a card posted before `focus` existed has no key,
+    /// and a missing or null value decodes as `nil` rather than failing the row.
+    public let focus: String?
 
     /// A collision-safe identity for this session across hosts.
     public var compositeId: String { Self.composite(hostId: hostId, localId: id) }
@@ -302,6 +307,7 @@ public struct LiveActivityRow: Codable, Sendable, Hashable, Identifiable {
         hostName: String = "",
         status: LiveActivitySessionStatus = .running,
         waitingSince: Date? = nil,
+        focus: String? = nil,
     ) {
         self.id = id
         self.prompt = prompt
@@ -312,10 +318,11 @@ public struct LiveActivityRow: Codable, Sendable, Hashable, Identifiable {
         self.hostName = hostName
         self.status = status
         self.waitingSince = waitingSince
+        self.focus = focus
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, prompt, title, elapsed, countingSince, hostId, hostName, status, waitingSince
+        case id, prompt, title, elapsed, countingSince, hostId, hostName, status, waitingSince, focus
     }
 
     public init(from decoder: any Decoder) throws {
@@ -329,6 +336,7 @@ public struct LiveActivityRow: Codable, Sendable, Hashable, Identifiable {
         hostName = try container.decodeIfPresent(String.self, forKey: .hostName) ?? ""
         status = try container.decodeIfPresent(LiveActivitySessionStatus.self, forKey: .status) ?? .running
         waitingSince = try container.decodeIfPresent(Date.self, forKey: .waitingSince)
+        focus = try container.decodeIfPresent(String.self, forKey: .focus)
     }
 
     private static func composite(hostId: String, localId: String) -> String {

@@ -34,6 +34,8 @@ import type { SessionStore } from './session-store.ts'
 import type { KernelConfig } from './config.ts'
 import { eventOf } from './records.ts'
 import { builtinTools, gatedRun, type ToolContext } from './tools.ts'
+import { presetCovers } from './permissions.ts'
+import { TurnNarrative, type NarrativeLocale } from './narrative.ts'
 
 /** The runner's view of one turn's inputs. */
 export interface TurnRequest {
@@ -67,6 +69,10 @@ export class TurnRunner {
   readonly #config: () => KernelConfig
   readonly #defaultWorkspace: string
   readonly #running = new Map<string, RunningTurn>()
+  /** One tracker per session. A runner can serve more than one session at once. */
+  readonly #narratives = new Map<string, TurnNarrative>()
+  readonly #emit: (event: string, data: unknown) => void
+  readonly #locale: () => NarrativeLocale
 
   constructor(input: {
     host: PlatformHost
@@ -76,6 +82,10 @@ export class TurnRunner {
     config: () => KernelConfig
     /** The workspace name a session falls back to when its recorded one is unusable. */
     defaultWorkspace: string
+    /** Where narrative events go. Omitted in tests that only read the log. */
+    emit?: (event: string, data: unknown) => void
+    /** The hello language, read when a line is born. English when no hello named one. */
+    locale?: () => NarrativeLocale
   }) {
     this.#host = input.host
     this.#store = input.store
@@ -83,6 +93,8 @@ export class TurnRunner {
     this.#broker = input.broker
     this.#config = input.config
     this.#defaultWorkspace = input.defaultWorkspace
+    this.#emit = input.emit ?? (() => {})
+    this.#locale = input.locale ?? (() => 'en')
   }
 
   /**
@@ -165,12 +177,23 @@ export class TurnRunner {
     try {
       await this.#store.append(sessionId, 'turn/start', { turn })
       await this.#store.append(sessionId, 'step/start', { turn, step: 1 })
-      await this.#store.append(sessionId, 'user/message', {
+      const userRecord = await this.#store.append(sessionId, 'user/message', {
         content: [{ type: 'text', text: request.text }],
         source: { kind: 'user', rpcId: request.requestId },
         role: 'user',
         id: this.#host.uuid(),
       })
+      const narrative = new TurnNarrative({
+        sessionId,
+        turn,
+        locale: this.#locale,
+        now: () => this.#host.now(),
+        prior: this.#store.get(sessionId)?.narrative ?? null,
+        emit: this.#emit,
+        save: (value) => this.#store.saveNarrative(sessionId, value),
+      })
+      this.#narratives.set(sessionId, narrative)
+      await narrative.open(userRecord.event.seq)
 
       let step = 1
       let turnTokens = 0
@@ -228,6 +251,7 @@ export class TurnRunner {
       return { turn }
     } finally {
       this.#running.delete(sessionId)
+      this.#narratives.delete(sessionId)
       await this.#store.endTurn(sessionId, turn)
     }
   }
@@ -264,12 +288,28 @@ export class TurnRunner {
       },
       onDelta: (delta) => {
         if (delta.text !== undefined) textChunks.push(delta.text)
-        if (delta.reasoning !== undefined) reasoningChunks.push(delta.reasoning)
+        if (delta.reasoning !== undefined) {
+          reasoningChunks.push(delta.reasoning)
+          // The first token opens the thinking gap. Later tokens stay quiet.
+          this.#narratives.get(sessionId)?.noteReasoning()
+        }
       },
       signal,
     })
 
     const llmMs = this.#host.now() - startedAt
+    // Drain the thinking save before any other meta write, and publish the
+    // formal answer only when this step is the one the operator will read.
+    const deliver =
+      result.finishReason !== 'error' &&
+      result.finishReason !== 'aborted' &&
+      result.toolCalls.length === 0
+    await this.#narratives.get(sessionId)?.finishStep({
+      elapsedMs: llmMs,
+      deliver,
+      text: result.text,
+      deltas: textChunks,
+    })
     await this.#accumulateTiming(sessionId, llmMs, false)
     if (result.usage !== undefined) {
       await this.#accumulateUsage(sessionId, result.usage)
@@ -359,6 +399,11 @@ export class TurnRunner {
         name: call.name,
         error: { code: 'INVALID_ARGUMENTS', message },
       })
+      await this.#narratives.get(sessionId)?.recordFailure(
+        { callId: call.callId, name: call.name },
+        null,
+        'failed',
+      )
       return
     }
 
@@ -372,7 +417,21 @@ export class TurnRunner {
         name: call.name,
         error: { code: 'UNKNOWN_TOOL', message },
       })
+      await this.#narratives.get(sessionId)?.recordFailure(
+        { callId: call.callId, name: call.name },
+        args,
+        'failed',
+      )
       return
+    }
+
+    const narrative = this.#narratives.get(sessionId)
+    await narrative?.beginTool({ callId: call.callId, name: call.name }, args)
+    const preset = this.#store.get(sessionId)?.permissionPreset ?? this.#config().defaultPreset
+    if (!presetCovers(preset, definition.actionOf(args, this.#workspaceOf(sessionId)))) {
+      await narrative?.armWait('approval')
+    } else if (call.name === 'ask_user_question') {
+      await narrative?.armWait('question')
     }
 
     const startedAt = this.#host.now()
@@ -387,6 +446,7 @@ export class TurnRunner {
         name: call.name,
         error: { code: result.failure.code, message: result.failure.message },
       })
+      await narrative?.finishTool(call.callId, toolNarrativeStatus(result.failure.code))
       return
     }
 
@@ -397,6 +457,7 @@ export class TurnRunner {
       name: call.name,
       output: result.output,
     })
+    await narrative?.finishTool(call.callId, 'done')
   }
 
   /**
@@ -521,6 +582,10 @@ export class TurnRunner {
     reason: Record<string, unknown>,
     tokens = 0,
   ): Promise<void> {
+    const kind = reason['kind']
+    const narrativeReason =
+      kind === 'completed' ? 'completed' : kind === 'stopped' ? 'interrupted' : 'stalled'
+    await this.#narratives.get(sessionId)?.close(narrativeReason)
     // What this turn cost, on the record the phone reads it from. The desktop
     // host computes the same number from the same samples; here they are in
     // hand, because every step that reported usage went through this runner.
@@ -566,6 +631,13 @@ interface StepOutcome {
   errorMessage?: string
   /** Billed tokens this step reported, when it reported any. */
   tokens?: number
+}
+
+/** How a tool failure reads on the narrative row. The line stays the same row. */
+function toolNarrativeStatus(code: string): 'rejected' | 'interrupted' | 'failed' {
+  if (code === 'PERMISSION_DENIED') return 'rejected'
+  if (code === 'CANCELLED') return 'interrupted'
+  return 'failed'
 }
 
 /** The readable text of a content-part array, or `''`. */

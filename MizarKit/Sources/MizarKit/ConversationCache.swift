@@ -91,6 +91,14 @@ public struct CachedConversation: Codable, Sendable, Equatable {
     /// decode; `nil` means "not proven", never "empty revision".
     public let contentRevision: String?
 
+    /// Process rows for this session. Optional so a cache from before
+    /// `narrative.v1` still opens, and so a page that did not carry them does
+    /// not wipe a copy the phone already kept.
+    public let narratives: [TurnNarrativeSegment]?
+
+    /// Lineage, when this session is a delegated sub-agent.
+    public let provenance: DelegationProvenance?
+
     public init(
         sessionId: String,
         items: [ConversationItem],
@@ -104,6 +112,8 @@ public struct CachedConversation: Codable, Sendable, Equatable {
         deliveredSeq: Int? = nil,
         syncedUpdatedAt: Double? = nil,
         contentRevision: String? = nil,
+        narratives: [TurnNarrativeSegment]? = nil,
+        provenance: DelegationProvenance? = nil,
     ) {
         self.turns = turns
         self.oldestSeq = oldestSeq
@@ -112,6 +122,8 @@ public struct CachedConversation: Codable, Sendable, Equatable {
         self.deliveredSeq = deliveredSeq
         self.syncedUpdatedAt = syncedUpdatedAt
         self.contentRevision = contentRevision
+        self.narratives = narratives
+        self.provenance = provenance
         self.sessionId = sessionId
         self.items = items
         self.throughSeq = throughSeq
@@ -141,6 +153,31 @@ extension CachedConversation {
             deliveredSeq: deliveredSeq,
             syncedUpdatedAt: syncedUpdatedAt,
             contentRevision: contentRevision,
+            narratives: narratives,
+            provenance: provenance,
+        )
+    }
+
+    /// The same entry with its process rows and lineage replaced.
+    public func replacingNarrative(
+        segments: [TurnNarrativeSegment]?,
+        provenance: DelegationProvenance?,
+    ) -> CachedConversation {
+        CachedConversation(
+            sessionId: sessionId,
+            items: items,
+            throughSeq: throughSeq,
+            syncedAt: syncedAt,
+            hasMore: hasMore,
+            turns: turns,
+            oldestSeq: oldestSeq,
+            historyCursor: historyCursor,
+            stats: stats,
+            deliveredSeq: deliveredSeq,
+            syncedUpdatedAt: syncedUpdatedAt,
+            contentRevision: contentRevision,
+            narratives: segments ?? narratives,
+            provenance: provenance ?? self.provenance,
         )
     }
 }

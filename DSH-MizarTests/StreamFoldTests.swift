@@ -2,107 +2,177 @@
 //  StreamFoldTests.swift
 //  DSH-MizarTests
 //
-//  How a settled turn is folded: the answer alone, the process behind the
-//  header, and the way back to it.
-//
-//  The rule is pure on purpose. It is the part of the stream that decides
-//  what a reader sees first and what they have to ask for, and it is the part
-//  that is easiest to break by accident -- a body that arrives empty, a turn
-//  that ends without an answer, a second final body. All of those are decided
-//  here, so they are decided once.
+//  How a narrative segment is kept: an update replaces its row, an answer
+//  grows or replaces the text, a snapshot replaces the list, and a dropped
+//  link marks the live row interrupted. The view folds the drawer once the
+//  formal answer starts.
 //
 
+import Foundation
 import MizarKit
 import Testing
 @testable import DSH_Mizar
 
-@Suite("Stream fold")
+@Suite("Narrative fold")
 struct StreamFoldTests {
-    private func status(_ id: Int) -> StreamBlock {
-        StreamBlock(id: id, interval: UInt32(id), kind: .status, states: [.thinking])
+    private func segment(
+        _ id: String,
+        phase: NarrativePhase = .running,
+        focus: String = "Reading the session",
+        anchor: Int? = nil,
+    ) -> TurnNarrativeSegment {
+        TurnNarrativeSegment(
+            segmentId: id,
+            anchorSeq: anchor,
+            phase: phase,
+            focus: focus,
+            startedAt: 1_700_000_000_000,
+        )
     }
 
-    private func body(_ id: Int, _ text: String, final: Bool = false) -> StreamBlock {
-        StreamBlock(id: id, interval: UInt32(id), kind: .body, text: text, isFinal: final)
+    private func update(
+        _ segment: TurnNarrativeSegment,
+        revision: Int,
+        provenance: DelegationProvenance? = nil,
+    ) -> NarrativeEvent {
+        .update(NarrativeUpdateEvent(
+            sessionId: "session",
+            revision: revision,
+            segment: segment,
+            provenance: provenance,
+        ))
     }
 
-    @Test("a running turn shows everything it has produced")
-    func runningShowsEverything() {
-        let blocks = [status(1), body(2, "我先看一下现有的实现。"), body(3, "改完了。", final: true)]
-        let plan = StreamFold.plan(blocks: blocks, live: true, expanded: false)
-        #expect(plan.showsProcess)
-        #expect(plan.summary == nil)
-        #expect(!plan.canExpand)
-        #expect(plan.process.map(\.id) == [1, 2, 3])
+    @Test("an update replaces the segment with the same id")
+    func updateReplacesSegment() {
+        var store = NarrativeStore(sessionId: "session")
+        store.apply(update(segment("a", focus: "First"), revision: 1))
+        store.apply(update(segment("a", phase: .completed, focus: "Done"), revision: 2))
+        #expect(store.state.segments.count == 1)
+        #expect(store.state.segments[0].focus == "Done")
+        #expect(store.state.segments[0].phase == .completed)
+        #expect(store.state.revision == 2)
     }
 
-    @Test("a settled turn keeps only the answer")
-    func settledFoldsTheProcess() {
-        let blocks = [status(1), body(2, "我先看一下现有的实现。"), body(3, "改完了。", final: true)]
-        let plan = StreamFold.plan(blocks: blocks, live: false, expanded: false)
-        #expect(!plan.showsProcess)
-        #expect(plan.canExpand)
-        #expect(plan.summary?.id == 3)
-        #expect(plan.process.map(\.id) == [1, 2])
-        #expect(plan.after.isEmpty)
+    @Test("an answer appends until a full frame replaces it")
+    func answerAppendsThenReplaces() {
+        var state = NarrativeState(sessionId: "session")
+        state = NarrativeReducer.reduce(state, .answer(NarrativeAnswerEvent(
+            sessionId: "session",
+            segmentId: "a",
+            delta: "Hello",
+            full: false,
+            final: false,
+        )))
+        state = NarrativeReducer.reduce(state, .answer(NarrativeAnswerEvent(
+            sessionId: "session",
+            segmentId: "a",
+            delta: " there",
+            full: false,
+            final: false,
+        )))
+        #expect(state.answers["a"]?.text == "Hello there")
+        #expect(state.answers["a"]?.final == false)
+
+        state = NarrativeReducer.reduce(state, .answer(NarrativeAnswerEvent(
+            sessionId: "session",
+            segmentId: "a",
+            delta: "Replaced",
+            full: true,
+            final: true,
+        )))
+        #expect(state.answers["a"]?.text == "Replaced")
+        #expect(state.answers["a"]?.final == true)
     }
 
-    @Test("the process comes back in the order it was produced")
-    func expandedKeepsTheOrder() {
-        let blocks = [status(1), body(2, "我先看一下现有的实现。"), body(3, "改完了。", final: true)]
-        let plan = StreamFold.plan(blocks: blocks, live: false, expanded: true)
-        #expect(plan.showsProcess)
-        #expect(plan.canExpand)
-        #expect(plan.process.map(\.id) == [1, 2])
-        #expect(plan.summary?.id == 3)
+    @Test("a snapshot replaces the segment list and keeps a newer provenance")
+    func snapshotReplacesSegments() {
+        let provenance = DelegationProvenance(
+            delegationId: "dep",
+            route: "lan",
+            callerHostId: "mac",
+            callerHostName: "Mac Studio",
+            callerEngine: "codex",
+            callerSessionId: "codex:caller",
+        )
+        var state = NarrativeReducer.reduce(
+            NarrativeState(sessionId: "session"),
+            update(segment("old"), revision: 1, provenance: provenance),
+        )
+        state = NarrativeReducer.reduce(state, .snapshot(SessionNarrativeSnapshot(
+            sessionId: "session",
+            revision: 4,
+            segments: [segment("new", phase: .completed)],
+        )))
+        #expect(state.segments.map(\.segmentId) == ["new"])
+        #expect(state.provenance == provenance)
+        #expect(state.revision == 4)
     }
 
-    @Test("a turn that ended without an answer keeps its process")
-    func noSummaryKeepsEverything() {
-        let blocks = [status(1), body(2, "我先看一下现有的实现。")]
-        let plan = StreamFold.plan(blocks: blocks, live: false, expanded: false)
-        #expect(plan.summary == nil)
-        #expect(!plan.canExpand)
-        #expect(plan.showsProcess)
-        #expect(plan.process.map(\.id) == [1, 2])
+    @Test("provenance sticks when a later update omits it")
+    func provenanceSticks() {
+        let provenance = DelegationProvenance(
+            delegationId: "dep",
+            route: "local",
+            callerHostId: "local-kernel",
+            callerHostName: "",
+            callerEngine: "codex",
+            callerSessionId: "codex:caller",
+        )
+        var state = NarrativeReducer.reduce(
+            NarrativeState(sessionId: "session"),
+            update(segment("a"), revision: 1, provenance: provenance),
+        )
+        state = NarrativeReducer.reduce(state, update(segment("a", focus: "Still"), revision: 2))
+        #expect(state.provenance == provenance)
     }
 
-    @Test("a turn with only an answer has nothing to fold")
-    func onlyAnAnswer() {
-        let blocks = [body(1, "改完了。", final: true)]
-        let plan = StreamFold.plan(blocks: blocks, live: false, expanded: false)
-        #expect(plan.summary?.id == 1)
-        #expect(!plan.canExpand)
-        #expect(plan.process.isEmpty)
-        // Nothing is folded, so the header is not a button: there is no
-        // process to bring back.
-        #expect(!plan.showsProcess)
+    @Test("a lower revision is ignored")
+    func lowerRevisionIsIgnored() {
+        var state = NarrativeReducer.reduce(
+            NarrativeState(sessionId: "session"),
+            update(segment("a", focus: "Current"), revision: 5),
+        )
+        state = NarrativeReducer.reduce(
+            state,
+            update(segment("b", focus: "Stale"), revision: 4),
+        )
+        #expect(state.revision == 5)
+        #expect(state.segments.map(\.segmentId) == ["a"])
+        #expect(state.segments[0].focus == "Current")
     }
 
-    @Test("the answer is the last final body, not the first")
-    func theLastFinalBodyIsTheAnswer() {
-        let blocks = [body(1, "第一个答案", final: true), status(2), body(3, "第二个答案", final: true)]
-        let plan = StreamFold.plan(blocks: blocks, live: false, expanded: false)
-        #expect(plan.summary?.id == 3)
-        #expect(plan.process.map(\.id) == [1, 2])
+    @Test("a dropped link marks only the live row interrupted")
+    func linkInterrupt() {
+        var store = NarrativeStore(sessionId: "session")
+        store.apply(update(segment("live"), revision: 1))
+        store.apply(update(segment("done", phase: .completed, focus: "Finished"), revision: 2))
+        store.markLinkInterrupted(focus: "The connection dropped")
+        let live = store.state.segments.first { $0.segmentId == "live" }
+        let done = store.state.segments.first { $0.segmentId == "done" }
+        #expect(live?.phase == .interrupted)
+        #expect(live?.focus == "The connection dropped")
+        #expect(done?.phase == .completed)
+        #expect(done?.focus == "Finished")
     }
 
-    @Test("an empty final body is not an answer")
-    func anEmptyFinalBodyIsNotAnAnswer() {
-        let blocks = [status(1), body(2, "我先看一下现有的实现。"), body(3, "", final: true)]
-        let plan = StreamFold.plan(blocks: blocks, live: false, expanded: false)
-        #expect(plan.summary == nil)
-        #expect(!plan.canExpand)
-        #expect(plan.showsProcess)
-        #expect(plan.process.map(\.id) == [1, 2, 3])
-    }
+    @Test("the process row folds when the answer streams, and the answer is not typed")
+    func viewFoldsTheDrawerAndDoesNotType() throws {
+        let process = try AppSourceContract.text(
+            at: "DSH-Mizar/Views/Conversation/NarrativeProcessView.swift",
+        )
+        #expect(process.contains("onChange(of: answerStreaming)"))
+        #expect(process.contains("expanded = false"))
+        #expect(process.contains(#"String(localized: "Archived")"#))
+        #expect(process.contains("colorScheme"))
+        #expect(process.contains(#"pattern: "(?<=\\s|^)[+-]\\d+""#))
 
-    @Test("blocks after the answer keep their place")
-    func blocksAfterTheAnswer() {
-        let blocks = [status(1), body(2, "改完了。", final: true), status(3)]
-        let plan = StreamFold.plan(blocks: blocks, live: false, expanded: true)
-        #expect(plan.summary?.id == 2)
-        #expect(plan.process.map(\.id) == [1])
-        #expect(plan.after.map(\.id) == [3])
+        let answer = try AppSourceContract.text(
+            at: "DSH-Mizar/Views/Conversation/StreamingAnswerView.swift",
+        )
+        #expect(answer.contains("MarkdownMessage("))
+        #expect(answer.contains(".textSelection(.enabled)"))
+        #expect(!answer.contains("Typewriter"))
+        #expect(!answer.contains("Task.sleep"))
     }
 }

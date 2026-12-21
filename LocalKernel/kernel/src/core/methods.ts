@@ -208,7 +208,7 @@ export function buildMethodTable(): Record<string, Handler> {
         // An unknown session is an empty answer, not an error — the desktop
         // answers the same way, and a client that raced an archive must not
         // see a failure for it.
-        return { sessionId, asOfSeq: null, records: [], hasMore: false }
+        return { sessionId, asOfSeq: null, records: [], hasMore: false, narratives: [] }
       }
 
       const { window, hasMore } = rawWindow(store.records(sessionId), maxMessages, beforeSeq)
@@ -243,6 +243,20 @@ export function buildMethodTable(): Record<string, Handler> {
         asOfSeq: meta.lastSeq,
         records: sent,
         hasMore,
+        narratives: meta.narrative?.segments ?? [],
+      }
+    },
+
+    'session.narrative': async (payload, ctx) => {
+      const fields = payloadObject(payload, 'session.narrative')
+      const sessionId = stringField(fields, 'session.narrative', 'sessionId')
+      const narrative = ctx.kernel.store.get(sessionId)?.narrative ?? null
+      return {
+        sessionId,
+        revision: narrative?.revision ?? 0,
+        segments: narrative?.segments ?? [],
+        activeAnswer: narrative?.activeAnswer ?? null,
+        provenance: null,
       }
     },
 

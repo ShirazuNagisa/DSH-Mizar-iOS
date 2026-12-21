@@ -62,6 +62,13 @@ public struct SessionMessagesResult: Decodable, Sendable, Equatable {
     /// one. Target-directed replacement requires every page to echo the same
     /// value; absent on older hosts, which adds no requirement.
     public let contentRevision: String?
+    /// The process rows that belong to this page, when the host stored them.
+    ///
+    /// Absent on a host that predates `narrative.v1`. `nil` is "not sent",
+    /// never "this session has no process".
+    public let narratives: [TurnNarrativeSegment]?
+    /// Lineage of a delegated sub-agent session, when this page is one.
+    public let provenance: DelegationProvenance?
 }
 
 /// The answer to a `session.sync` batch.

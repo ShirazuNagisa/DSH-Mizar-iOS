@@ -1590,3 +1590,27 @@
 "Disable line wrapping" = "关闭自动换行";
 "Could not load workspace changes" = "无法加载工作区变更";
 "Antigravity CLI conversations on this computer" = "这台电脑上的 Antigravity CLI 会话";
+
+/* 会话叙事 */
+"Understanding your request…" = "正在理解你的请求…";
+"Thinking it through" = "思考中";
+"Thought for %@" = "已思考 %@";
+"Thought for a moment" = "已思考片刻";
+"Archived" = "已归档";
+"The connection dropped. This process stays until it returns." = "连接已断开，这段过程会留在这里，等连接恢复。";
+"Hide grouped actions" = "收起这组动作";
+"Show grouped actions" = "展开这组动作";
+"Open the delegated session" = "打开委派的会话";
+"Remote Subagent · from %@" = "Remote 子代理 · 来自 %@";
+"Remote Subagent · from this device's %@" = "Remote 子代理 · 来自本机 %@";
+"Return to Caller Session" = "返回委派方会话";
+"Caller" = "委派方";
+"Caller session" = "委派方会话";
+"Route" = "路由";
+"Local network" = "局域网";
+"Remote" = "远端";
+"Engine" = "引擎";
+"Task" = "任务";
+"Remote subagent" = "Remote 子代理";
+"Target host %@ is currently offline" = "目标主机 %@ 当前离线";
+"Showing a saved copy. %@ is offline." = "已打开本地缓存。%@ 当前离线，此会话为只读。";

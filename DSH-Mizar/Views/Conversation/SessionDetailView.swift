@@ -124,45 +124,9 @@ struct SessionDetailView: View {
     /// The next reserve write after a live style switch animates. Keystrokes do not.
     @State private var animateComposerReserve = false
     @State private var stats: SessionStatsFrame?
-    /// The live stream of the turn this screen is watching.
-    ///
-    /// One accumulator per screen, not one per row: the blocks outlive a row
-    /// scrolling out of the lazy stack, and the same blocks feed the header,
-    /// the transcript and the toolbar after the turn settles.
-    @State private var stream = TurnStream()
-    /// The turn that stream belongs to, once the history has recorded it.
-    @State private var streamTurnId: String?
-    /// When the turn began on this phone, before the host's `turn/start`.
-    @State private var streamStartedAt: Date?
-    /// The turn a replay has already been asked for, so a loop that sees the
-    /// same running turn every 110 ms does not ask again.
-    @State private var replayedTurnId: String?
-    /// How many bodies are revealing themselves right now.
-    ///
-    /// While one is, the page must not chase the bottom: the reveal changes the
-    /// content height every frame, and following it is what made a typed answer
-    /// breathe up and down.
-    @State private var typingBodies = 0
     /// The turn rows the conversation has built. A reference box, not
     /// `@State`, so a realize during a scroll does not invalidate the body.
     @State private var realized = RealizedTurns()
-    /// Whether this screen ever saw the stream live.
-    ///
-    /// A conversation opened after its turn ended can still have the turn's
-    /// frames buffered in the connection. Drawing those as a stream would
-    /// present old work as if it were happening now; history already has the
-    /// answer. Only a stream this screen watched run may take the turn over.
-    @State private var streamSawLive = false
-    /// Whether bodies may type at all.
-    ///
-    /// False for anything that came from a replay: that text is history, it has
-    /// already been read, and starting a reveal for it on entry is both wrong
-    /// and expensive.
-    @State private var streamTypingEnabled = false
-    /// When the link to the computer was first missed, for the card's grace.
-    @State private var disconnectSince: Date?
-    /// Whether the cards were already taken down for this outage.
-    @State private var endedCardsForDisconnect = false
     /// The session `stats` was read for.
     ///
     /// The shell keys this page per session (`.id(sessionId)`), so the state
@@ -214,7 +178,7 @@ struct SessionDetailView: View {
     /// A lazy row that scrolls out of the stack is destroyed, and the answer it
     /// held would otherwise be a new arrival again when it comes back. One
     /// entry per answer, for the life of the screen.
-    @State private var settledAnswerIds: Set<String> = []
+
     @State private var loadingConversation = true
     /// Whether this appearance has already jumped to the newest message.
     ///
@@ -260,6 +224,9 @@ struct SessionDetailView: View {
     // MARK: Apple Design top status dock
 
     @State private var topDockPresentation: SessionTopDockPresentation = .collapsed
+    /// The session and delegation that already received the one automatic peek.
+    /// Cleared when the session changes, so the next arrival can peek once.
+    @State private var remoteAutoPeekKey: String?
     @State private var workspaceGitDetail: WorkspaceGitDetail?
     @State private var workspaceGitDetailLoading = false
     @State private var workspaceGitDetailError: String?
@@ -459,9 +426,7 @@ struct SessionDetailView: View {
             turns: turns,
             stats: stats,
             statsSessionId: statsSessionId,
-            stream: stream,
-            streamTurnId: streamTurnId,
-            streamStartedAt: streamStartedAt,
+            narrative: model.narrativeState(for: sessionId),
         )
     }
 
@@ -485,10 +450,36 @@ struct SessionDetailView: View {
         model.isHistoricalSession(sessionId)
     }
 
-    /// A number that moves whenever the live stream gains text, a block or its
-    /// ending. The scroll view watches it the way it watches a new turn.
-    private var streamRevision: Int {
-        stream.blocks.reduce(stream.finished ? 1 : 0) { $0 + $1.text.count + 1 }
+    /// A number that moves when a process row or its answer grows.
+    ///
+    /// The scroll view watches it the way it watches a new turn. Answer
+    /// fragments do not bump the revision, so the text length is part of it.
+    private var narrativeStamp: Int {
+        let state = model.narrativeState(for: sessionId)
+        var stamp = state.revision &+ state.segments.count
+        for segment in state.segments {
+            stamp &+= segment.items.count
+            stamp &+= segment.focus.count
+            if segment.isLive { stamp &+= 1 }
+        }
+        for answer in state.answers.values {
+            stamp &+= answer.text.count
+            if answer.final { stamp &+= 1 }
+        }
+        return stamp
+    }
+
+    /// Segments that have not been given a log position yet. They hang under
+    /// the optimistic bubble until the host anchors them.
+    private var unanchoredNarrativeSegments: [TurnNarrativeSegment] {
+        model.narrativeState(for: sessionId).segments
+            .filter { $0.anchorSeq == nil }
+            .sorted(by: TurnNarrativeSegment.readingOrder)
+    }
+
+    /// Whether a live process row should say the link is down.
+    private var narrativeLinkDown: Bool {
+        !model.hostIsLive || !model.isConnected
     }
 
     /// What changes when something arrives at the end of the conversation --
@@ -536,17 +527,26 @@ struct SessionDetailView: View {
     private var topPlan: SessionPlan? { goalPlan.plan(for: sessionId) }
 
     /// Whether the goal and plan row belongs on this page at all.
+    ///
+    /// A historical page hides the live facts. A delegated session still shows
+    /// the remote capsule, including an archived one, because that capsule is
+    /// the way back. A hop that could not leave this page shows its notice here.
     private var topRowVisible: Bool {
+        let remote = model.narrativeProvenance(for: sessionId) != nil
+            || model.delegationNotice != nil
         if composerStyle == .appleDesign {
-            return !isHistoricalSession && !composerExpanded
-                && (!topDockVisibleKinds.isEmpty || appleTransientNotice != nil)
+            return !composerExpanded
+                && (!topDockVisibleKinds.isEmpty || appleTransientNotice != nil || remote)
+        }
+        if isHistoricalSession {
+            return !composerExpanded && remote
         }
         return SessionGoalPlanAvailability.isDesktopAgent(
             sessionId: sessionId,
             isLocalAgent: model.isLocalAgentMode,
             hasDesktop: model.host?.desktop != nil,
             engineScope: model.engineScope,
-        ) && !isHistoricalSession && !composerExpanded && (topGoal != nil || topPlan != nil)
+        ) && !composerExpanded && (topGoal != nil || topPlan != nil || remote)
     }
 
     // MARK: - Apple Design top status dock state
@@ -581,15 +581,23 @@ struct SessionDetailView: View {
     private var topDockVisibleKinds: [SessionTopOrbKind] {
         guard composerStyle == .appleDesign else { return [] }
         var kinds: [SessionTopOrbKind] = []
-        if !sessionPendingInteractionIDs.isEmpty { kinds.append(.interactions) }
-        if topGoal != nil || goalEdit != nil { kinds.append(.goal) }
-        if topPlan != nil { kinds.append(.plan) }
-        if topDockWorkspaceGit != nil { kinds.append(.git) }
+        if !isHistoricalSession {
+            if !sessionPendingInteractionIDs.isEmpty { kinds.append(.interactions) }
+            if topGoal != nil || goalEdit != nil { kinds.append(.goal) }
+            if topPlan != nil { kinds.append(.plan) }
+            if topDockWorkspaceGit != nil { kinds.append(.git) }
+        }
+        if model.narrativeProvenance(for: sessionId) != nil {
+            kinds.append(.remoteDelegation)
+        }
         return kinds
     }
 
     private var appleTransientNotice: SessionTopTransientNotice? {
         guard composerStyle == .appleDesign else { return nil }
+        if let notice = model.delegationNotice, !notice.isEmpty {
+            return .hostOffline(notice)
+        }
         if let appleAttachmentError, !appleAttachmentError.isEmpty {
             return .attachmentError(appleAttachmentError)
         }
@@ -618,20 +626,20 @@ struct SessionDetailView: View {
     private var topDockOverlayContent: some View {
         if composerStyle == .appleDesign {
             SessionGoalPlanChrome(
-                goal: topGoal,
-                plan: topPlan,
+                goal: isHistoricalSession ? nil : topGoal,
+                plan: isHistoricalSession ? nil : topPlan,
                 openCard: openTopCard,
                 onToggle: { toggleTopCard($0) },
                 onDismiss: { dismissTopDock() },
                 topDockPresentation: topDockPresentation,
-                workspaceGit: topDockWorkspaceGit,
+                workspaceGit: isHistoricalSession ? nil : topDockWorkspaceGit,
                 workspaceGitDetail: workspaceGitDetail,
                 workspaceGitDetailLoading: workspaceGitDetailLoading,
                 workspaceGitDetailError: workspaceGitDetailError,
                 workspaceGitUnlocked: model.workspaceGitDetailUnlocked,
-                interactionsCount: sessionPendingInteractionIDs.count,
+                interactionsCount: isHistoricalSession ? 0 : sessionPendingInteractionIDs.count,
                 interactionsSymbol: topDockInteractionSymbol,
-                isEditingGoal: goalEdit != nil,
+                isEditingGoal: !isHistoricalSession && goalEdit != nil,
                 transientNotice: appleTransientNotice,
                 topDockMaxCardHeight: topDockMaxCardHeight,
                 topDockMaxGitCardHeight: topDockMaxGitCardHeight,
@@ -646,6 +654,8 @@ struct SessionDetailView: View {
                 onInteractionsExpand: { composerFocused = false },
                 onQuestionAnswered: { text in showAnswerReceipt(text) },
                 onApprovalReceipt: { note in showTopReceipt(note) },
+                remoteProvenance: model.narrativeProvenance(for: sessionId),
+                onReturnToCaller: { returnToCaller() },
             ) {
                 if let goal = topGoal {
                     goalCard(goal)
@@ -660,11 +670,20 @@ struct SessionDetailView: View {
         } else {
             VStack(spacing: 8) {
                 SessionTopStatusRow(
-                    goal: topGoal,
-                    plan: topPlan,
+                    goal: isHistoricalSession ? nil : topGoal,
+                    plan: isHistoricalSession ? nil : topPlan,
                     openCard: openTopCard,
+                    provenance: model.narrativeProvenance(for: sessionId),
+                    onReturnToCaller: { returnToCaller() },
                     onToggle: { toggleTopCard($0) },
                 )
+                if let notice = model.delegationNotice, !notice.isEmpty {
+                    SessionTopTransientPill(
+                        notice: .hostOffline(notice),
+                        onDismiss: { dismissTopTransient() },
+                    )
+                    .padding(.horizontal, 16)
+                }
                 if let openTopCard {
                     topCard(openTopCard)
                         .padding(.horizontal, 16)
@@ -696,7 +715,15 @@ struct SessionDetailView: View {
                 .overlay(alignment: .bottom) {
                     bottomStack(proxy: proxy)
                 }
-                .task(id: sessionId) { await watchStream() }
+                .task(id: NarrativeAlignKey(
+                    sessionId: sessionId,
+                    epoch: model.connectionGeneration,
+                    active: scenePhase == .active,
+                    historical: isHistoricalSession,
+                )) {
+                    guard scenePhase == .active else { return }
+                    await model.alignNarrative(sessionId: sessionId)
+                }
                 // The working tree changes on the computer, not here, so this
                 // is a read rather than an event: once when the page appears and
                 // then slowly, only while the screen is in front of the
@@ -898,21 +925,11 @@ struct SessionDetailView: View {
             }
         }
         .task(id: sessionId) {
-            // A different session is a different conversation, and the typewriter
-            // state belongs to the one that was on screen.
-            settledAnswerIds = []
             userHasScrolled = false
             forceEager = false
-            // And a different stream: the turn this screen watched in the last
-            // session is history now, drawn by its own row.
-            stream = TurnStream()
-            streamTurnId = nil
-            streamStartedAt = nil
-            replayedTurnId = nil
-            streamTypingEnabled = false
-            streamSawLive = false
             realized = RealizedTurns()
             stashProcess = [:]
+            await model.primeNarrative(sessionId: sessionId)
             // What was typed here last time and never sent. Read before the
             // first frame the field draws, so the paragraph is simply there
             // rather than appearing a moment after the screen does.
@@ -933,6 +950,7 @@ struct SessionDetailView: View {
             // prompt already sent: put it where it will land, and watch for the
             // host to record it, exactly as for a send from this screen.
             if let first = model.pendingFirstPrompt.removeValue(forKey: sessionId) {
+                model.beginOptimisticNarrative(sessionId: sessionId)
                 outgoing.append(OutgoingMessage(text: first, landed: true))
                 Task { await refreshAfterSend(first) }
             }
@@ -984,7 +1002,9 @@ struct SessionDetailView: View {
             openTopCard = nil
             goalEdit = nil
             topDockDismissTask?.cancel()
+            remoteAutoPeekKey = nil
             setTopDockPresentation(.collapsed, animated: false)
+            applyRemoteDefaultPeek()
             workspaceGitDetail = nil
             workspaceGitDetailLoading = false
             workspaceGitDetailError = nil
@@ -1003,13 +1023,16 @@ struct SessionDetailView: View {
             selectedGitDiffLoading = false
             selectedGitDiffError = nil
         }
-        .onChange(of: topDockPresentation) { _, presentation in
+        .onChange(of: topDockPresentation) { previous, presentation in
             guard composerStyle == .appleDesign else { return }
             if presentation.isExpanded {
                 appleBridge.onDismiss()
             }
             if presentation == .expanded(.git) {
                 loadWorkspaceGitDetail(force: true)
+            }
+            if previous == .expanded(.interactions) {
+                applyRemoteDefaultPeek()
             }
         }
         .onChange(of: sessionPendingInteractionIDs, initial: true) { _, ids in
@@ -1033,6 +1056,7 @@ struct SessionDetailView: View {
                     ),
                 )
             }
+            applyRemoteDefaultPeek()
         }
         .onChange(of: topDockVisibleKinds) { _, kinds in
             guard composerStyle == .appleDesign else { return }
@@ -1042,6 +1066,7 @@ struct SessionDetailView: View {
                     visibleKinds: kinds,
                 ),
             )
+            applyRemoteDefaultPeek()
         }
         .onChange(of: composerFocused) { _, focused in
             guard composerStyle == .appleDesign else { return }
@@ -1099,7 +1124,14 @@ struct SessionDetailView: View {
             appleBridge.anchors.clear()
             openTopCard = nil
             goalEdit = nil
+            let wipedRemote = topDockPresentation == .peek(.remoteDelegation)
+                || topDockPresentation == .expanded(.remoteDelegation)
             setTopDockPresentation(.collapsed, animated: false)
+            if wipedRemote { remoteAutoPeekKey = nil }
+            applyRemoteDefaultPeek()
+        }
+        .onChange(of: remotePeekIdentity, initial: true) { _, _ in
+            applyRemoteDefaultPeek()
         }
         .onChange(of: shownStats?.title) { _, title in
             turnIndex.publish(sessionId: sessionId, title: title, turns: shownTurns)
@@ -1349,26 +1381,16 @@ struct SessionDetailView: View {
                     }
                 }
 
-                // The turn's stream, under the bubble it answers: the status
-                // lines it passed through, the bodies it wrote between them,
-                // and -- while it runs -- the clock that says it is still
-                // going. It lives outside the lazy list on purpose: the block
-                // a row scrolls away from must not lose its typing state.
-                if showsStream {
-                    liveStream
-                        .padding(.top, 14)
-                }
-
-                // The running clock is the page's last line, not a row inside
-                // the turn it measures: the operator may have sent another
-                // prompt since, and the status must not scroll up above it.
-                // The live stream already ends with the same clock while it
-                // owns the running turn, so this only fills the gap when the
-                // screen is reading the turn from history.
-                if let runningTurn, !streamOwnsRunningTail {
-                    TurnSummary(turn: runningTurn)
-                        .padding(.top, 14)
-                        .accessibilityIdentifier("conversation.runningTail")
+                // A send that the host has not anchored yet. The placeholder
+                // stays under this bubble, then the first real segment takes
+                // its place without moving to another row.
+                if !outgoing.isEmpty, !unanchoredNarrativeSegments.isEmpty {
+                    NarrativeSegmentColumn(
+                        segments: unanchoredNarrativeSegments,
+                        answers: model.narrativeState(for: sessionId).answers,
+                        offline: narrativeLinkDown,
+                    )
+                    .padding(.top, 8)
                 }
 
                 // Room for the floating composer and the dock, as content
@@ -1606,19 +1628,9 @@ struct SessionDetailView: View {
         .onChange(of: newestContent) { _, _ in
             holdAtBottom(proxy: proxy)
         }
-        // The live stream is not a turn row, so nothing above told the page it
-        // had grown. Every block that arrives below the last message is a size
-        // change at the bottom: follow it when the operator is already there,
-        // and never when they have scrolled away.
-        .onChange(of: streamRevision) { _, _ in
-            holdAtBottom(proxy: proxy)
-        }
-        .onChange(of: streamTurnId) { _, _ in
-            holdAtBottom(proxy: proxy)
-        }
-        .onChange(of: showsStream) { _, _ in
-            // The clock alone is already a row: a send shows it before the
-            // first status frame, and that insertion is a size change too.
+        // A process row and its answer are not turn rows. Follow them when
+        // the operator is already at the bottom, and never after they scroll away.
+        .onChange(of: narrativeStamp) { _, _ in
             holdAtBottom(proxy: proxy)
         }
         // Tapping the conversation puts the keyboard away. On a tap catcher
@@ -1705,10 +1717,9 @@ struct SessionDetailView: View {
             failure: shownItems.isEmpty ? model.conversationError : nil,
             onLoadOlder: onLoadOlder,
             historyReady: canReadHistory,
-            suppressedTurnId: showsStream ? streamTurnId : nil,
+            suppressedTurnId: nil,
             stashProcess: stashProcess,
-            typingAnswerId: typingAnswerId,
-            onAnswerTypingStarted: noteAnswerTypingStarted,
+            typingAnswerId: nil,
             onTurnRealized: { id, built, sequence in
                 let current = realized.sequences[id] ?? 0
                 guard sequence > current else { return }
@@ -1722,6 +1733,10 @@ struct SessionDetailView: View {
                     finishInitialPlacement()
                 }
             },
+            narrative: model.narrativeState(for: sessionId),
+            narrativeTailOwnedByPending: !outgoing.isEmpty,
+            narrativeOffline: narrativeLinkDown,
+            onTapDelegation: { target in openDelegation(target) },
         )
     }
 
@@ -1801,6 +1816,10 @@ struct SessionDetailView: View {
     }
 
     private func dismissTopTransient() {
+        if model.delegationNotice != nil {
+            model.dismissDelegationNotice()
+            return
+        }
         if appleAttachmentError != nil {
             appleAttachmentError = nil
             clearAttachmentErrorTrigger &+= 1
@@ -1818,6 +1837,43 @@ struct SessionDetailView: View {
     }
 
     // MARK: - Top status dock actions
+
+    /// `sessionId` plus the delegation id. A new id is a new arrival.
+    private var remotePeekIdentity: String {
+        let delegation = model.narrativeProvenance(for: sessionId)?.delegationId ?? ""
+        return "\(sessionId)|\(delegation)"
+    }
+
+    /// Peek the remote orb once per arrival, unless an approval card is open.
+    ///
+    /// Classic has no peek. A consumed key is left consumed, so tapping outside
+    /// the capsule does not open it again. The key is cleared with the session.
+    private func applyRemoteDefaultPeek() {
+        guard composerStyle == .appleDesign else { return }
+        let hasProvenance = model.narrativeProvenance(for: sessionId) != nil
+        guard hasProvenance, topDockVisibleKinds.contains(.remoteDelegation) else { return }
+        let consumed = remoteAutoPeekKey == remotePeekIdentity
+        let decision = SessionTopDockReducer.defaultRemotePresentation(
+            current: topDockPresentation,
+            hasProvenance: hasProvenance,
+            alreadyConsumed: consumed,
+            interactionsExpanded: topDockPresentation == .expanded(.interactions),
+        )
+        if decision.consumed {
+            remoteAutoPeekKey = remotePeekIdentity
+        }
+        guard decision.next != topDockPresentation else { return }
+        setTopDockPresentation(decision.next)
+    }
+
+    private func returnToCaller() {
+        let id = sessionId
+        Task { await model.returnToDelegationCaller(from: id) }
+    }
+
+    private func openDelegation(_ target: DelegationTarget) {
+        Task { await model.openDelegatedSession(target) }
+    }
 
     private func setTopDockPresentation(
         _ next: SessionTopDockPresentation,
@@ -2041,6 +2097,13 @@ struct SessionDetailView: View {
         case .plan:
             if let plan = topPlan {
                 SessionPlanCard(plan: plan)
+            }
+        case .remoteDelegation:
+            if let provenance = model.narrativeProvenance(for: sessionId) {
+                RemoteDelegationCard(
+                    provenance: provenance,
+                    onReturn: { returnToCaller() },
+                )
             }
         }
     }
@@ -2474,7 +2537,7 @@ struct SessionDetailView: View {
                 showingSkillPalette = true
             },
             maxDynamicHeight: composerStyle == .classic ? nil : appleMaxFieldHeight,
-            liveTurnRunning: streamStartedAt == nil ? nil : streamIsRunning,
+            liveTurnRunning: model.narrativeIsLive(sessionId) || shownTurns.last?.isRunning == true ? true : nil,
             onAppleAttachmentErrorChanged: forwardAppleAttachmentError
                 ? { error in appleAttachmentError = error }
                 : nil,
@@ -2719,14 +2782,8 @@ struct SessionDetailView: View {
     }
 
     private func launch(_ text: String) {
-        // A send starts a new turn. Whatever the last one produced belongs to
-        // the history from here on; the stream is this turn's.
-        stream = TurnStream()
-        streamTurnId = nil
-        streamStartedAt = Date()
-        replayedTurnId = nil
-        streamSawLive = false
-        streamTypingEnabled = false
+        // The placeholder is on screen before the host has a segment for this send.
+        model.beginOptimisticNarrative(sessionId: sessionId)
         let message = OutgoingMessage(text: text)
         let fly = !chrome.farFromBottom && !Motion.reduced && ComposerGeometry.shared.field != .zero
         withMizarAnimation(.mizarSmooth) {
@@ -2742,12 +2799,7 @@ struct SessionDetailView: View {
     /// the same instant the capsule clears, and starts flying the moment its
     /// own layout reports where it landed.
     private func launchApple(_ payload: AppleSendLaunchPayload) {
-        stream = TurnStream()
-        streamTurnId = nil
-        streamStartedAt = Date()
-        replayedTurnId = nil
-        streamSawLive = false
-        streamTypingEnabled = false
+        model.beginOptimisticNarrative(sessionId: sessionId)
 
         if let previous = appleFlight {
             if let index = outgoing.firstIndex(where: { $0.id == previous.id }) {
@@ -3216,348 +3268,6 @@ struct SessionDetailView: View {
     /// layout must not permanently hide a successfully positioned conversation.
     ///
     /// - Parameter proxy: the conversation's scroll view.
-    /// Follow the host's state channel for this session, and build the turn's
-    /// stream out of it.
-    ///
-    /// Sampling the channel's newest state is not enough: three state changes
-    /// inside one second are three lines on screen, and a screen that only ever
-    /// reads the last one draws a transcript that never happened. The frames are
-    /// drained in order instead, and the accumulator decides which ones become
-    /// blocks.
-    ///
-    /// The journal replay is the other half. A socket that was away while the
-    /// turn kept running missed frames the channel cannot resend, so every new
-    /// socket is a reason to ask the host what the turn already said and drop
-    /// what this phone had.
-    private func watchStream() async {
-        guard !isHistoricalSession else { return }
-        var sawState = false
-        var generation = model.connectionGeneration
-        // The state channel is the primary source, not the only one. If it goes
-        // quiet while the history still says a turn is running, ask the page
-        // itself; otherwise a dropped terminal frame leaves the clock counting
-        // until the screen is reopened. Eight seconds is one heartbeat and a
-        // little slack, not another polling loop while frames are arriving.
-        var lastFrameAt = Date()
-        var lastHistorySyncAt = Date()
-
-        if let newest = shownTurns.last, newest.isRunning {
-            await replayTurnInFlight()
-        }
-
-        // The frames that arrived while a drawer was moving. They are applied
-        // in order once it stops: a frame that is dropped would lose the text
-        // it carries, and the conversation must not grow under the finger.
-        var heldFrames: [StateFrame] = []
-
-        /// Apply one frame to the stream.
-        ///
-        /// Only a turn that is still running may take over the history or type.
-        /// Frames buffered from a turn that ended before this screen opened are
-        /// history: revealing them on entry starts a typewriter for text nobody
-        /// watched arrive -- and, on a long answer, a Markdown layout per frame
-        /// for the whole reveal.
-        func applyStreamFrame(_ frame: StateFrame) {
-            let turnRunning = streamTurn?.isRunning
-                ?? shownTurns.last?.isRunning
-                ?? false
-            if stream.apply(frame) {
-                sawState = true
-                if turnRunning {
-                    streamSawLive = true
-                    if frame.state.carriesText, !frame.text.isEmpty {
-                        streamTypingEnabled = true
-                    }
-                }
-            }
-        }
-
-        while !Task.isCancelled, !isHistoricalSession {
-            for frame in await model.drainStateFrames(for: sessionId) {
-                // A frame is the first evidence that this host has a state
-                // channel at all. Before it, a session opened mid-turn has no
-                // stream to show and the history is the only clock; after it,
-                // the stream owns the turn.
-                if streamStartedAt == nil, frame.state != .idle, frame.state != .unknown {
-                    streamStartedAt = shownTurns.last?.startedAt ?? Date()
-                }
-                lastFrameAt = Date()
-                // A drawer mid-flight owns the frames, the way it owns the
-                // typewriter and the turning mark: the conversation must not
-                // grow under the finger. A row that grows is a row that moves
-                // -- the page follows it to the bottom -- and the card's own
-                // motion needs these frames more than the answer does.
-                if shell.isDragging || shell.isSettling {
-                    heldFrames.append(frame)
-                    continue
-                }
-                // The drawer may have stopped while the frames were held: they
-                // go in first, in the order they arrived. The stream drops an
-                // older interval as a late frame, so a held frame that came
-                // after this one would lose its text.
-                if !heldFrames.isEmpty {
-                    let held = heldFrames
-                    heldFrames.removeAll()
-                    shell.perf.event("drawer.held.replay", held.count)
-                    for heldFrame in held { applyStreamFrame(heldFrame) }
-                }
-                applyStreamFrame(frame)
-            }
-            // The drawer may have stopped and no frame may have arrived since:
-            // the held ones go in now, in the order they arrived.
-            if !heldFrames.isEmpty, !shell.isDragging, !shell.isSettling {
-                let held = heldFrames
-                heldFrames.removeAll()
-                shell.perf.event("drawer.held.replay", held.count)
-                for frame in held { applyStreamFrame(frame) }
-            }
-
-            if model.connectionGeneration != generation {
-                generation = model.connectionGeneration
-                stream.markReconnected()
-                await replayTurnInFlight()
-                // The new socket has not said anything yet. Pretending it had
-                // would make the very next `liveState` nil look like a drop --
-                // every reconnect would flash "remote connection failed" and,
-                // three seconds later, take every Live Activity down.
-                sawState = false
-            }
-
-            if let live = await model.liveState(for: sessionId) {
-                sawState = true
-                if live.stale, !stream.finished {
-                    stream.markDisconnected()
-                } else if stream.disconnected {
-                    stream.markReconnected()
-                    await replayTurnInFlight()
-                }
-            } else if sawState, !stream.finished {
-                // The socket, not the host, has gone: the turn may still be
-                // running on the computer, and the clock must not keep counting
-                // as if this phone were watching it.
-                stream.markDisconnected()
-            }
-
-            if let newest = shownTurns.last, newest.isRunning, replayedTurnId != newest.id,
-               !shell.isDragging, !shell.isSettling {
-                replayedTurnId = newest.id
-                await replayTurnInFlight()
-            }
-            associateStream()
-            sweepCardsForDisconnect()
-            // A terminal frame can be lost without the socket dying. The
-            // journal is the same source a fresh launch replays, so use it
-            // every few seconds while the stream is live; the page itself is
-            // heavier and only needs the slower history read.
-            let liveTurn = shownTurns.last?.isRunning == true
-                || (!stream.finished && streamStartedAt != nil)
-            if liveTurn, Date().timeIntervalSince(lastFrameAt) >= 3, !reloading,
-               !shell.isDragging, !shell.isSettling {
-                await replayTurnInFlight()
-                lastFrameAt = Date()
-            }
-            if liveTurn,
-               Date().timeIntervalSince(lastHistorySyncAt) >= 8,
-               !reloading,
-               !shell.isDragging,
-               !shell.isSettling {
-                let generation = shell.perf.generation
-                let waitSpan = shell.perf.begin("drawer.history.wait")
-                let synced = await model.syncConversation(for: sessionId)
-                let cached = await model.cachedConversation(for: sessionId)
-                shell.perf.end(waitSpan)
-                noteDrawerPerf("drawer.history.result", generation: generation)
-                let mainSpan = shell.perf.begin("drawer.history.main")
-                if !synced.items.isEmpty {
-                    items = synced.items
-                    conversationSessionId = sessionId
-                }
-                if let cached {
-                    show(turns: cached.turns ?? [])
-                }
-                if let frame = synced.stats {
-                    stats = frame
-                    statsSessionId = sessionId
-                }
-                shell.perf.end(mainSpan)
-                lastHistorySyncAt = Date()
-            }
-            try? await Task.sleep(for: .milliseconds(110))
-        }
-    }
-
-    /// Draw the turn that was already running when this screen opened, or that
-    /// ran while the link was away.
-    ///
-    /// Only for a turn the history still calls running: the host keeps the
-    /// journal of the last turn, and replaying a finished one would draw it a
-    /// second time beside the history that already has it.
-    private func replayTurnInFlight() async {
-        guard let turn = shownTurns.last else { return }
-        // The history row can already say finished while the live stream is
-        // still stuck on a terminal frame that never arrived; in that shape the
-        // journal is still the only way to settle the visible stream.
-        guard turn.isRunning || (!stream.finished && streamStartedAt != nil) else { return }
-        let generation = shell.perf.generation
-        let waitSpan = shell.perf.begin("drawer.replay.wait")
-        let replay = await model.streamReplay(for: sessionId)
-        shell.perf.end(waitSpan)
-        noteDrawerPerf("drawer.replay.result", generation: generation)
-        guard let replay, !replay.entries.isEmpty else {
-            // An older host has no journal. The history's own running row still
-            // says how long the turn has been going, and the screen keeps it:
-            // drawing a second clock from here would say it twice.
-            return
-        }
-        let mainSpan = shell.perf.begin("drawer.replay.main")
-        stream.replace(with: replay)
-        streamTypingEnabled = false
-        // The screen adopted this running turn, so it owns the settled view
-        // when it ends too -- even though the replay itself is not typed.
-        streamSawLive = true
-        // Bind before `associateStream` runs: leaving the previous turn's id in
-        // place would make it look like a new turn began and clear the replay
-        // that was just drawn.
-        streamTurnId = turn.id
-        replayedTurnId = turn.id
-        // The host's clock, not the moment this screen first saw the turn: a
-        // reconnect in the middle of a long turn must not restart the count.
-        if let started = turn.startedAt {
-            streamStartedAt = started
-        } else if streamStartedAt == nil {
-            streamStartedAt = Date()
-        }
-        shell.perf.end(mainSpan)
-    }
-
-    /// Bind the stream to the turn it belongs to, and start a new one when the
-    /// history shows a new turn running.
-    private func associateStream() {
-        guard let newest = shownTurns.last else { return }
-        // The first turn after a send: the bubble may already be in the
-        // history, or still a stand-in. Either way this is the row the stream
-        // hangs under.
-        // Nothing has been heard yet: the history's own running row is the
-        // clock, and taking the turn over now would hide the answer without
-        // having anything to put in its place.
-        //
-        // A turn that has just *finished* is still the turn this stream is
-        // about: binding it is what gives the header its end time and keeps the
-        // history from drawing the same answer underneath. Waiting for
-        // `isRunning` missed exactly that case, and the header said "Completed"
-        // with no duration for the rest of the screen's life.
-        if streamTurnId == nil, streamStartedAt != nil, !stream.blocks.isEmpty,
-           newest.isRunning || streamSawLive {
-            streamTurnId = newest.id
-            if streamStartedAt == nil { streamStartedAt = newest.startedAt }
-            return
-        }
-        // A later turn while this screen is open is a later send: the blocks
-        // of the turn before it belong to the history now.
-        if let id = streamTurnId, id != newest.id, newest.isRunning {
-            stream = TurnStream()
-            streamTurnId = newest.id
-            streamStartedAt = newest.startedAt ?? Date()
-        }
-    }
-
-    /// The turn the stream belongs to, when the history has it.
-    private var streamTurn: ConversationTurn? {
-        guard let streamTurnId else { return nil }
-        return shownTurns.first(where: { $0.id == streamTurnId })
-    }
-
-    /// The stream view, isolated in its own property.
-    ///
-    /// The type checker cannot see through this expression inline in the
-    /// scroll content, and keeping it here makes its inputs explicit: the
-    /// typewriter only runs for a turn this screen watched live.
-    private var liveStream: some View {
-        ConversationStreamView(
-            sessionId: sessionId,
-            stream: stream,
-            turn: streamTurn,
-            startedAt: streamStartedAt ?? streamTurn?.startedAt,
-            endedAt: streamTurn?.endedAt,
-            running: streamIsRunning,
-            offline: !model.hostIsLive,
-            typing: streamTypingEnabled && model.settings.values.typewriterStreaming,
-            onTypingStarted: { typingBodies += 1 },
-            onTypingStopped: { typingBodies = max(0, typingBodies - 1) },
-            fallbackAnswer: streamFallbackAnswer,
-        )
-        // A new turn is a new piece of paper: the typewriter that already ran
-        // must not decide that this turn's answer was typed too.
-        .id(streamTurnId ?? "pending")
-    }
-
-    /// The newest turn the history still calls running.
-    private var runningTurn: ConversationTurn? {
-        shownTurns.last(where: { $0.isRunning })
-    }
-
-    /// Whether the live stream already ends with that turn's clock.
-    private var streamOwnsRunningTail: Bool {
-        showsStream && streamTurnId == runningTurn?.id
-    }
-
-    /// Whether the stream has anything to draw, including the moment between
-    /// the send and the first frame.
-    private var showsStream: Bool {
-        guard streamStartedAt != nil else { return false }
-        if streamTurnId != nil {
-            // Only a stream this screen watched live may take over a turn. A
-            // finished turn opened from history keeps its history row.
-            guard streamSawLive || streamIsRunning else { return false }
-            return !stream.blocks.isEmpty || stream.finished
-        }
-        // Before the host has recorded the turn, the send's own clock is the
-        // only thing there is to show. It leaves with the stand-in bubble, so a
-        // send that failed does not leave a clock counting nothing.
-        return !outgoing.isEmpty
-    }
-
-    /// The answer the history holds for the stream's turn, when it has one.
-    ///
-    /// The stream usually carries it, but a host without a journal ends a turn
-    /// with status lines and no body. The history's last assistant message is
-    /// then the answer, and the stream draws it in the body's place.
-    private var streamFallbackAnswer: String? {
-        guard let turn = streamTurn ?? shownTurns.last else { return nil }
-        for item in turn.steps.reversed() {
-            if case .message(_, .assistant, let text, _) = item,
-               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return text
-            }
-        }
-        return nil
-    }
-
-    /// Whether the turn is still working, from whichever side knows better.
-    private var streamIsRunning: Bool {
-        if stream.finished { return false }
-        return streamTurn?.isRunning ?? true
-    }
-
-    /// Take the Live Activity down once the link has been gone long enough.
-    ///
-    /// Three seconds: a lift, a Wi-Fi handover and a relay hop all reconnect
-    /// inside it, and each of them is a disconnect that was not one. After it,
-    /// the card is describing a computer nobody can reach.
-    private func sweepCardsForDisconnect() {
-        guard stream.disconnected else {
-            disconnectSince = nil
-            endedCardsForDisconnect = false
-            return
-        }
-        let now = Date()
-        if disconnectSince == nil { disconnectSince = now }
-        guard !endedCardsForDisconnect, let since = disconnectSince,
-              now.timeIntervalSince(since) >= 3 else { return }
-        endedCardsForDisconnect = true
-        Task { await model.endLiveActivitiesForDisconnect() }
-    }
-
     private func placeInitially(proxy: ScrollViewProxy) async {
         // Only a committed conversation has a bottom to place against. The
         // empty and failed terminals reveal at commit; there is nothing here
@@ -4426,69 +4136,6 @@ struct SessionDetailView: View {
         return true
     }
 
-    // MARK: - The typewriter's gate
-
-    /// How long after a turn finished its answer may still be typed.
-    ///
-    /// The reveal stands in for a voice that has just finished talking, so it
-    /// plays only while the answer is fresh: a session viewed within a minute
-    /// of the turn completing plays it; a session opened later is a record
-    /// being read, and records appear as records -- instantly. Typing an answer
-    /// that finished hours ago presents a turn long over as one that finished
-    /// while you watched, and that is the lie this window closes.
-    private static let typewriterFreshness: TimeInterval = 60
-
-    /// The answer currently being typed, if any.
-    ///
-    /// Only the newest answer can be typed, and only while it is fresh: its own
-    /// timestamp -- the host's record of when the turn ended -- has to be within
-    /// ``typewriterFreshness`` of now. Freshness is read off the answer, not off
-    /// what this phone has fetched: a page pulled in just now can be carrying
-    /// an answer that finished last night, and that answer is history.
-    ///
-    /// The decision freezes the moment the row draws: the answer is recorded as
-    /// started (``noteAnswerTypingStarted``), so a later redraw or the minute
-    /// running out cannot turn a voice back into history, and a row that first
-    /// appears after the minute is simply the message, whole.
-    ///
-    /// Reduce Motion is the one switch that turns the reveal off entirely: a
-    /// reader who asked for less motion gets the answer, not a slower one.
-    private var typingAnswerId: String? {
-        guard !reduceMotion, model.settings.values.typewriterStreaming else { return nil }
-        guard let newest = shownItems.last(where: { item in
-            if case .message(_, .assistant, _, _) = item { return true }
-            return false
-        }), !settledAnswerIds.contains(newest.id),
-            Self.previewTypesNewestAnswer
-                || Date().timeIntervalSince(newest.at) <= Self.typewriterFreshness
-        else { return nil }
-        return newest.id
-    }
-
-    /// Record that an answer's reveal has begun.
-    ///
-    /// Called from the row before its first character. From here on the answer
-    /// is drawn by the typewriter's own state, so a parent redraw cannot restart
-    /// it, and a row rebuilt after scrolling cannot start it again.
-    ///
-    /// - Parameter answerId: the item id of the answer being typed.
-    private func noteAnswerTypingStarted(_ answerId: String) {
-        settledAnswerIds.insert(answerId)
-    }
-
-    /// Whether the Debug launch argument asked for the effect on open.
-    ///
-    /// The demo replays the newest answer whatever its age -- the point is to
-    /// watch (and capture) the reveal without waiting for a live turn to
-    /// finish -- so the gate skips the freshness check for it.
-    private static var previewTypesNewestAnswer: Bool {
-        #if DEBUG
-        ProcessInfo.processInfo.arguments.contains("-mizarTypewriterDemo")
-        #else
-        false
-        #endif
-    }
-
     /// Re-read the figures the toolbar is drawn from, after the permission
     /// picker has been used.
     ///
@@ -4581,15 +4228,7 @@ struct SessionDetailView: View {
                 statsSessionId = sessionId
             }
         }
-        // A manual refresh is also the operator asking "where is this turn
-        // now". `load()` refreshes the history and stats, but the live body
-        // comes from the state journal; if the state channel has gone quiet,
-        // reading only the page leaves the old "calling a tool" body on screen.
-        // Replaying the in-flight journal is what a fresh launch does, so a
-        // refresh now gets the same answer without relaunching the app.
-        if shownTurns.last?.isRunning == true || (!stream.finished && streamStartedAt != nil) {
-            await replayTurnInFlight()
-        }
+        await model.alignNarrative(sessionId: sessionId)
         // Out of attempts with nothing ever committed: the page has its
         // terminal state. A session that answered with nothing settled as
         // empty inside `load()`; this is the read that never came back, and
@@ -4827,9 +4466,7 @@ private struct ConversationSnapshot: Equatable, Sendable {
     var turns: [ConversationTurn]
     var stats: SessionStatsFrame?
     var statsSessionId: String?
-    var stream: TurnStream
-    var streamTurnId: String?
-    var streamStartedAt: Date?
+    var narrative: NarrativeState
 }
 
 /// One round of initial placement, as something a `.task(id:)` can watch.
@@ -4838,6 +4475,13 @@ private struct ConversationSnapshot: Equatable, Sendable {
 /// page per session, and a key that names the session makes the placement task
 /// one the page's own lifetime owns -- cancelled when the page leaves, rather
 /// than a saved handle somebody has to remember to release.
+private struct NarrativeAlignKey: Equatable {
+    var sessionId: String
+    var epoch: Int
+    var active: Bool
+    var historical: Bool
+}
+
 private struct PlacementKey: Equatable {
     var sessionId: String
     var round: Int

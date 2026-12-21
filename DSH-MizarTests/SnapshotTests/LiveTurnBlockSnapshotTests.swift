@@ -2,9 +2,8 @@
 //  LiveTurnBlockSnapshotTests.swift
 //  DSH-MizarTests
 //
-//  The running-turn line: one state, two categories, the frozen heading with an
-//  answer under it. The wording rules are DSH's, so the snapshots pin what a
-//  phone and a desktop would both say about the same turn.
+//  One narrative segment column: a row that is still working, two segments,
+//  and a settled row with its answer. The wording is the segment's own focus.
 //
 
 import MizarKit
@@ -20,25 +19,52 @@ struct LiveTurnBlockSnapshotTests {
         case frozenWithAnswer
     }
 
+    private func segment(
+        _ id: String,
+        phase: NarrativePhase,
+        focus: String,
+    ) -> TurnNarrativeSegment {
+        TurnNarrativeSegment(
+            segmentId: id,
+            phase: phase,
+            focus: focus,
+            startedAt: 1_700_000_000_000,
+            endedAt: phase == .completed ? 1_700_000_040_000 : nil,
+        )
+    }
+
     private func block(_ variant: Variant) -> some View {
-        ZStack(alignment: .topLeading) {
-            Color(.systemBackground)
-            switch variant {
-            case .working:
-                LiveTurnBlock(running: .thinking, done: [], text: "")
-            case .two:
-                LiveTurnBlock(running: .tools, done: [.thinking], text: "")
-            case .frozenWithAnswer:
-                LiveTurnBlock(
-                    running: nil,
-                    done: [.thinking, .commands],
+        let segments: [TurnNarrativeSegment]
+        let answers: [String: NarrativeAnswerState]
+        switch variant {
+        case .working:
+            segments = [segment("a", phase: .running, focus: "Thinking")]
+            answers = [:]
+        case .two:
+            segments = [
+                segment("a", phase: .completed, focus: "Read the file"),
+                segment("b", phase: .running, focus: "Editing"),
+            ]
+            answers = [:]
+        case .frozenWithAnswer:
+            segments = [segment("a", phase: .completed, focus: "Done")]
+            answers = [
+                "a": NarrativeAnswerState(
+                    segmentId: "a",
                     text: "三处都改完了，测试全绿。",
-                )
-            }
+                    final: true,
+                ),
+            ]
+        }
+        return ZStack(alignment: .topLeading) {
+            Color(.systemBackground)
+            NarrativeSegmentColumn(
+                segments: segments,
+                answers: answers,
+                now: Date(timeIntervalSince1970: 1_700_000_076),
+            )
         }
         .frame(width: 360, height: 120)
-        // The recorded line is the Classic block. Apple Design rails the
-        // settled answer and changes the weight.
         .environment(\.composerStyleOverride, .classic)
     }
 

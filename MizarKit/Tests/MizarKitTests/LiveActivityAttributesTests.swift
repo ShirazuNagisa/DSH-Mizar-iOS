@@ -101,4 +101,46 @@ struct LiveActivityAttributesTests {
 
         #expect(states.count == 2)
     }
+
+    @Test("the activity projection keeps a live segment's focus and notices when it changes")
+    func projectionKeepsFocus() throws {
+        // The lock-screen row carries the narrative segment's macro sentence.
+        // Bounding the payload for ActivityKit must keep that sentence, and a
+        // change of only that sentence must still count as a new presentation,
+        // or the island would stay on the previous stage.
+        let focus = "正在查阅源代码"
+        let row = LiveActivityRow(
+            id: "s-1",
+            prompt: "看一下登录",
+            title: "登录",
+            elapsed: 12,
+            countingSince: epoch,
+            focus: focus,
+        )
+        let state = LiveActivityState(rows: [row])
+        let bounded = state.boundedForActivity()
+        #expect(bounded.rows.first?.focus == focus)
+
+        let nextStage = LiveActivityState(rows: [
+            LiveActivityRow(id: "s-1", prompt: "看一下登录", title: "登录", elapsed: 12, countingSince: epoch, focus: "正在修改文件"),
+        ])
+        #expect(state.hasSamePresentation(as: nextStage) == false)
+        #expect(state.hasSamePresentation(as: state))
+
+        let blank = LiveActivityState(rows: [
+            LiveActivityRow(id: "s-1", prompt: "看一下登录", title: "登录", elapsed: 12, countingSince: epoch, focus: "   "),
+        ])
+        #expect(blank.boundedForActivity().rows.first?.focus == nil)
+
+        let legacy = Data(#"{"id":"s-1","prompt":"run","elapsed":1,"countingSince":0}"#.utf8)
+        #expect(try JSONDecoder().decode(LiveActivityRow.self, from: legacy).focus == nil)
+
+        let long = String(repeating: "阅", count: 80)
+        let clipped = LiveActivityState(rows: [
+            LiveActivityRow(id: "s-1", prompt: "run", elapsed: 1, countingSince: epoch, focus: long),
+        ]).boundedForActivity().rows.first?.focus
+        #expect(clipped != nil)
+        #expect(clipped != long)
+        #expect((clipped ?? "").utf8.count <= 120)
+    }
 }

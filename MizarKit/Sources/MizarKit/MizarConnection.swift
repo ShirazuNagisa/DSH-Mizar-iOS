@@ -169,6 +169,8 @@ public actor MizarConnection {
 
     /// The host's state channels, one per session it talks about.
     private var stateChannels: [String: StateChannel] = [:]
+    /// Narrative events since the screen last read, one list per session.
+    private var narrativeEvents: [String: [NarrativeEvent]] = [:]
     /// Every state frame since the screen last read, one list per session.
     ///
     /// The channel keeps the newest state; the stream view needs the sequence.
@@ -284,6 +286,7 @@ public actor MizarConnection {
         // same reason.
         stateChannels.removeAll()
         stateFrames.removeAll()
+        narrativeEvents.removeAll()
         state = .connecting
         // A new attempt is a new answer; the reason the last one ended belongs
         // to the last one.
@@ -355,6 +358,7 @@ public actor MizarConnection {
             engine: configuration.engine,
             accountId: configuration.accountId,
             capabilities: mizarClientCapabilities,
+            locale: MizarClientLocale.wireCode(),
         )
         do {
             try await socket.send(text: try Self.encode(hello))
@@ -741,6 +745,24 @@ public actor MizarConnection {
         stateFrames[sessionId] = frames
     }
 
+    /// Keep a narrative event for the session it names.
+    private func bufferNarrative(name: String, data: JSONValue) {
+        guard let event = NarrativeReducer.decode(name: name, data: data) else { return }
+        let sessionId: String
+        switch event {
+        case .update(let update): sessionId = update.sessionId
+        case .answer(let answer): sessionId = answer.sessionId
+        case .snapshot(let snapshot): sessionId = snapshot.sessionId
+        }
+        guard !sessionId.isEmpty else { return }
+        var buffered = narrativeEvents[sessionId] ?? []
+        buffered.append(event)
+        if buffered.count > Self.bufferedStateFrames {
+            buffered.removeFirst(buffered.count - Self.bufferedStateFrames)
+        }
+        narrativeEvents[sessionId] = buffered
+    }
+
     /// Take the state frames buffered for one session, oldest first.
     ///
     /// Draining is deliberate: the caller is the screen drawing that session's
@@ -749,6 +771,23 @@ public actor MizarConnection {
     /// `session.stream` journal is the way to recover a turn already in flight.
     public func drainStateFrames(_ sessionId: String) -> [StateFrame] {
         stateFrames.removeValue(forKey: sessionId) ?? []
+    }
+
+    /// Take the narrative events buffered for one session, oldest first.
+    public func drainNarrativeEvents(_ sessionId: String) -> [NarrativeEvent] {
+        narrativeEvents.removeValue(forKey: sessionId) ?? []
+    }
+
+    /// The process snapshot for one session.
+    ///
+    /// Open and reconnect call this once. Live changes arrive as
+    /// `narrative.update` and `narrative.answer` rather than a poll.
+    public func sessionNarrative(sessionId: String) async throws -> SessionNarrativeSnapshot {
+        try await call(
+            "session.narrative",
+            payload: .object(["sessionId": .string(sessionId)]),
+            as: SessionNarrativeSnapshot.self,
+        )
     }
 
     /// What the host says one session is doing, when it says anything.
@@ -834,7 +873,12 @@ public actor MizarConnection {
                 }
             }
 
-        case .event, .unknown:
+        case .event(let name, let data):
+            bufferNarrative(name: name, data: data)
+            for continuation in subscribers.values {
+                continuation.yield(frame)
+            }
+        case .unknown:
             for continuation in subscribers.values {
                 continuation.yield(frame)
             }

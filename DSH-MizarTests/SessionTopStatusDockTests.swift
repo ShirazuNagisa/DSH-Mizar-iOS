@@ -153,6 +153,86 @@ struct SessionTopStatusDockTests {
         )
     }
 
+    @Test("a delegated session peeks the remote orb once, and an approval card wins")
+    func remoteDelegationPeeksOnce() {
+        let first = SessionTopDockReducer.defaultRemotePresentation(
+            current: .collapsed,
+            hasProvenance: true,
+            alreadyConsumed: false,
+            interactionsExpanded: false,
+        )
+        #expect(first.next == .peek(.remoteDelegation))
+        #expect(first.consumed)
+
+        let again = SessionTopDockReducer.defaultRemotePresentation(
+            current: .collapsed,
+            hasProvenance: true,
+            alreadyConsumed: true,
+            interactionsExpanded: false,
+        )
+        #expect(again.next == .collapsed)
+        #expect(again.consumed)
+
+        let blocked = SessionTopDockReducer.defaultRemotePresentation(
+            current: .expanded(.interactions),
+            hasProvenance: true,
+            alreadyConsumed: false,
+            interactionsExpanded: true,
+        )
+        #expect(blocked.next == .expanded(.interactions))
+        #expect(!blocked.consumed)
+
+        let absent = SessionTopDockReducer.defaultRemotePresentation(
+            current: .peek(.goal),
+            hasProvenance: false,
+            alreadyConsumed: false,
+            interactionsExpanded: false,
+        )
+        #expect(absent.next == .peek(.goal))
+        #expect(!absent.consumed)
+    }
+
+    @Test("the remote orb excludes the others, and reconcile drops it when it leaves")
+    func remoteDelegationMutualExclusion() {
+        let fromGoal = SessionTopDockReducer.tapOrb(
+            .remoteDelegation,
+            current: .peek(.goal),
+            composerFocused: false,
+        )
+        #expect(fromGoal.next == .peek(.remoteDelegation))
+
+        let openCard = SessionTopDockReducer.tapOrb(
+            .remoteDelegation,
+            current: .peek(.remoteDelegation),
+            composerFocused: false,
+        )
+        #expect(openCard.next == .expanded(.remoteDelegation))
+
+        let fromCard = SessionTopDockReducer.tapOrb(
+            .goal,
+            current: .expanded(.remoteDelegation),
+            composerFocused: false,
+        )
+        #expect(fromCard.next == .peek(.goal))
+
+        #expect(SessionTopDockReducer.dismiss(current: .peek(.remoteDelegation)) == .collapsed)
+        #expect(SessionTopDockReducer.dismiss(current: .expanded(.remoteDelegation)) == .collapsed)
+
+        #expect(
+            SessionTopDockReducer.reconcile(
+                current: .peek(.remoteDelegation),
+                visibleKinds: [.goal, .plan],
+            ) == .collapsed,
+        )
+        #expect(
+            SessionTopDockReducer.reconcile(
+                current: .expanded(.remoteDelegation),
+                visibleKinds: [.goal, .remoteDelegation],
+            ) == .expanded(.remoteDelegation),
+        )
+        #expect(SessionTopOrbKind.remoteDelegation.glassID == "session.top.orb.remoteDelegation")
+    }
+
     // MARK: - Source contracts
 
     @Test("Apple Design bottom stack keeps only the palette hint, held prompt and composer")
@@ -629,9 +709,9 @@ struct SessionTopStatusDockTests {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
 
         let world = try TopDockAuditWorld()
-        let scenes: [(String, AnyView, CGSize)] = [
-            ("01-orbs-collapsed.png", AnyView(world.scene(presentation: .collapsed)), CGSize(width: 390, height: 180)),
-            ("02-peek-git.png", AnyView(world.scene(presentation: .peek(.git))), CGSize(width: 390, height: 180)),
+        let scenes: [(String, AnyView, CGSize, UIUserInterfaceStyle)] = [
+            ("01-orbs-collapsed.png", AnyView(world.scene(presentation: .collapsed)), CGSize(width: 390, height: 180), .dark),
+            ("02-peek-git.png", AnyView(world.scene(presentation: .peek(.git))), CGSize(width: 390, height: 180), .dark),
             (
                 "03-peek-plan-and-transient.png",
                 AnyView(world.scene(
@@ -639,33 +719,86 @@ struct SessionTopStatusDockTests {
                     notice: .receipt(ComposerReceipt(text: "已复制", allowed: true)),
                 )),
                 CGSize(width: 390, height: 220),
+                .dark,
             ),
             (
                 "04-expanded-git-unlocked.png",
                 AnyView(world.scene(presentation: .expanded(.git))),
                 CGSize(width: 390, height: 420),
+                .dark,
             ),
             (
                 "05-expanded-git-locked.png",
                 AnyView(world.scene(presentation: .expanded(.git), unlocked: false)),
                 CGSize(width: 390, height: 340),
+                .dark,
             ),
-            ("06-diff-sheet.png", AnyView(world.diffSheetScene()), CGSize(width: 390, height: 700)),
+            ("06-diff-sheet.png", AnyView(world.diffSheetScene()), CGSize(width: 390, height: 700), .dark),
             (
                 "07-expanded-git-tall-over-composer.png",
                 AnyView(world.tallGitOverComposerScene()),
                 CGSize(width: 390, height: 720),
+                .dark,
             ),
             (
                 "08-mid-morph-peek-push.png",
                 AnyView(world.midMorphPeekPushScene()),
                 CGSize(width: 390, height: 180),
+                .dark,
+            ),
+            (
+                "05-peek-remote-delegation-light.png",
+                AnyView(world.remoteScene(presentation: .peek(.remoteDelegation), dark: false)),
+                CGSize(width: 390, height: 180),
+                .light,
+            ),
+            (
+                "06-peek-remote-delegation-dark.png",
+                AnyView(world.remoteScene(presentation: .peek(.remoteDelegation), dark: true)),
+                CGSize(width: 390, height: 180),
+                .dark,
+            ),
+            (
+                "07-expanded-remote-card-dark.png",
+                AnyView(world.remoteScene(presentation: .expanded(.remoteDelegation), dark: true)),
+                CGSize(width: 390, height: 520),
+                .dark,
+            ),
+            (
+                "08-narrative-running-drawer-light.png",
+                AnyView(world.narrativeScene(running: true, dark: false)),
+                CGSize(width: 390, height: 460),
+                .light,
+            ),
+            (
+                "09-narrative-running-drawer-dark.png",
+                AnyView(world.narrativeScene(running: true, dark: true)),
+                CGSize(width: 390, height: 460),
+                .dark,
+            ),
+            (
+                "10-narrative-settled-summary-light.png",
+                AnyView(world.narrativeScene(running: false, dark: false)),
+                CGSize(width: 390, height: 280),
+                .light,
+            ),
+            (
+                "11-narrative-settled-summary-dark.png",
+                AnyView(world.narrativeScene(running: false, dark: true)),
+                CGSize(width: 390, height: 280),
+                .dark,
             ),
         ]
 
         let scale: CGFloat = 3
-        for (fileName, view, size) in scenes {
-            try await writeAuditPNG(view, size: size, scale: scale, to: output.appendingPathComponent(fileName))
+        for (fileName, view, size, style) in scenes {
+            try await writeAuditPNG(
+                view,
+                size: size,
+                scale: scale,
+                style: style,
+                to: output.appendingPathComponent(fileName),
+            )
             #expect(FileManager.default.fileExists(atPath: output.appendingPathComponent(fileName).path))
         }
     }
@@ -674,6 +807,7 @@ struct SessionTopStatusDockTests {
         _ view: V,
         size: CGSize,
         scale: CGFloat,
+        style: UIUserInterfaceStyle = .dark,
         to url: URL,
     ) async throws {
         let content = view
@@ -685,7 +819,7 @@ struct SessionTopStatusDockTests {
                 transaction.animation = nil
             }
         let controller = UIHostingController(rootView: content)
-        controller.overrideUserInterfaceStyle = .dark
+        controller.overrideUserInterfaceStyle = style
         controller.safeAreaRegions = []
         controller.view.backgroundColor = .clear
         controller.view.frame = CGRect(origin: .zero, size: size)
@@ -696,8 +830,8 @@ struct SessionTopStatusDockTests {
             window = UIWindow(frame: CGRect(origin: .zero, size: size))
         }
         window.frame = CGRect(origin: .zero, size: size)
-        window.overrideUserInterfaceStyle = .dark
-        window.backgroundColor = .black
+        window.overrideUserInterfaceStyle = style
+        window.backgroundColor = style == .dark ? .black : .white
         window.rootViewController = controller
         window.isHidden = false
         defer {
@@ -1013,6 +1147,69 @@ private struct TopDockAuditWorld {
             }
         }
         .environment(model)
+    }
+
+    func remoteScene(presentation: SessionTopDockPresentation, dark: Bool) -> some View {
+        let model = AppModel(conversations: InMemoryConversationCache())
+        let provenance = DelegationProvenance(
+            delegationId: "del-audit",
+            route: "lan",
+            callerHostId: "host-studio",
+            callerHostName: "Studio",
+            callerEngine: "claude",
+            callerSessionId: "sess-caller",
+            callerTitle: "修顶部状态岛",
+            promptPreview: "把远程委派的胶囊和详情卡画出来，并留一条回调用方的路。",
+        )
+        return ZStack(alignment: .top) {
+            auditCanvas(dark: dark)
+                .ignoresSafeArea()
+            SessionTopStatusDock(
+                presentation: presentation,
+                maxCardHeight: 460,
+                remoteProvenance: provenance,
+                onReturnToCaller: {},
+                goalCard: { EmptyView() },
+                planCard: { EmptyView() },
+            )
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+        }
+        .environment(model)
+        .environment(\.composerStyleOverride, .appleDesign)
+    }
+
+    func narrativeScene(running: Bool, dark: Bool) -> some View {
+        let segment = running
+            ? NarrativeSnapshotFixture.workingSegment()
+            : NarrativeSnapshotFixture.settledSegment()
+        return ZStack(alignment: .topLeading) {
+            auditCanvas(dark: dark)
+                .ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 8) {
+                NarrativeProcessView(
+                    segment: segment,
+                    now: NarrativeSnapshotFixture.now,
+                    startsExpanded: running,
+                    initialExpandedGroups: running ? [NarrativeSnapshotFixture.groupID] : [],
+                    drawerMaxHeight: running ? 320 : 240,
+                )
+                if !running {
+                    StreamingAnswerView(
+                        text: NarrativeSnapshotFixture.summary,
+                        streaming: false,
+                    )
+                }
+            }
+            .padding(18)
+        }
+        .environment(\.composerStyleOverride, .appleDesign)
+    }
+
+    private func auditCanvas(dark: Bool) -> Color {
+        dark
+            ? Color(red: 0.05, green: 0.055, blue: 0.07)
+            : Color(red: 0.95, green: 0.955, blue: 0.97)
     }
 
     private func auditOrb(symbol: String, color: Color) -> some View {

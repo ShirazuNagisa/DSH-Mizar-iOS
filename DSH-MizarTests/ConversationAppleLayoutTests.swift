@@ -205,11 +205,13 @@ struct ConversationAppleLayoutTests {
 
     @Test
     func finishedAnswerUsesNativeSelectableText() throws {
-        let typewriter = try AppSourceContract.text(
-            at: "DSH-Mizar/Views/Conversation/TypewriterMessage.swift",
+        let answer = try AppSourceContract.text(
+            at: "DSH-Mizar/Views/Conversation/StreamingAnswerView.swift",
         )
-        #expect(typewriter.contains("selectableText: nativeTextSelectionEnabled"))
-        #expect(typewriter.contains("SelectableTextView("))
+        #expect(answer.contains(".textSelection(.enabled)"))
+        #expect(answer.contains("MarkdownMessage("))
+        #expect(!answer.contains("Typewriter"))
+        #expect(!answer.contains("TypewriterMessage"))
 
         let selectable = try AppSourceContract.text(
             at: "DSH-Mizar/Views/Conversation/SelectableTextView.swift",

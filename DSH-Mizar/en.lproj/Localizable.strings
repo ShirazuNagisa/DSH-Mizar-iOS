@@ -1588,3 +1588,27 @@
 "Disable line wrapping" = "Disable line wrapping";
 "Could not load workspace changes" = "Could not load workspace changes";
 "Antigravity CLI conversations on this computer" = "Antigravity CLI conversations on this computer";
+
+/* Conversation narrative */
+"Understanding your request…" = "Understanding your request…";
+"Thinking it through" = "Thinking it through";
+"Thought for %@" = "Thought for %@";
+"Thought for a moment" = "Thought for a moment";
+"Archived" = "Archived";
+"The connection dropped. This process stays until it returns." = "The connection dropped. This process stays until it returns.";
+"Hide grouped actions" = "Hide grouped actions";
+"Show grouped actions" = "Show grouped actions";
+"Open the delegated session" = "Open the delegated session";
+"Remote Subagent · from %@" = "Remote Subagent · from %@";
+"Remote Subagent · from this device's %@" = "Remote Subagent · from this device's %@";
+"Return to Caller Session" = "Return to Caller Session";
+"Caller" = "Caller";
+"Caller session" = "Caller session";
+"Route" = "Route";
+"Local network" = "Local network";
+"Remote" = "Remote";
+"Engine" = "Engine";
+"Task" = "Task";
+"Remote subagent" = "Remote subagent";
+"Target host %@ is currently offline" = "Target host %@ is currently offline";
+"Showing a saved copy. %@ is offline." = "Showing a saved copy. %@ is offline.";

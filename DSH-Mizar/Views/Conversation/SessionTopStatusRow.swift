@@ -18,6 +18,7 @@ import MizarKit
 enum SessionTopCard: Equatable {
     case goal
     case plan
+    case remoteDelegation
 }
 
 /// The goal and plan capsules above the conversation.
@@ -28,25 +29,32 @@ struct SessionTopStatusRow: View {
     /// Whether the row scrolls. Production does; a snapshot passes `false`
     /// because `ImageRenderer` cannot draw a `ScrollView`.
     var scrolls = true
+    /// Set on a delegated sub-agent session. The capsule is the Classic peek:
+    /// it stays visible, and it does not open the detail card by itself.
+    var provenance: DelegationProvenance? = nil
+    var onReturnToCaller: () -> Void = {}
     let onToggle: (SessionTopCard) -> Void
 
     private enum Chip: Identifiable {
         case goal(SessionGoal)
         case plan(SessionPlan)
+        case remote(DelegationProvenance)
 
         var id: String {
             switch self {
             case .goal: "session.goalChip"
             case .plan: "session.planChip"
+            case .remote: "session.remoteChip"
             }
         }
     }
 
-    /// Goal first, plan second, and only what exists.
+    /// Goal, then plan, then the remote capsule when this session was delegated.
     private var chips: [Chip] {
         var chips: [Chip] = []
         if let goal { chips.append(.goal(goal)) }
         if let plan { chips.append(.plan(plan)) }
+        if let provenance { chips.append(.remote(provenance)) }
         return chips
     }
 
@@ -57,6 +65,13 @@ struct SessionTopStatusRow: View {
                 GoalChip(goal: goal, isOpen: openCard == .goal) { onToggle(.goal) }
             case .plan(let plan):
                 PlanChip(plan: plan, isOpen: openCard == .plan) { onToggle(.plan) }
+            case .remote(let provenance):
+                RemoteDelegationChip(
+                    provenance: provenance,
+                    isOpen: openCard == .remoteDelegation,
+                    onToggle: { onToggle(.remoteDelegation) },
+                    onReturn: onReturnToCaller,
+                )
             }
         }
         .accessibilityIdentifier("session.topRow")
@@ -175,6 +190,47 @@ private struct PlanChip: View {
     }
 }
 
+/// The Classic remote capsule. The words open the detail card; the arrow returns.
+///
+/// There is no peek state on Classic. This capsule is the always-visible
+/// equivalent, and nothing here opens the card on appear.
+private struct RemoteDelegationChip: View {
+    let provenance: DelegationProvenance
+    let isOpen: Bool
+    let onToggle: () -> Void
+    let onReturn: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: onToggle) {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(isOpen ? Color(.systemBackground) : Theme.accentText)
+                    Text(RemoteDelegationPortal.peekLine(provenance: provenance))
+                        .lineLimit(1)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("session.remoteChip")
+
+            Button(action: onReturn) {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: 12, weight: .bold))
+                    .frame(width: 46, height: 28)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Return to Caller Session"))
+            .accessibilityIdentifier("session.remote.return")
+        }
+        .font(.subheadline.weight(.semibold))
+        .modifier(TopChipSurface(selected: isOpen))
+        .animation(Motion.pick(.mizarSnappy), value: isOpen)
+    }
+}
+
 /// Glass while closed; the solid inverse while its card is open.
 ///
 /// `suppliesOwnGlass` false is the morph slot: padding only, because the
@@ -261,6 +317,8 @@ struct SessionGoalPlanChrome<GoalCard: View, PlanCard: View>: View {
     var onInteractionsExpand: () -> Void = {}
     var onQuestionAnswered: (String) -> Void = { _ in }
     var onApprovalReceipt: ((ComposerReceipt) -> Void)? = nil
+    var remoteProvenance: DelegationProvenance? = nil
+    var onReturnToCaller: () -> Void = {}
     @ViewBuilder var goalCard: () -> GoalCard
     @ViewBuilder var planCard: () -> PlanCard
 
@@ -303,6 +361,8 @@ struct SessionGoalPlanChrome<GoalCard: View, PlanCard: View>: View {
                 onInteractionsExpand: onInteractionsExpand,
                 onQuestionAnswered: onQuestionAnswered,
                 onApprovalReceipt: onApprovalReceipt,
+                remoteProvenance: remoteProvenance,
+                onReturnToCaller: onReturnToCaller,
                 goalCard: goalCard,
                 planCard: planCard,
             )

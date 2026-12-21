@@ -91,6 +91,14 @@ struct ConversationView: View {
     var onAnswerTypingStarted: (String) -> Void = { _ in }
     /// Whether a turn's row is built, for the screen's placement.
     var onTurnRealized: (String, Bool, Int) -> Void = { _, _, _ in }
+    /// Process rows for this session. Empty when the host has none.
+    var narrative = NarrativeState(sessionId: "")
+    /// True while a pending outgoing bubble owns segments that have no log position yet.
+    var narrativeTailOwnedByPending = false
+    /// Whether the computer or the socket is unreachable.
+    var narrativeOffline = false
+    /// Reserved for the remote portal. iOS-B2 installs the navigation.
+    var onTapDelegation: ((DelegationTarget) -> Void)? = nil
 
     @State private var loadingOlder = false
     @State private var exhausted = false
@@ -295,6 +303,11 @@ struct ConversationView: View {
                 // the row being jumped to is *kept* across the swap rather than
                 // destroyed and built again.
                 ForEach(drawnTurns) { turn in
+                    let position = turns.firstIndex { $0.id == turn.id }
+                    let nextAnchor: Int? = {
+                        guard let position, position + 1 < turns.count else { return nil }
+                        return turns[position + 1].orderSeq
+                    }()
                     TurnSection(
                         turn: turn,
                         sessionId: sessionId,
@@ -303,6 +316,11 @@ struct ConversationView: View {
                         suppressBody: turn.id == suppressedTurnId,
                         stashProcess: turn.turn.flatMap { stashProcess[$0] },
                         onRealized: onTurnRealized,
+                        narrative: narrative,
+                        nextAnchorSeq: nextAnchor,
+                        claimsUnanchoredTail: position == turns.count - 1 && !narrativeTailOwnedByPending,
+                        offline: narrativeOffline,
+                        onTapDelegation: onTapDelegation,
                     )
                     // An explicit id, not merely the ForEach identity: the
                     // screen scrolls to turn ids from a lazy stack, and a target

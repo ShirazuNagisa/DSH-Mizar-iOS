@@ -101,6 +101,11 @@ export interface ClientHelloFrame {
   readonly deviceModel?: string
   /** The client's protocol version, so a mismatch is reported precisely. */
   readonly protocolVersion?: number
+  /**
+   * Interface language (`zh` or `en`, or a `zh-*` tag).
+   * Absent on an older hello; the kernel keeps the language it already chose.
+   */
+  readonly locale?: string
 }
 
 /**
@@ -289,6 +294,7 @@ export function parseClientFrame(raw: string): ParseResult {
         ...(typeof record['protocolVersion'] === 'number'
           ? { protocolVersion: record['protocolVersion'] }
           : {}),
+        ...(typeof record['locale'] === 'string' ? { locale: record['locale'] } : {}),
       },
     }
   }

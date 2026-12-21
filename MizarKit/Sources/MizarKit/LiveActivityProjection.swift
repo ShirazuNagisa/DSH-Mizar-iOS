@@ -84,9 +84,15 @@ public extension LiveActivityState {
         }
         var state = self
         state.rows = Array(rows.prefix(4)).map { row in
-            .init(id: row.id, prompt: "", title: clipped(row.displayTitle, bytes: 160), elapsed: row.elapsed,
+            let focus: String? = {
+                guard let text = row.focus?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+                    return nil
+                }
+                return clipped(text, bytes: 120)
+            }()
+            return .init(id: row.id, prompt: "", title: clipped(row.displayTitle, bytes: 160), elapsed: row.elapsed,
                   countingSince: row.countingSince, hostId: row.hostId, hostName: clipped(row.hostName, bytes: 48),
-                  status: row.status, waitingSince: row.waitingSince)
+                  status: row.status, waitingSince: row.waitingSince, focus: focus)
         }
         state.approvals = Array(approvals.prefix(4)).map { approval in
             let detail = clipped(approval.detail, bytes: 240)
@@ -117,6 +123,7 @@ public extension LiveActivityState {
         return zip(rows, other.rows).allSatisfy { left, right in
             left.compositeId == right.compositeId && left.hostName == right.hostName
                 && left.status == right.status && left.prompt == right.prompt && left.title == right.title
+                && left.focus == right.focus
                 && left.waitingSince == right.waitingSince
                 && abs(left.countingSince.timeIntervalSince(right.countingSince)) < 1
         }

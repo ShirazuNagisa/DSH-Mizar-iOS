@@ -27,6 +27,7 @@ import {
   encodeFrame,
   errorFrame,
   eventFrame,
+  isHelloFrame,
   okFrame,
   parseClientFrame,
   PROTOCOL_VERSION,
@@ -40,6 +41,7 @@ import { InteractionsBroker } from './core/interactions.ts'
 import { DeliveryLedger } from './core/delivery.ts'
 import { OpenAICompatEngine } from './engine/openai-compat.ts'
 import { TurnRunner } from './core/turn-runner.ts'
+import { narrativeLocale, type NarrativeLocale } from './core/narrative.ts'
 import { buildMethodTable, type MethodContext } from './core/methods.ts'
 
 /**
@@ -106,6 +108,8 @@ export class KernelImpl {
   #nextConnectionId = 0
   /** Prompts waiting for their session's running turn to end. */
   readonly #queued = new Map<string, { text: string; requestId: string; clientTimeZone?: string }[]>()
+  /** The language the latest hello named. English until a hello says otherwise. */
+  #locale: NarrativeLocale = 'en'
 
   readonly #engineOverride: import('./engine/types.ts').EngineAdapter | undefined
 
@@ -142,6 +146,8 @@ export class KernelImpl {
       broker: this.#broker,
       config: () => this.#config,
       defaultWorkspace: workspace,
+      emit: (event, data) => this.#emit(event, data),
+      locale: () => this.#locale,
     })
 
     this.#host.log('info', `kernel booted: ${this.#hostId}, ${this.#store.list().length} sessions`)
@@ -316,7 +322,11 @@ export class KernelImpl {
           return
         }
         const frame = parsed.frame
-        if (frame.type === 'hello') {
+        if (isHelloFrame(frame)) {
+          // A hello that names a language changes the phrases born after it.
+          // One that omits locale leaves the current language alone, so a
+          // second hello from an older client does not flip a Chinese turn.
+          if (typeof frame.locale === 'string') this.#locale = narrativeLocale(frame.locale)
           // Every hello re-answers the welcome, harmlessly; the first one
           // opens the connection.
           entry.handshaken = true

@@ -3,8 +3,9 @@
 //  DSH-Mizar
 //
 //  Apple Design Stage 2: the centered Liquid Glass status dock above a
-//  conversation. Four circular orbs -- pending requests, goal, plan and
-//  working-tree changes -- grow symmetrically into peek capsules and then into
+//  conversation. Five circular orbs -- pending requests, goal, plan,
+//  working-tree changes and, when this session was delegated, the remote
+//  sub-agent -- grow symmetrically into peek capsules and then into
 //  R=28 cards, one at a time. A transient notice pill sits directly below the
 //  orb row so notices never steal room from the composer.
 //
@@ -14,12 +15,14 @@ import MizarKit
 
 // MARK: - State machine
 
-/// One of the four status facts the top dock can carry.
+/// One of the status facts the top dock can carry.
 enum SessionTopOrbKind: String, CaseIterable, Identifiable, Hashable, Sendable {
     case interactions
     case goal
     case plan
     case git
+    /// Present only while the open session carries delegation provenance.
+    case remoteDelegation
 
     var id: String { rawValue }
     var glassID: String { "session.top.orb.\(rawValue)" }
@@ -113,6 +116,24 @@ enum SessionTopDockReducer {
     ) -> SessionTopDockPresentation {
         guard let active = current.activeKind else { return current }
         return visibleKinds.contains(active) ? current : .collapsed
+    }
+
+    /// The one automatic peek when a delegated session is entered, or when its
+    /// provenance arrives. An expanded approval card wins. A consumed arrival
+    /// stays consumed, so dismissing the capsule does not open it again.
+    static func defaultRemotePresentation(
+        current: SessionTopDockPresentation,
+        hasProvenance: Bool,
+        alreadyConsumed: Bool,
+        interactionsExpanded: Bool,
+    ) -> (next: SessionTopDockPresentation, consumed: Bool) {
+        guard hasProvenance, !alreadyConsumed else {
+            return (current, alreadyConsumed)
+        }
+        if interactionsExpanded {
+            return (current, false)
+        }
+        return (.peek(.remoteDelegation), true)
     }
 }
 
@@ -467,6 +488,8 @@ enum SessionTopTransientNotice: Identifiable {
     case enhancingSlow(onCancel: () -> Void)
     case onDeviceNotice(String)
     case attachmentError(String)
+    /// A delegation hop that stayed here, or opened a cached copy.
+    case hostOffline(String)
 
     var id: String {
         switch self {
@@ -474,6 +497,7 @@ enum SessionTopTransientNotice: Identifiable {
         case .enhancingSlow: "enhancingSlow"
         case .onDeviceNotice(let text): "notice-\(text)"
         case .attachmentError(let message): "error-\(message)"
+        case .hostOffline(let message): "offline-\(message)"
         }
     }
 
@@ -482,6 +506,7 @@ enum SessionTopTransientNotice: Identifiable {
         case .receipt: "composer.receipt"
         case .enhancingSlow, .onDeviceNotice: "composer.onDevice.note"
         case .attachmentError: "composer.attachment.error"
+        case .hostOffline: "session.remote.offline"
         }
     }
 }
@@ -493,6 +518,7 @@ extension SessionTopTransientNotice: Equatable {
         case (.enhancingSlow, .enhancingSlow): true
         case (.onDeviceNotice(let a), .onDeviceNotice(let b)): a == b
         case (.attachmentError(let a), .attachmentError(let b)): a == b
+        case (.hostOffline(let a), .hostOffline(let b)): a == b
         default: false
         }
     }
@@ -566,6 +592,17 @@ struct SessionTopTransientPill: View {
                     .fixedSize(horizontal: false, vertical: true)
                 dismissButton
             }
+        case .hostOffline(let message):
+            HStack(spacing: 8) {
+                Image(systemName: "wifi.slash")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Text(verbatim: message)
+                    .font(.subheadline)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                dismissButton
+            }
         }
     }
 
@@ -613,6 +650,8 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
     var onInteractionsExpand: () -> Void = {}
     var onQuestionAnswered: (String) -> Void = { _ in }
     var onApprovalReceipt: ((ComposerReceipt) -> Void)? = nil
+    var remoteProvenance: DelegationProvenance? = nil
+    var onReturnToCaller: () -> Void = {}
     let goalCard: () -> GoalCard
     let planCard: () -> PlanCard
 
@@ -649,6 +688,8 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         onInteractionsExpand: @escaping () -> Void = {},
         onQuestionAnswered: @escaping (String) -> Void = { _ in },
         onApprovalReceipt: ((ComposerReceipt) -> Void)? = nil,
+        remoteProvenance: DelegationProvenance? = nil,
+        onReturnToCaller: @escaping () -> Void = {},
         @ViewBuilder goalCard: @escaping () -> GoalCard,
         @ViewBuilder planCard: @escaping () -> PlanCard,
     ) {
@@ -678,6 +719,8 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         self.onInteractionsExpand = onInteractionsExpand
         self.onQuestionAnswered = onQuestionAnswered
         self.onApprovalReceipt = onApprovalReceipt
+        self.remoteProvenance = remoteProvenance
+        self.onReturnToCaller = onReturnToCaller
         self.goalCard = goalCard
         self.planCard = planCard
     }
@@ -688,6 +731,7 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         if goal != nil || isEditingGoal { kinds.append(.goal) }
         if plan != nil { kinds.append(.plan) }
         if workspaceGit != nil { kinds.append(.git) }
+        if remoteProvenance != nil { kinds.append(.remoteDelegation) }
         return kinds
     }
 
@@ -801,7 +845,9 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
 
     @ViewBuilder
     private func orbPill(_ kind: SessionTopOrbKind, isPeeking: Bool) -> some View {
-        if kind == .goal && isEditingGoal {
+        if kind == .remoteDelegation {
+            remoteDelegationPill(isPeeking: isPeeking)
+        } else if kind == .goal && isEditingGoal {
             editingGoalPill(isPeeking: isPeeking)
         } else {
             Button {
@@ -882,6 +928,53 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         }
     }
 
+    /// Peek: the words open the card, the trailing arrow returns to the caller.
+    /// Collapsed: the whole orb opens the peek. Same split as an editing goal.
+    @ViewBuilder
+    private func remoteDelegationPill(isPeeking: Bool) -> some View {
+        let pill = TopDockMorphPill(
+            progress: isPeeking ? 1 : 0,
+            isPeeking: isPeeking,
+            reduceMotion: reduceMotion,
+            maxExpandedWidth: maxExpandedPillWidth,
+            glassID: SessionTopOrbKind.remoteDelegation.glassID,
+            glassNamespace: dockGlass,
+        ) { visual in
+            orbIcon(.remoteDelegation, isPeeking: isPeeking, visual: visual)
+        } detail: {
+            orbDetail(.remoteDelegation, isPeeking: isPeeking)
+        }
+        .accessibilityIdentifier(pillIdentifier(.remoteDelegation, isPeeking: isPeeking))
+
+        if isPeeking {
+            pill
+                .overlay {
+                    HStack(spacing: 0) {
+                        Rectangle()
+                            .fill(.clear)
+                            .contentShape(.rect)
+                            .onTapGesture { onTapOrb(.remoteDelegation) }
+                            .accessibilityHidden(true)
+                        Rectangle()
+                            .fill(.clear)
+                            .frame(width: 46)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel(Text(pillAccessibilityLabel(.remoteDelegation)))
+        } else {
+            pill
+                .contentShape(.capsule)
+                .onTapGesture { onTapOrb(.remoteDelegation) }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(pillAccessibilityLabel(.remoteDelegation)))
+                .accessibilityAddTraits(.isButton)
+        }
+    }
+
     @ViewBuilder
     private func orbIcon(
         _ kind: SessionTopOrbKind,
@@ -908,6 +1001,11 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
             planOrbIcon(visual: visual)
         case .git:
             gitOrbIcon(visual: visual)
+        case .remoteDelegation:
+            Image(systemName: "arrow.triangle.branch")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(Theme.accentText)
+                .frame(width: 18, height: 36)
         }
     }
 
@@ -1024,6 +1122,8 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
             .lineLimit(1)
         case .git:
             gitOrbDetail
+        case .remoteDelegation:
+            remoteOrbDetail
         }
     }
 
@@ -1097,6 +1197,28 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         .lineLimit(1)
     }
 
+    /// The peek line, and the return arrow that sits in the trailing hit zone.
+    private var remoteOrbDetail: some View {
+        HStack(spacing: 8) {
+            Text(
+                remoteProvenance.map { RemoteDelegationPortal.peekLine(provenance: $0) }
+                    ?? String(localized: "Remote subagent"),
+            )
+            .lineLimit(1)
+            Button(action: onReturnToCaller) {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.pressable(scale: 0.88))
+            .accessibilityLabel(Text("Return to Caller Session"))
+            .accessibilityIdentifier("session.remote.return")
+        }
+        .font(.subheadline.weight(.semibold))
+    }
+
     private func pillIdentifier(
         _ kind: SessionTopOrbKind,
         isPeeking: Bool,
@@ -1106,6 +1228,7 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         case .goal: "session.goalChip"
         case .plan: "session.planChip"
         case .git: "session.gitChip"
+        case .remoteDelegation: isPeeking ? "session.remoteChip.peek" : "session.remoteChip"
         }
     }
 
@@ -1130,6 +1253,12 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
                     : String(format: String(localized: "%lld files"), git.files)
             } else {
                 String(localized: "Clean")
+            }
+        case .remoteDelegation:
+            if let remoteProvenance {
+                RemoteDelegationPortal.peekLine(provenance: remoteProvenance)
+            } else {
+                String(localized: "Remote subagent")
             }
         }
     }
@@ -1196,6 +1325,7 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         case .goal: "session.goalChip"
         case .plan: "session.planChip"
         case .git: "session.gitChip"
+        case .remoteDelegation: "session.remote.card"
         }
     }
 
@@ -1222,6 +1352,14 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
                     onCopyPath: onCopyGitPath,
                     onAskAboutFile: onAskAboutGitFile,
                     onOpenPaywall: onOpenGitPaywall,
+                    onCollapse: onDismiss,
+                )
+            }
+        case .remoteDelegation:
+            if let remoteProvenance {
+                RemoteDelegationCard(
+                    provenance: remoteProvenance,
+                    onReturn: onReturnToCaller,
                     onCollapse: onDismiss,
                 )
             }

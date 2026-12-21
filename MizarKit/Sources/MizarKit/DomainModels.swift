@@ -405,6 +405,10 @@ public struct SessionRow: Codable, Sendable, Equatable, Identifiable {
     /// conversation is stale even if `updatedAt` did not move; `nil` (or an
     /// older host) adds no requirement. Additive.
     public let contentRevision: String?
+    /// Lineage, when this row is a delegated sub-agent session.
+    ///
+    /// Additive. An older host omits the key and the row decodes without it.
+    public let provenance: DelegationProvenance?
 
     public var id: String { sessionId }
 
@@ -423,6 +427,7 @@ public struct SessionRow: Codable, Sendable, Equatable, Identifiable {
         context: ContextPressure? = nil,
         turnStartedAt: Double? = nil,
         contentRevision: String? = nil,
+        provenance: DelegationProvenance? = nil,
     ) {
         self.sessionId = sessionId
         self.updatedAt = updatedAt
@@ -438,6 +443,7 @@ public struct SessionRow: Codable, Sendable, Equatable, Identifiable {
         self.model = model
         self.context = context
         self.contentRevision = contentRevision
+        self.provenance = provenance
     }
 
     /// Last activity as a date.

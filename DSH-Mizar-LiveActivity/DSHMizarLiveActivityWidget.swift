@@ -216,6 +216,17 @@ private func displayTitle(of row: LiveActivityRow) -> String {
     return value.isEmpty ? String.localized("Untitled session") : value
 }
 
+/// The macro stage sentence under the session title, when the row carries one.
+///
+/// Blank and missing both draw nothing. An older card has no `focus` key, and
+/// a row must not grow an empty second line.
+private func phaseLine(of row: LiveActivityRow) -> String? {
+    guard let focus = row.focus?.trimmingCharacters(in: .whitespacesAndNewlines), !focus.isEmpty else {
+        return nil
+    }
+    return focus
+}
+
 private func statusText(_ status: LiveActivitySessionStatus) -> String {
     switch status {
     case .running: String.localized("Running")
@@ -776,11 +787,26 @@ private struct IslandFocusBody: View {
     // MARK: Running / resting
 
     private func sessionBody(_ row: LiveActivityRow) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let phase = phaseLine(of: row)
+        return VStack(alignment: .leading, spacing: 0) {
             Text(verbatim: displayTitle(of: row))
                 .font(.title3.weight(.semibold))
-                .lineLimit(titleLineLimit)
+                // A stage line takes the second row. One title line keeps the
+                // expanded island the same height it had with a wrapping title.
+                .lineLimit(phase == nil ? titleLineLimit : 1)
                 .truncationMode(.tail)
+
+            // The wide expanded island only. A width-limited capsule already
+            // drops its context row; another line there overflows the shell.
+            // The compact leading and trailing slots are untouched.
+            if let phase, !limitedWidth {
+                Text(verbatim: phase)
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.64))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.top, 2)
+            }
 
             if !limitedWidth {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -963,6 +989,7 @@ private struct LiveActivityCard: View {
 
     var sessionBody: some View {
         let row = focus.runningRow ?? focus.restingRow
+        let phase = row.flatMap(phaseLine(of:))
         return VStack(alignment: .leading, spacing: isAccessibility ? 6 : 7) {
             if !isAccessibility, focus.runningRow != nil {
                 Text(verbatim: String.localized("Longest running"))
@@ -975,6 +1002,13 @@ private struct LiveActivityCard: View {
                     .font(.title3.weight(.semibold))
                     .lineLimit(isAccessibility ? 1 : 2)
                     .truncationMode(.tail)
+                if let phase {
+                    Text(verbatim: phase)
+                        .font(.footnote)
+                        .foregroundStyle(palette.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(verbatim: [row.hostName, statusText(focus.effectiveStatus(row))]
                         .filter { !$0.isEmpty && $0 != String.localized("Offline") }

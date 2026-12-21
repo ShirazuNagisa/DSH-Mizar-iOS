@@ -347,6 +347,107 @@ struct SessionPlanCard: View {
     }
 }
 
+// MARK: - Remote delegation
+
+/// Who asked this session to run, and the way back to that conversation.
+struct RemoteDelegationCard: View {
+    let provenance: DelegationProvenance
+    var onReturn: () -> Void = {}
+    /// Apple Design: the dock's own dismiss. Classic leaves the title as a label.
+    var onCollapse: (() -> Void)? = nil
+
+    private var design = ConversationDesign()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+            facts
+            if let preview = trimmed(provenance.promptPreview) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Task")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(preview)
+                        .font(.subheadline)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Button(action: onReturn) {
+                Text("Return to Caller Session")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+            }
+            .buttonStyle(.pressable(scale: 0.98))
+            .accessibilityIdentifier("session.remote.returnButton")
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(SessionCardMaterial(apple: design.isApple))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("session.remote.card")
+    }
+
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "arrow.triangle.branch")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.accentText)
+            Text(RemoteDelegationPortal.peekLine(provenance: provenance))
+                .font(.headline)
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let onCollapse {
+                Button(action: onCollapse) {
+                    Image(systemName: "chevron.up")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Remote subagent"))
+            }
+        }
+    }
+
+    private var facts: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let title = trimmed(provenance.callerTitle) {
+                fact(String(localized: "Caller session"), title)
+            }
+            fact(String(localized: "Caller"), display(provenance.callerHostName))
+            fact(String(localized: "Route"), RemoteDelegationPortal.routeTitle(provenance.route))
+            fact(String(localized: "Engine"), RemoteDelegationPortal.engineTitle(provenance.callerEngine))
+        }
+    }
+
+    private func fact(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 88, alignment: .leading)
+            Text(value)
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func trimmed(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+
+    private func display(_ value: String) -> String {
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? String(localized: "On this device") : text
+    }
+}
+
 /// Classic keeps the solid glass card. Apple Design's glass is poured by the
 /// morph slot, at 28pt, so the card itself stays paper-clear.
 private struct SessionCardMaterial: ViewModifier {
