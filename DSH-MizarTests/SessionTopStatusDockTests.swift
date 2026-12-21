@@ -376,7 +376,8 @@ struct SessionTopStatusDockTests {
         #expect(dock.contains("TopDockMorphPill("))
         #expect(dock.contains("final class TopDockRectBox"))
         #expect(dock.contains("@State private var interactiveRectBox = TopDockRectBox()"))
-        #expect(dock.contains("interactiveRectBox.rect"))
+        #expect(dock.contains("interactiveRectBox.excludedRect(for: effective)"))
+        #expect(!dock.contains("interactiveRectBox.rect"))
         #expect(!dock.contains("@State private var interactiveRect ="))
         #expect(!dock.contains("excludedLocalRectProvider: { interactiveRect }"))
         #expect(!dock.contains("if effective == .peek(kind)"))
@@ -410,6 +411,210 @@ struct SessionTopStatusDockTests {
         let appleOverlay = try #require(session.range(of: "AppleComposerOverlay(bridge: appleBridge)"))
         let drawer = try #require(session.range(of: "ModelDrawer("))
         #expect(appleOverlay.lowerBound < drawer.lowerBound)
+    }
+
+    // MARK: - Expanded card hit testing
+
+    @Test("expanded exclusion rect never falls back to the outgoing peek orb row")
+    func expandedExclusionIgnoresStalePeekRect() {
+        let box = TopDockRectBox()
+        let peek = CGRect(x: 100, y: 0, width: 160, height: 36)
+        box.updatePeekRect(peek, presentation: .peek(.git))
+        #expect(box.excludedRect(for: .peek(.git)) == peek)
+
+        // The card has not reported geometry yet. The 36pt peek frame must
+        // not stand in for it, or every touch below the orb row dismisses.
+        box.clearExpandedIfNeeded(for: .expanded(.git))
+        #expect(box.excludedRect(for: .expanded(.git)) == .zero)
+
+        let expanded = CGRect(x: 0, y: 0, width: 361, height: 620)
+        box.updateExpandedRect(expanded, kind: .git)
+        #expect(box.excludedRect(for: .expanded(.git)) == expanded)
+
+        // The orb row is still mounted for its removal transition and reports
+        // the old 36pt frame against the already-expanded presentation.
+        box.updatePeekRect(peek, presentation: .expanded(.git))
+        #expect(box.excludedRect(for: .expanded(.git)) == expanded)
+        box.updatePeekRect(CGRect(x: 4, y: 4, width: 36, height: 36), presentation: .expanded(.git))
+        #expect(box.excludedRect(for: .peek(.git)) == peek)
+        #expect(box.excludedRect(for: .expanded(.git)) == expanded)
+
+        box.clearExpandedIfNeeded(for: .expanded(.plan))
+        #expect(box.excludedRect(for: .expanded(.plan)) == .zero)
+
+        box.clearExpandedIfNeeded(for: .collapsed)
+        #expect(box.excludedRect(for: .collapsed) == .zero)
+    }
+
+    @Test("expanded git card hit-tests inside the card and the conversation scroll view outside it")
+    func expandedGitCardOwnsInsideHits() async throws {
+        let entries = (0..<30).map { index in
+            WorkspaceGitFileEntry(
+                path: "Sources/Feature/File\(index).swift",
+                status: .modified,
+                additions: 10 + index,
+                deletions: index,
+            )
+        }
+        let additions = entries.reduce(0) { $0 + $1.additions }
+        let deletions = entries.reduce(0) { $0 + $1.deletions }
+        let git = WorkspaceGitStatus(files: entries.count, additions: additions, deletions: deletions)
+        let detail = WorkspaceGitDetail(
+            branch: "main",
+            head: "447f6cc",
+            files: entries.count,
+            additions: additions,
+            deletions: deletions,
+            entries: entries,
+        )
+        let dismissals = HitDismissalBox()
+        let size = CGSize(width: 393, height: 852)
+        let root = ScrollView {
+            Color(white: 0.15)
+                .frame(height: 2400)
+        }
+        .ignoresSafeArea()
+        .overlay(alignment: .top) {
+            SessionTopStatusDock(
+                workspaceGit: git,
+                workspaceGitDetail: detail,
+                presentation: .expanded(.git),
+                maxGitCardHeight: 540,
+                onDismiss: { dismissals.count += 1 },
+                goalCard: { EmptyView() },
+                planCard: { EmptyView() },
+            )
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+        }
+        .transaction { transaction in
+            transaction.disablesAnimations = true
+            transaction.animation = nil
+        }
+
+        let controller = UIHostingController(rootView: root)
+        controller.safeAreaRegions = []
+        controller.view.backgroundColor = .black
+        controller.view.frame = CGRect(origin: .zero, size: size)
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            window = UIWindow(windowScene: scene)
+        } else {
+            window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        }
+        window.frame = CGRect(origin: .zero, size: size)
+        window.rootViewController = controller
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        var conversation: UIScrollView?
+        for _ in 0..<12 {
+            try await Task.sleep(for: .milliseconds(40))
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            window.layoutIfNeeded()
+            conversation = scrollViews(in: window)
+                .filter { $0.bounds.height >= 800 }
+                .max(by: { $0.bounds.height < $1.bounds.height })
+            if conversation != nil { break }
+        }
+        let conversationScroll = try #require(
+            conversation,
+            "no full-screen conversation UIScrollView; found \(scrollViews(in: window).map { "\(type(of: $0)) \($0.bounds.height)" })",
+        )
+
+        func describe(_ view: UIView?) -> String {
+            guard let view else { return "nil" }
+            var names: [String] = []
+            var current: UIView? = view
+            var depth = 0
+            while let node = current, depth < 8 {
+                names.append("\(type(of: node))")
+                current = node.superview
+                depth += 1
+            }
+            return names.joined(separator: " > ")
+        }
+
+        func hitsConversation(_ point: CGPoint) -> Bool {
+            guard let hit = window.hitTest(point, with: nil) else { return false }
+            return hit === conversationScroll || hit.isDescendant(of: conversationScroll)
+        }
+
+        let insideCard = [CGPoint(x: 196, y: 300), CGPoint(x: 196, y: 460)]
+        for point in insideCard {
+            let hit = window.hitTest(point, with: nil)
+            #expect(
+                hit != nil && !hitsConversation(point),
+                "\(point) fell through to the conversation scroll view via \(describe(hit))",
+            )
+        }
+
+        let outside = CGPoint(x: 196, y: 760)
+        let outsideHit = window.hitTest(outside, with: nil)
+        #expect(
+            hitsConversation(outside),
+            "\(outside) should hit the conversation scroll view, hit \(describe(outsideHit))",
+        )
+        #expect(dismissals.count == 0)
+    }
+
+    @Test("expanded card installs a hit shield and keeps peek geometry off the card rect")
+    func expandedCardHitShieldSourceContract() throws {
+        let dock = try AppSourceContract.text(
+            at: "DSH-Mizar/Views/Conversation/SessionTopStatusDock.swift",
+        )
+        #expect(dock.contains("struct TopDockCardHitShield"))
+        #expect(dock.contains("view.backgroundColor = .clear"))
+        #expect(dock.contains("view.isOpaque = false"))
+        #expect(dock.contains("view.isUserInteractionEnabled = true"))
+        #expect(dock.contains(".background { TopDockCardHitShield() }"))
+        #expect(dock.contains(".contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))"))
+        #expect(dock.contains("func updatePeekRect(_ rect: CGRect, presentation: SessionTopDockPresentation)"))
+        #expect(dock.contains("guard !presentation.isExpanded else { return }"))
+        #expect(dock.contains("func updateExpandedRect(_ rect: CGRect, kind: SessionTopOrbKind)"))
+        #expect(dock.contains("func clearExpandedIfNeeded(for presentation: SessionTopDockPresentation)"))
+        #expect(dock.contains("func excludedRect(for presentation: SessionTopDockPresentation) -> CGRect"))
+        #expect(dock.contains("interactiveRectBox.updatePeekRect($0, presentation: effective)"))
+        #expect(dock.contains("interactiveRectBox.updateExpandedRect($0, kind: kind)"))
+        #expect(dock.contains("interactiveRectBox.clearExpandedIfNeeded(for: next)"))
+        #expect(dock.contains("peekRect"))
+        #expect(dock.contains("expandedRect"))
+
+        let card = try AppSourceContract.text(
+            at: "DSH-Mizar/Views/Conversation/SessionWorkspaceGitCard.swift",
+        )
+        #expect(card.contains(".contentShape(.rect)"))
+        let fileList = try #require(card.range(of: "private func fileList"))
+        let fileListTail = card[fileList.lowerBound...]
+        let nextFunction = fileListTail.range(of: "\n    private func maxListHeight")
+        let fileListSource = nextFunction.map { String(fileListTail[..<$0.lowerBound]) } ?? String(fileListTail)
+        #expect(fileListSource.contains("AppleCardHeightCap(maxHeight: listCap)"))
+        #expect(fileListSource.contains("ViewThatFits(in: .vertical)"))
+        #expect(fileListSource.contains("VStack(spacing: 4)"))
+        #expect(fileListSource.components(separatedBy: "LazyVStack(spacing: 4)").count - 1 == 2)
+        let shapedStacks = fileListSource.components(separatedBy: ".contentShape(.rect)").count - 1
+        #expect(shapedStacks == 3)
+        #expect(fileListSource.components(separatedBy: ".frame(maxWidth: .infinity, alignment: .leading)").count - 1 == 3)
+    }
+
+    @MainActor
+    private final class HitDismissalBox {
+        var count = 0
+    }
+
+    private func scrollViews(in view: UIView) -> [UIScrollView] {
+        var found: [UIScrollView] = []
+        if let scroll = view as? UIScrollView {
+            found.append(scroll)
+        }
+        for child in view.subviews {
+            found.append(contentsOf: scrollViews(in: child))
+        }
+        return found
     }
 
     // MARK: - Env-gated 3x visual audit

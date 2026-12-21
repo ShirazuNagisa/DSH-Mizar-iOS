@@ -141,14 +141,76 @@ enum SessionTopDockAnimation {
 
 // MARK: - Dock geometry
 
-/// The measured rectangle of the interactive dock content.
+/// The measured rectangles of the interactive dock content.
 ///
 /// A plain reference box rather than `@State`: a layout pass writing a new
 /// frame into it must never invalidate the dock's body in the middle of a
 /// 120Hz spring.
+///
+/// Peek and expanded frames are stored apart. The orb row stays mounted for
+/// its removal transition while a card opens, and that outgoing 36pt row used
+/// to overwrite the single shared rect. Touches below it then looked outside
+/// the card and collapsed it on touch-down.
 @MainActor
 final class TopDockRectBox {
-    var rect: CGRect = .zero
+    private(set) var peekRect: CGRect = .zero
+    private(set) var expandedKind: SessionTopOrbKind?
+    private(set) var expandedRect: CGRect = .zero
+
+    /// Ignore writes while a card is expanded. The outgoing orb row still
+    /// reports geometry during its removal spring, and that frame must not
+    /// replace the card.
+    func updatePeekRect(_ rect: CGRect, presentation: SessionTopDockPresentation) {
+        guard !presentation.isExpanded else { return }
+        peekRect = rect
+    }
+
+    func updateExpandedRect(_ rect: CGRect, kind: SessionTopOrbKind) {
+        expandedKind = kind
+        expandedRect = rect
+    }
+
+    /// Drop a card frame that no longer matches the presentation. A cleared
+    /// rect is `.zero`, which the outside-touch observer skips, so the first
+    /// frames of a transition do not dismiss on a stale shape.
+    func clearExpandedIfNeeded(for presentation: SessionTopDockPresentation) {
+        if case .expanded(let kind) = presentation, expandedKind == kind {
+            return
+        }
+        expandedKind = nil
+        expandedRect = .zero
+    }
+
+    func excludedRect(for presentation: SessionTopDockPresentation) -> CGRect {
+        switch presentation {
+        case .collapsed:
+            .zero
+        case .peek:
+            peekRect
+        case .expanded(let kind):
+            expandedKind == kind ? expandedRect : .zero
+        }
+    }
+}
+
+/// A clear view that owns touches landing on the expanded card's empty glass.
+///
+/// The card sits in an overlay above the conversation scroll view. Liquid
+/// glass and the card's transparent padding are not UIKit hit targets, so a
+/// drag that starts on a gap, the header, or a short non-scrolling stack
+/// falls through to that scroll view and collapses the dock. This shield is
+/// a sibling of the conversation scroll view: it swallows those hits, and
+/// the card's buttons and inner scroll views stay in front of it.
+struct TopDockCardHitShield: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        view.isOpaque = false
+        view.isUserInteractionEnabled = true
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {}
 }
 
 /// One pill that morphs between a 36pt circular orb and its peek capsule
@@ -678,10 +740,13 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         .coordinateSpace(.named("session.topDock"))
         .background {
             OutsideWindowTouchObserver(
-                excludedLocalRectProvider: { interactiveRectBox.rect },
+                excludedLocalRectProvider: { interactiveRectBox.excludedRect(for: effective) },
                 isActive: effective != .collapsed,
                 onOutsideTouch: onDismiss,
             )
+        }
+        .onChange(of: effective) { _, next in
+            interactiveRectBox.clearExpandedIfNeeded(for: next)
         }
         .frame(maxWidth: .infinity, alignment: .center)
         .onGeometryChange(for: CGFloat.self) { proxy in
@@ -714,7 +779,7 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
                     .zIndex(2)
                     .onGeometryChange(for: CGRect.self) { proxy in
                         proxy.frame(in: .named("session.topDock"))
-                    } action: { interactiveRectBox.rect = $0 }
+                    } action: { interactiveRectBox.updateExpandedRect($0, kind: kind) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .top)
@@ -730,7 +795,7 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         }
         .onGeometryChange(for: CGRect.self) { proxy in
             proxy.frame(in: .named("session.topDock"))
-        } action: { interactiveRectBox.rect = $0 }
+        } action: { interactiveRectBox.updatePeekRect($0, presentation: effective) }
         .frame(maxWidth: .infinity, alignment: .center)
     }
 
@@ -1113,6 +1178,8 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background { TopDockCardHitShield() }
+        .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .glassEffect(
             .regular.tint(kind == .interactions ? Theme.waiting.opacity(0.08) : nil),

@@ -275,6 +275,7 @@ struct SessionWorkspaceGitCard: View {
                 .transition(.opacity)
         }
         .padding(16)
+        .contentShape(.rect)
         .animation(Motion.pick(.mizarSmooth), value: detail?.entries.count)
         .accessibilityIdentifier("git.card")
     }
@@ -518,6 +519,8 @@ struct SessionWorkspaceGitCard: View {
                                 fileRow(entry)
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(.rect)
                         .fixedSize(horizontal: false, vertical: true)
                         ScrollView(.vertical) {
                             LazyVStack(spacing: 4) {
@@ -525,6 +528,8 @@ struct SessionWorkspaceGitCard: View {
                                     fileRow(entry)
                                 }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(.rect)
                         }
                         .scrollIndicators(.automatic)
                         .scrollBounceBehavior(.basedOnSize)
@@ -537,6 +542,8 @@ struct SessionWorkspaceGitCard: View {
                             fileRow(entry)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(.rect)
                 }
                 .scrollIndicators(.automatic)
                 .scrollBounceBehavior(.basedOnSize)
