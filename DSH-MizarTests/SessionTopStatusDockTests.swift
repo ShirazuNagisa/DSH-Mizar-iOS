@@ -400,11 +400,12 @@ struct SessionTopStatusDockTests {
         )
     }
 
-    @Test("the side plane is turns and session info")
-    func sidePlaneHasTwoPages() {
-        #expect(SidePlanePage.allCases == [.turns, .sessionInfo])
+    @Test("the side plane is turns, files, and session info")
+    func sidePlaneHasThreePages() {
+        #expect(SidePlanePage.allCases == [.turns, .files, .sessionInfo])
         #expect(SidePlanePage.turns.rawValue == 0)
-        #expect(SidePlanePage.sessionInfo.rawValue == 1)
+        #expect(SidePlanePage.files.rawValue == 1)
+        #expect(SidePlanePage.sessionInfo.rawValue == 2)
     }
 
     // MARK: - Source contracts

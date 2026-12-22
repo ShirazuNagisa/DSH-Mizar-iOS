@@ -17,21 +17,22 @@
 
 import Foundation
 
-/// The two pages, in the order the plane lays them out.
+/// The three pages, in the order the plane lays them out.
 ///
 /// The raw value is the page's index in the plane, which is what the offset is
 /// computed from — so the order here and the order in the `HStack` are the same
 /// fact, and changing one without the other would slide the plane to the wrong
-/// page. Subagents left this plane for the top status row; session info is
-/// index 1 so the travel still matches the segment.
+/// page. Subagents left this plane for the top status row. Files sits between
+/// the turns and the session information.
 enum SidePlanePage: Int, CaseIterable, Sendable {
     case turns = 0
-    /// The conversation's information: environment, context and usage.
+    /// Files this session delivered, changed, or the operator has previewed.
+    case files = 1
+    /// The conversation's information: identity, context and usage.
     ///
-    /// It used to be the third segment. The file viewer it once drew has moved
-    /// out of the plane entirely: a file now opens in the system's own bottom
-    /// sheet from a tap on the file (see `PreviewSheet`).
-    case sessionInfo = 1
+    /// A file opens in the system's own bottom sheet (`PreviewSheet`), not as
+    /// a fourth page of this plane.
+    case sessionInfo = 2
 }
 
 /// Where the drawer's plane is looking.

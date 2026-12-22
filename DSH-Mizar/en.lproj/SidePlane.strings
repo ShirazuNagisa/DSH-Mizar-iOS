@@ -125,3 +125,35 @@
 "Opened as %@" = "Opened as %@";
 "1 line" = "1 line";
 "%lld lines" = "%lld lines";
+
+/* Files page: the drawer's middle page, and the session-info rows it shares. */
+
+"Files" = "Files";
+"All" = "All";
+"Delivered" = "Delivered";
+"Modified" = "Modified";
+"Created" = "Created";
+"Preview History" = "Preview History";
+"Session Outputs" = "Session Outputs";
+"Already delivered" = "Already delivered";
+"Turn %lld" = "Turn %lld";
+"Clear" = "Clear";
+"Cancel" = "Cancel";
+"Clear preview history?" = "Clear preview history?";
+"Clearing preview history keeps saved copies on this phone." = "Clearing preview history keeps saved copies on this phone.";
+"View all %lld preview records" = "View all %lld preview records";
+"Cached" = "Cached";
+"Remove from history" = "Remove from history";
+"No files in this session yet." = "No files in this session yet.";
+"No delivered files yet." = "No delivered files yet.";
+"No modified files yet." = "No modified files yet.";
+"No preview history yet." = "No preview history yet.";
+"Host" = "Host";
+"Delegated From" = "Delegated From";
+"Session ID" = "Session ID";
+"Copied" = "Copied";
+"Copy directory" = "Copy directory";
+"Copy session identifier" = "Copy session identifier";
+"Composition was not reported." = "Composition was not reported.";
+"Cache Hit %lld%%" = "Cache Hit %lld%%";
+"View Diff" = "View Diff";

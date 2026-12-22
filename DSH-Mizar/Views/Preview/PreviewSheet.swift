@@ -46,6 +46,14 @@ struct PreviewSheet: View {
     @State private var sourceFindToken = 0
     /// The "Copied" capsule. Clears itself after a moment.
     @State private var sourceCopied = false
+    /// The uncommitted git row for this file, when the workspace has one.
+    @State private var matchedGitEntry: WorkspaceGitFileEntry?
+    @State private var showingGitDiff = false
+    @State private var gitDiff: WorkspaceGitFileDiff?
+    @State private var gitDiffLoading = false
+    @State private var gitDiffError: String?
+    /// Set by a visual audit so the Diff button can be drawn without a host.
+    var auditGitEntry: WorkspaceGitFileEntry?
 
     var body: some View {
         NavigationStack {
@@ -91,6 +99,40 @@ struct PreviewSheet: View {
             guard !Task.isCancelled else { return }
             sourceCopied = false
         }
+        .task(id: request.id) {
+            matchedGitEntry = nil
+            showingGitDiff = false
+            gitDiff = nil
+            gitDiffError = nil
+            gitDiffLoading = false
+            if let auditGitEntry {
+                matchedGitEntry = auditGitEntry
+                return
+            }
+            guard model.workspaceGitDetailUnlocked, model.isConnected, !request.sessionId.isEmpty else { return }
+            let read = await model.workspaceGitDetail(for: request.sessionId)
+            guard !Task.isCancelled else { return }
+            guard case .detail(let detail?) = read else { return }
+            let root = model.sessions.first { $0.sessionId == request.sessionId }?.cwd
+            matchedGitEntry = SessionFilesAggregator.matchGitPath(
+                request.target.path,
+                in: detail.entries,
+                workspaceRoot: root,
+            )
+        }
+        .sheet(isPresented: $showingGitDiff) {
+            if let entry = matchedGitEntry {
+                WorkspaceGitDiffSheet(
+                    entry: entry,
+                    diff: gitDiff,
+                    loading: gitDiffLoading,
+                    errorMessage: gitDiffError,
+                    onReload: { loadGitDiff(entry) },
+                    onCopyPath: { UIPasteboard.general.string = entry.path },
+                    onDismiss: { showingGitDiff = false },
+                )
+            }
+        }
         .onChange(of: preview.state) { _, _ in
             if preview.current?.kind != .source {
                 sourceMetadata = nil
@@ -125,11 +167,48 @@ struct PreviewSheet: View {
             }
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
+            if matchedGitEntry != nil {
+                Button {
+                    guard let entry = matchedGitEntry else { return }
+                    showingGitDiff = true
+                    loadGitDiff(entry)
+                } label: {
+                    Image(systemName: "arrow.left.arrow.right")
+                }
+                .accessibilityLabel(Text(String(localized: "View Diff", table: SidePlaneTable.name)))
+                .accessibilityIdentifier("preview.diff")
+            }
             if preview.current?.kind == .source {
                 codeMenu
                     .disabled(sourceMetadata == nil)
             } else {
                 closeButton
+            }
+        }
+    }
+
+    private func loadGitDiff(_ entry: WorkspaceGitFileEntry) {
+        gitDiffLoading = true
+        gitDiffError = nil
+        let sessionId = request.sessionId
+        let path = entry.path
+        Task { @MainActor in
+            let answer = await model.workspaceGitDiff(for: sessionId, path: path)
+            guard matchedGitEntry?.path == path else { return }
+            gitDiffLoading = false
+            switch answer {
+            case .diff(let diff):
+                gitDiff = diff
+                gitDiffError = nil
+            case .locked:
+                gitDiff = nil
+                gitDiffError = nil
+            case .unsupported:
+                gitDiff = nil
+                gitDiffError = String(localized: "The computer does not support this yet.")
+            case .failed:
+                gitDiff = nil
+                gitDiffError = String(localized: "Could not load workspace changes")
             }
         }
     }

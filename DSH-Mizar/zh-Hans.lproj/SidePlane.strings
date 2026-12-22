@@ -126,3 +126,35 @@
 "Opened as %@" = "以 %@ 打开";
 "1 line" = "1 行";
 "%lld lines" = "%lld 行";
+
+/* 文件页：抽屉中间页，以及会话信息里同一批新文案。 */
+
+"Files" = "文件";
+"All" = "全部";
+"Delivered" = "交付";
+"Modified" = "修改";
+"Created" = "新建";
+"Preview History" = "预览历史";
+"Session Outputs" = "本会话产出";
+"Already delivered" = "已交付";
+"Turn %lld" = "第 %lld 轮";
+"Clear" = "清空";
+"Cancel" = "取消";
+"Clear preview history?" = "清空预览历史？";
+"Clearing preview history keeps saved copies on this phone." = "清空预览历史不会删除手机上已缓存的离线文件。";
+"View all %lld preview records" = "查看全部 %lld 条预览记录";
+"Cached" = "已缓存";
+"Remove from history" = "从历史移除";
+"No files in this session yet." = "本会话还没有相关文件。";
+"No delivered files yet." = "还没有模型交付的文件。";
+"No modified files yet." = "还没有本会话修改的文件。";
+"No preview history yet." = "还没有预览历史。";
+"Host" = "主机";
+"Delegated From" = "委派来源";
+"Session ID" = "会话 ID";
+"Copied" = "已复制";
+"Copy directory" = "复制目录";
+"Copy session identifier" = "复制会话 ID";
+"Composition was not reported." = "此会话未上报详细组成。";
+"Cache Hit %lld%%" = "缓存命中 %lld%%";
+"View Diff" = "查看 Diff";

@@ -2,9 +2,9 @@
 //  SessionSidePlane.swift
 //  DSH-Mizar
 //
-//  The drawer on the conversation's right, as one plane of two pages.
+//  The drawer on the conversation's right, as one plane of three pages.
 //
-//  The pages -- turns and session info -- are laid out edge to edge on a
+//  The pages -- turns, files and session info -- are laid out edge to edge on a
 //  single surface, the way a hand of cards sits on a table. Tapping a segment
 //  of the control above them does not swap content in place; it translates
 //  the whole plane sideways until the asked-for page fills the viewport. The
@@ -165,9 +165,13 @@ struct SessionSidePlane: View {
     /// cannot tap a segment. The same pattern as `-mizarTypewriterDemo`.
     private func alignWithDebugLaunchArgument() {
         let arguments = ProcessInfo.processInfo.arguments
-        let page: SidePlanePage? = arguments.contains("-mizarSidePageSessionInfo")
-            ? .sessionInfo
-            : nil
+        let page: SidePlanePage? = if arguments.contains("-mizarSidePageSessionInfo") {
+            SidePlanePage.sessionInfo
+        } else if arguments.contains("-mizarSidePageFiles") {
+            SidePlanePage.files
+        } else {
+            nil
+        }
         guard let page, pageWidth > 0, page != selection else { return }
         plane.show(page)
         planeOffset = -CGFloat(page.rawValue) * pageWidth
@@ -186,6 +190,10 @@ struct SessionSidePlane: View {
                 .frame(width: width, height: height, alignment: .top)
                 .allowsHitTesting(selection == .turns)
                 .accessibilityHidden(selection != .turns)
+            SessionFilesPanel()
+                .frame(width: width, height: height, alignment: .top)
+                .allowsHitTesting(selection == .files)
+                .accessibilityHidden(selection != .files)
             SessionInfoPanel()
                 .frame(width: width, height: height, alignment: .top)
                 .allowsHitTesting(selection == .sessionInfo)
@@ -255,12 +263,13 @@ private struct PageSwitcher: UIViewRepresentable {
     func makeUIView(context: Context) -> UISegmentedControl {
         let control = UISegmentedControl(items: [
             turnsTitle,
+            String(localized: "Files", table: SidePlaneTable.name),
             String(localized: "Session Info", table: SidePlaneTable.name),
         ])
         // The chosen segment's ground is the accent, and its ink is whatever
         // the theme says sits on the accent -- white on the light appearance's
         // blue and near-black on the dark one's white.
-        // The other two segments read as the system's secondary label.
+        // The other segments read as the system's secondary label.
         control.selectedSegmentTintColor = UIColor(Color.accentColor)
         control.setTitleTextAttributes([.foregroundColor: UIColor(Theme.onAccent)], for: .selected)
         control.setTitleTextAttributes([.foregroundColor: UIColor.secondaryLabel], for: .normal)

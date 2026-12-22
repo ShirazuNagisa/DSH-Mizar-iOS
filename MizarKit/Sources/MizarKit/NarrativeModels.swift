@@ -171,6 +171,11 @@ public struct NarrativeAction: Codable, Sendable, Equatable, Identifiable {
     public var presentText: String
     public var pastText: String
     public var target: String?
+    /// Workspace path for a file action, when the host sent one.
+    ///
+    /// `target` stays the short name the process row reads aloud. Older hosts
+    /// omit this key; a missing path is not a failed action.
+    public var filePath: String?
     public var fileExt: String?
     public var lineRange: String?
     public var addedLines: Int?
@@ -188,6 +193,7 @@ public struct NarrativeAction: Codable, Sendable, Equatable, Identifiable {
         presentText: String,
         pastText: String,
         target: String? = nil,
+        filePath: String? = nil,
         fileExt: String? = nil,
         lineRange: String? = nil,
         addedLines: Int? = nil,
@@ -204,6 +210,7 @@ public struct NarrativeAction: Codable, Sendable, Equatable, Identifiable {
         self.presentText = presentText
         self.pastText = pastText
         self.target = target
+        self.filePath = filePath
         self.fileExt = fileExt
         self.lineRange = lineRange
         self.addedLines = addedLines
@@ -216,7 +223,7 @@ public struct NarrativeAction: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, kind, status, presentText, pastText, target, fileExt, lineRange
+        case id, kind, status, presentText, pastText, target, filePath, fileExt, lineRange
         case addedLines, deletedLines, startedAt, endedAt, longRunning, delegation, children
     }
 
@@ -228,6 +235,7 @@ public struct NarrativeAction: Codable, Sendable, Equatable, Identifiable {
         presentText = try container.decodeIfPresent(String.self, forKey: .presentText) ?? ""
         pastText = try container.decodeIfPresent(String.self, forKey: .pastText) ?? ""
         target = try container.decodeIfPresent(String.self, forKey: .target)
+        filePath = try container.decodeIfPresent(String.self, forKey: .filePath)
         fileExt = try container.decodeIfPresent(String.self, forKey: .fileExt)
         lineRange = try container.decodeIfPresent(String.self, forKey: .lineRange)
         addedLines = try container.decodeIfPresent(Int.self, forKey: .addedLines)
@@ -237,6 +245,26 @@ public struct NarrativeAction: Codable, Sendable, Equatable, Identifiable {
         longRunning = try container.decodeIfPresent(Bool.self, forKey: .longRunning) ?? false
         delegation = try container.decodeIfPresent(DelegationTarget.self, forKey: .delegation)
         children = try container.decodeIfPresent([NarrativeAction].self, forKey: .children) ?? []
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(status, forKey: .status)
+        try container.encode(presentText, forKey: .presentText)
+        try container.encode(pastText, forKey: .pastText)
+        try container.encodeIfPresent(target, forKey: .target)
+        try container.encodeIfPresent(filePath, forKey: .filePath)
+        try container.encodeIfPresent(fileExt, forKey: .fileExt)
+        try container.encodeIfPresent(lineRange, forKey: .lineRange)
+        try container.encodeIfPresent(addedLines, forKey: .addedLines)
+        try container.encodeIfPresent(deletedLines, forKey: .deletedLines)
+        try container.encodeIfPresent(startedAt, forKey: .startedAt)
+        try container.encodeIfPresent(endedAt, forKey: .endedAt)
+        try container.encode(longRunning, forKey: .longRunning)
+        try container.encodeIfPresent(delegation, forKey: .delegation)
+        try container.encode(children, forKey: .children)
     }
 
     private static func kind(from container: KeyedDecodingContainer<CodingKeys>) -> NarrativeActionKind {

@@ -277,13 +277,13 @@ final class ScreenshotTour: XCTestCase {
         shoot("10-session-info", settle: 0.8)
 
         // The turn index, through the control the operator uses.
-        // Two segments: Turns, then Session Info. Subagents left this bar.
+        // Three segments: Turns, Files, then Session Info.
         let control = app.descendants(matching: .any)["side.tab.bar"]
         XCTAssertTrue(control.waitForExistence(timeout: 10), "the drawer's page control never arrived")
         XCTAssertEqual(
             control.buttons.count,
-            2,
-            "the side plane is Turns and Session Info. \(control.debugDescription)",
+            3,
+            "the side plane is Turns, Files, and Session Info. \(control.debugDescription)",
         )
         let turns = control.buttons
             .matching(NSPredicate(format: "label BEGINSWITH %@", "Turns"))

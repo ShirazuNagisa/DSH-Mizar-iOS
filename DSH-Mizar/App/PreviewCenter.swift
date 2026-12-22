@@ -69,6 +69,11 @@ final class PreviewCenter {
     private(set) var cacheBytes = 0
     /// Files the cache holds.
     private(set) var cacheFiles = 0
+    /// Bumped after a history or cache change the files page should redraw.
+    ///
+    /// The page's `.task` reads this. It moves only after the store has
+    /// finished the write, on the main actor.
+    private(set) var historyRevision: Int = 0
 
     /// The file the sheet is about, whether or not it is on screen yet.
     var current: PreviewTarget? { presented?.target }
@@ -144,7 +149,10 @@ final class PreviewCenter {
         )
         presented = request
         let store = history
-        Task { await store.remember(target) }
+        Task { @MainActor in
+            await store.remember(target)
+            historyRevision &+= 1
+        }
         load(request)
     }
 
@@ -185,6 +193,8 @@ final class PreviewCenter {
         state = PreviewKind(fileName: displayName).isPreviewable
             ? .ready(url: url, unconfirmed: false)
             : .unsupported
+        // A picture or file the operator sent is not a file they previewed.
+        // Preview history stays limited to opens of the computer's files.
     }
 
     /// Close the sheet, whichever way it was closed.
@@ -209,6 +219,34 @@ final class PreviewCenter {
     func retry() {
         guard let presented else { return }
         load(presented)
+    }
+
+    /// The session's preview history, newest first.
+    func historyItems(for sessionId: String) async -> [PreviewHistoryItem] {
+        await history.list(for: sessionId)
+    }
+
+    /// Which of these history rows still have bytes in ``FilePreviewCache``.
+    func cachedItemIds(for items: [PreviewHistoryItem]) async -> Set<String> {
+        var cached: Set<String> = []
+        for item in items {
+            if await cache.cached(item.target.cacheKey) != nil {
+                cached.insert(item.id)
+            }
+        }
+        return cached
+    }
+
+    /// Drop one history row. Cached bytes stay.
+    func removeHistoryItem(id: String, sessionId: String) async {
+        await history.remove(id: id, in: sessionId)
+        historyRevision &+= 1
+    }
+
+    /// Drop one session's history list. Cached bytes stay.
+    func clearHistory(for sessionId: String) async {
+        await history.clear(sessionId: sessionId)
+        historyRevision &+= 1
     }
 
     // MARK: - The fence
@@ -391,6 +429,7 @@ final class PreviewCenter {
     func clearCache() async {
         await cache.clear()
         await history.forgetAll()
+        historyRevision &+= 1
         await refreshCacheUsage()
         presented = nil
         loading?.cancel()
