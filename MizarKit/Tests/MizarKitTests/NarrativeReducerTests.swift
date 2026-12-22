@@ -275,6 +275,114 @@ struct NarrativeReducerTests {
         #expect(old.provenance == nil)
     }
 
+    @Test("a truncated narrative answer is a prefix of the longer history, and equal or unrelated text is not")
+    func truncatedNarrativePrefix() {
+        let history = "截至 **22:53 CST**：完整425字回复..."
+        #expect(NarrativeFlow.isTruncatedPrefix("截至 **22:53", of: history) == true)
+        #expect(NarrativeFlow.isTruncatedPrefix("  截至 **22:53\n", of: history) == true)
+        #expect(NarrativeFlow.isTruncatedPrefix(history, of: history) == false)
+        #expect(NarrativeFlow.isTruncatedPrefix("完全不同的回复", of: history) == false)
+        #expect(NarrativeFlow.isTruncatedPrefix("   ", of: history) == false)
+        #expect(NarrativeFlow.isTruncatedPrefix("截至 **22:53", of: " \n") == false)
+    }
+
+    @Test("an old unanchored segment does not claim turn 45, and a live local pending row does")
+    func unanchoredClaimRejectsHistoricalTurns() {
+        let turnStarted = Date(timeIntervalSince1970: 1_700_000_000)
+        let turn6 = TurnNarrativeSegment(
+            segmentId: "turn-6-seg-2",
+            turn: 6,
+            anchorSeq: nil,
+            phase: .interrupted,
+            focus: "已先处理 2 项",
+            startedAt: milliseconds(turnStarted.addingTimeInterval(-3 * 3600)),
+        )
+        let turn8 = TurnNarrativeSegment(
+            segmentId: "turn-8-seg-1",
+            turn: 8,
+            anchorSeq: nil,
+            phase: .interrupted,
+            focus: "已先处理 56 项",
+            startedAt: milliseconds(turnStarted.addingTimeInterval(-10 * 3600)),
+        )
+        let pending = TurnNarrativeSegment(
+            segmentId: "local-pending-0000001700000005000",
+            phase: .starting,
+            focus: "Understanding your request…",
+            startedAt: milliseconds(turnStarted.addingTimeInterval(5)),
+        )
+        let ancientUntagged = TurnNarrativeSegment(
+            segmentId: "turn-old-seg-0",
+            phase: .interrupted,
+            focus: "已先处理 56 项",
+            startedAt: milliseconds(turnStarted.addingTimeInterval(-10 * 3600)),
+        )
+        #expect(NarrativeFlow.claimsUnanchored(turn6, forTurn: 45, turnStartedAt: turnStarted) == false)
+        #expect(NarrativeFlow.claimsUnanchored(turn8, forTurn: 45, turnStartedAt: turnStarted) == false)
+        #expect(NarrativeFlow.claimsUnanchored(pending, forTurn: 45, turnStartedAt: turnStarted) == true)
+        #expect(NarrativeFlow.claimsUnanchored(ancientUntagged, forTurn: 45, turnStartedAt: turnStarted) == false)
+    }
+
+    @Test("a zombie running segment does not keep the session live after turn 45 has ended")
+    func zombieRunningSegmentIsNotSessionLive() {
+        let ended = Date(timeIntervalSince1970: 1_700_000_000)
+        let latest = ConversationTurn(
+            turn: 45,
+            prompts: [],
+            steps: [],
+            startedAt: ended.addingTimeInterval(-30),
+            endedAt: ended,
+            endedReason: "completed",
+            firstSeq: 900,
+            endSeq: 950,
+        )
+        let zombie = TurnNarrativeSegment(
+            segmentId: "turn-9-seg-0",
+            turn: 9,
+            anchorSeq: 100,
+            phase: .running,
+            focus: "仍在跑",
+            startedAt: milliseconds(ended.addingTimeInterval(-10 * 3600)),
+        )
+        let completed = TurnNarrativeSegment(
+            segmentId: "turn-45-seg-0",
+            turn: 45,
+            anchorSeq: 900,
+            phase: .completed,
+            focus: "已完成",
+            summary: "完成",
+            startedAt: milliseconds(ended.addingTimeInterval(-20)),
+            endedAt: milliseconds(ended),
+        )
+        let sessionId = "ses_d67391b83ffddal2IkO4E8AvG9"
+        let stale = NarrativeState(sessionId: sessionId, segments: [zombie, completed])
+        #expect(NarrativeFlow.isSessionLive(stale, latestTurn: latest, sessionRunning: false) == false)
+
+        let running = TurnNarrativeSegment(
+            segmentId: "turn-45-seg-0",
+            turn: 45,
+            anchorSeq: 900,
+            phase: .running,
+            focus: "正在写回复",
+            startedAt: milliseconds(ended.addingTimeInterval(-5)),
+        )
+        let liveTurn = NarrativeState(sessionId: sessionId, segments: [zombie, running])
+        #expect(NarrativeFlow.isSessionLive(liveTurn, latestTurn: latest, sessionRunning: false) == true)
+
+        let pending = TurnNarrativeSegment(
+            segmentId: "local-pending-0000001700000002000",
+            phase: .starting,
+            focus: "Understanding your request…",
+            startedAt: milliseconds(ended.addingTimeInterval(2)),
+        )
+        let justSent = NarrativeState(sessionId: sessionId, segments: [zombie, completed, pending])
+        #expect(NarrativeFlow.isSessionLive(justSent, latestTurn: latest, sessionRunning: false) == true)
+    }
+
+    private func milliseconds(_ date: Date) -> Int64 {
+        Int64((date.timeIntervalSince1970 * 1000).rounded())
+    }
+
     private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         try JSONDecoder().decode(type, from: Data(json.utf8))
     }

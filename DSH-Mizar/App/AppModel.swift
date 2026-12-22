@@ -14364,8 +14364,20 @@ final class AppModel {
     }
 
     /// Whether this session still has a process row that should shimmer.
+    ///
+    /// Without a turn to compare against, any live row counts. Pass the latest
+    /// turn when a zombie row from an older turn must not count.
     func narrativeIsLive(_ sessionId: String) -> Bool {
-        narrativeState(for: sessionId).segments.contains(where: \.isLive)
+        narrativeIsLive(sessionId, latestTurn: nil)
+    }
+
+    /// Whether narrative state is genuine in-flight work for this session.
+    func narrativeIsLive(_ sessionId: String, latestTurn: ConversationTurn?) -> Bool {
+        NarrativeFlow.isSessionLive(
+            narrativeState(for: sessionId),
+            latestTurn: latestTurn,
+            sessionRunning: sessions.first { $0.sessionId == sessionId }?.running,
+        )
     }
 
     /// Lineage for a delegated session, when the phone has any.

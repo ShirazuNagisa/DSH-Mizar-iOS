@@ -216,7 +216,7 @@ struct TurnSection: View {
     private func column(_ segments: [TurnNarrativeSegment]) -> some View {
         NarrativeSegmentColumn(
             segments: segments,
-            answers: narrative.answers,
+            answers: answersHidingTruncatedPrefixes(in: segments),
             offline: offline,
             onTapDelegation: onTapDelegation,
         )
@@ -236,14 +236,25 @@ struct TurnSection: View {
         guard let anchor else {
             guard claimTail, next == nil else { return [] }
             return narrative.segments
-                .filter { $0.anchorSeq == nil }
+                .filter { $0.anchorSeq == nil && claimsThisTurn($0) }
                 .sorted(by: TurnNarrativeSegment.readingOrder)
         }
         var matched = NarrativeFlow.segments(anchorSeq: anchor, nextAnchorSeq: next, in: narrative.segments)
-        if !claimTail {
-            matched.removeAll { $0.anchorSeq == nil }
+        matched.removeAll { segment in
+            guard segment.anchorSeq == nil else { return false }
+            guard claimTail else { return true }
+            return !claimsThisTurn(segment)
         }
         return matched
+    }
+
+    /// An unanchored row belongs here only when it is this turn's own tail, not an older turn's leftover.
+    private func claimsThisTurn(_ segment: TurnNarrativeSegment) -> Bool {
+        NarrativeFlow.claimsUnanchored(
+            segment,
+            forTurn: turn.turn,
+            turnStartedAt: turn.startedAt,
+        )
     }
 
     /// History text stays when this turn has no narrative answer to replace it.
@@ -251,7 +262,8 @@ struct TurnSection: View {
     /// A live segment with an empty answer hides the assistant line, so a
     /// half-written monologue is not drawn as the reply. Once the narrative
     /// answer has text, that view is the reply and the history line would
-    /// only repeat it.
+    /// only repeat it. A settled turn keeps the history line when that text
+    /// is only a truncated prefix of the persisted reply.
     private func showsHistoryAnswer(rendered: Set<String>) -> Bool {
         guard !suppressBody else { return false }
         let owned = narrative.segments.filter { rendered.contains($0.segmentId) }
@@ -261,10 +273,57 @@ struct TurnSection: View {
             return segment.isLive && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         if streamingEmpty { return false }
-        return !owned.contains { segment in
+        let coversHistory = owned.contains { segment in
             let text = narrative.answers[segment.segmentId]?.text ?? ""
-            return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+            return !narrativeAnswerIsTruncatedPrefix(text)
         }
+        return !coversHistory
+    }
+
+    /// The newest non-empty assistant message persisted on this turn.
+    private var latestHistoryAssistantText: String? {
+        latestHistoryAssistant?.text
+    }
+
+    private var latestHistoryAssistant: (text: String, at: Date)? {
+        for item in turn.steps.reversed() {
+            if case .message(_, .assistant, let text, let at) = item,
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return (text, at)
+            }
+        }
+        return nil
+    }
+
+    /// Segments that this turn draws, including an unanchored tail it is allowed to claim.
+    private var turnOwnedSegments: [TurnNarrativeSegment] {
+        segments(from: turn.orderSeq, until: nextAnchorSeq, claimTail: claimsUnanchoredTail)
+    }
+
+    /// The turn has finished and none of its process rows are still live.
+    private var defendsTruncatedNarrativeAnswer: Bool {
+        guard turn.endSeq != nil, !turn.isRunning else { return false }
+        return !turnOwnedSegments.contains(where: \.isLive)
+    }
+
+    private func narrativeAnswerIsTruncatedPrefix(_ text: String) -> Bool {
+        guard defendsTruncatedNarrativeAnswer, let history = latestHistoryAssistantText else { return false }
+        return NarrativeFlow.isTruncatedPrefix(text, of: history)
+    }
+
+    /// Drops a mid-stream narrative prefix so the settled history line is the reply.
+    private func answersHidingTruncatedPrefixes(
+        in segments: [TurnNarrativeSegment],
+    ) -> [String: NarrativeAnswerState] {
+        guard defendsTruncatedNarrativeAnswer else { return narrative.answers }
+        var answers = narrative.answers
+        for segment in segments {
+            guard let text = answers[segment.segmentId]?.text,
+                  narrativeAnswerIsTruncatedPrefix(text) else { continue }
+            answers[segment.segmentId] = nil
+        }
+        return answers
     }
 
     @ViewBuilder private var toolbar: some View {
@@ -280,22 +339,19 @@ struct TurnSection: View {
     }
 
     /// The reply the toolbar copies: the narrative answer when it has one,
-    /// otherwise the history line.
+    /// otherwise the history line. A truncated prefix is not the reply.
     private var settledResponse: (text: String, at: Date)? {
-        let owned = segments(from: turn.orderSeq, until: nextAnchorSeq, claimTail: claimsUnanchoredTail)
-        if let segment = owned.last(where: { narrative.answers[$0.segmentId]?.final == true }),
-           let answer = narrative.answers[segment.segmentId],
-           !answer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let owned = turnOwnedSegments
+        if let segment = owned.last(where: { segment in
+            guard let answer = narrative.answers[segment.segmentId], answer.final else { return false }
+            guard !answer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+            return !narrativeAnswerIsTruncatedPrefix(answer.text)
+        }),
+           let answer = narrative.answers[segment.segmentId] {
             let at = segment.endedAt.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? turn.endedAt ?? Date()
             return (answer.text, at)
         }
-        for item in turn.steps.reversed() {
-            if case .message(_, .assistant, let text, let at) = item,
-               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return (text, at)
-            }
-        }
-        return nil
+        return latestHistoryAssistant
     }
 }
 

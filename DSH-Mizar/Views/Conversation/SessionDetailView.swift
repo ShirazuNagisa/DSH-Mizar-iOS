@@ -2614,7 +2614,7 @@ struct SessionDetailView: View {
                 showingSkillPalette = true
             },
             maxDynamicHeight: composerStyle == .classic ? nil : appleMaxFieldHeight,
-            liveTurnRunning: model.narrativeIsLive(sessionId) || shownTurns.last?.isRunning == true ? true : nil,
+            liveTurnRunning: model.narrativeIsLive(sessionId, latestTurn: shownTurns.last) || shownTurns.last?.isRunning == true ? true : nil,
             onAppleAttachmentErrorChanged: forwardAppleAttachmentError
                 ? { error in appleAttachmentError = error }
                 : nil,

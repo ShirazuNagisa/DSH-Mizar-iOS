@@ -113,6 +113,83 @@ public enum NarrativeFlow {
         return order.compactMap { byId[$0] }
     }
 
+    /// Whether `narrativeText` is a truncated mid-stream prefix of a longer completed `historyText`.
+    public static func isTruncatedPrefix(_ narrativeText: String, of historyText: String) -> Bool {
+        let narrativeTrimmed = narrativeText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let historyTrimmed = historyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !narrativeTrimmed.isEmpty, !historyTrimmed.isEmpty else { return false }
+        return historyTrimmed.count > narrativeTrimmed.count && historyTrimmed.hasPrefix(narrativeTrimmed)
+    }
+
+    /// Whether an unanchored (`anchorSeq == nil`) segment legitimately belongs to the tail turn.
+    public static func claimsUnanchored(
+        _ segment: TurnNarrativeSegment,
+        forTurn turnNumber: Int?,
+        turnStartedAt: Date?,
+    ) -> Bool {
+        if segment.anchorSeq != nil { return false }
+        if let segmentTurn = segment.turn, let turnNumber, segmentTurn != turnNumber {
+            return false
+        }
+        if segment.isLive { return true }
+        if let turnStartedAt, segment.startedAt > 0 {
+            let earliest = Int64((turnStartedAt.timeIntervalSince1970 - 120) * 1000)
+            guard segment.startedAt >= earliest else { return false }
+        }
+        return true
+    }
+
+    /// Whether the narrative state genuinely represents live in-flight work for the session.
+    public static func isSessionLive(
+        _ state: NarrativeState,
+        latestTurn: ConversationTurn?,
+        sessionRunning: Bool?,
+    ) -> Bool {
+        let ordered = state.orderedSegments
+        let liveSegments = ordered.filter(\.isLive)
+        guard !liveSegments.isEmpty else { return false }
+        if sessionRunning == true { return true }
+        if let latestTurn, latestTurn.endSeq != nil, !latestTurn.isRunning, !latestTurn.isEndInferred {
+            return liveSegments.contains { segment in
+                !isSupersededLiveSegment(segment, in: ordered, latestTurn: latestTurn)
+            }
+        }
+        return true
+    }
+
+    /// A live row left behind by an older turn, or already followed by this turn's settled work.
+    private static func isSupersededLiveSegment(
+        _ segment: TurnNarrativeSegment,
+        in ordered: [TurnNarrativeSegment],
+        latestTurn: ConversationTurn,
+    ) -> Bool {
+        if let segmentTurn = segment.turn, let turn = latestTurn.turn, segmentTurn < turn {
+            return true
+        }
+        if let anchor = segment.anchorSeq, let orderSeq = latestTurn.orderSeq, anchor < orderSeq {
+            return true
+        }
+        if isFreshLocalPending(segment, after: latestTurn.endedAt) { return false }
+        guard let index = ordered.firstIndex(where: { $0.segmentId == segment.segmentId }) else {
+            return false
+        }
+        return ordered.dropFirst(index + 1).contains { later in
+            guard !later.isLive else { return false }
+            let turnCovers = later.turn != nil && latestTurn.turn != nil && later.turn! >= latestTurn.turn!
+            let anchorCovers = later.anchorSeq != nil
+                && latestTurn.orderSeq != nil
+                && later.anchorSeq! >= latestTurn.orderSeq!
+            return turnCovers || anchorCovers
+        }
+    }
+
+    /// An optimistic send that started after the latest turn had already ended.
+    private static func isFreshLocalPending(_ segment: TurnNarrativeSegment, after endedAt: Date?) -> Bool {
+        guard segment.segmentId.hasPrefix("local-pending-"), let endedAt else { return false }
+        let endedMs = Int64((endedAt.timeIntervalSince1970 * 1000).rounded())
+        return segment.startedAt > endedMs
+    }
+
     private static let trivial: Set<NarrativeActionKind> = [
         .read, .write, .edit, .search, .command, .browser, .tool,
     ]

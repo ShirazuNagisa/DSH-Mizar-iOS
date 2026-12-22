@@ -87,7 +87,7 @@ struct ModelSelectionResolutionTests {
             describing: "the stop button's running state",
         )
         try AppSourceContract.expectFragments(
-            ["liveTurnRunning: model.narrativeIsLive(sessionId) || shownTurns.last?.isRunning == true ? true : nil"],
+            ["liveTurnRunning: model.narrativeIsLive(sessionId, latestTurn: shownTurns.last) || shownTurns.last?.isRunning == true ? true : nil"],
             in: "DSH-Mizar/Views/Conversation/SessionDetailView.swift",
             describing: "the conversation screen's live-turn wiring",
         )
