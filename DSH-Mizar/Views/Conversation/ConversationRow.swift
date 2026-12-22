@@ -104,14 +104,26 @@ struct ConversationRow: View {
 private struct ConversationNotice: View {
     let text: String
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var style: ConversationNoticeStyle {
+        ConversationNoticeFold.style(forDisplayText: text)
+    }
+
     var body: some View {
         HStack(spacing: 8) {
             Rectangle()
                 .fill(.quaternary)
                 .frame(height: 1)
+                .frame(minWidth: 16)
             HStack(spacing: 5) {
                 Image(systemName: symbol)
                     .font(.system(size: 9, weight: .semibold))
+                    .symbolEffect(
+                        .pulse,
+                        options: .repeat(.continuous),
+                        isActive: style == .compacting && !reduceMotion,
+                    )
                 Text(text)
                     .font(.caption)
                     .lineLimit(2)
@@ -119,29 +131,27 @@ private struct ConversationNotice: View {
             }
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
+            .layoutPriority(1)
             Rectangle()
                 .fill(.quaternary)
                 .frame(height: 1)
+                .frame(minWidth: 16)
         }
         .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("conversation.notice")
     }
 
-    /// The family's glyph: a compaction is about the history, a task runs on a
-    /// terminal, a subagent is another worker.
+    /// Compaction gathers the history. A model change is a spark. Effort is a dial.
     private var symbol: String {
-        let lower = text.lowercased()
-        if lower.contains("compact") || text.contains("压缩") {
-            return "arrow.down.right.and.arrow.up.left"
+        switch style {
+        case .compacting, .compacted:
+            "arrow.down.right.and.arrow.up.left"
+        case .model:
+            "sparkles"
+        case .effort:
+            "dial.medium"
         }
-        if lower.contains("task") || text.contains("任务") {
-            return "terminal"
-        }
-        if lower.contains("subagent") || text.contains("子代理") {
-            return "person.2"
-        }
-        return "arrow.down.right.and.arrow.up.left"
     }
 }
 

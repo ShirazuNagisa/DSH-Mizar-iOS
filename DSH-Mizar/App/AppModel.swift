@@ -1097,6 +1097,18 @@ final class AppModel {
     /// be worse than showing none.
     private(set) var modelChoice: [String: ModelChoice] = [:]
 
+    /// Background tasks last read for each session.
+    ///
+    /// An older host, or a dropped socket, leaves the list already on screen.
+    /// Emptiness is an answer the host actually gave, not a failed read.
+    private(set) var backgroundTasksBySession: [String: [SessionBackgroundTask]] = [:]
+
+    /// Model and effort switches this phone applied, before the host echoes them.
+    ///
+    /// The stream draws these as rules. ``ConversationNoticeFold/supplemental``
+    /// drops one once the host's own notice says the same thing.
+    private(set) var localSessionNotices: [String: [ConversationItem]] = [:]
+
     /// A provider, model and reasoning effort as chosen on this device.
     struct ModelChoice: Sendable, Equatable {
         let provider: String
@@ -1157,6 +1169,16 @@ final class AppModel {
             model: choice.model,
             reasoningEffort: choice.effort,
         )
+    }
+
+    /// Background tasks for one session, running first.
+    func backgroundTasks(for sessionId: String) -> [SessionBackgroundTask] {
+        SessionBackgroundTask.ordered(backgroundTasksBySession[sessionId] ?? [])
+    }
+
+    /// In-memory model and effort rules that the host has not echoed yet.
+    func supplementalNotices(for sessionId: String) -> [ConversationItem] {
+        localSessionNotices[sessionId] ?? []
     }
 
     /// The models this host offers, and which host said so.
@@ -4978,6 +5000,8 @@ final class AppModel {
         newSessionModel = nil
         // A preset accepted here is a fact about a session on this computer.
         appliedPermissions = [:]
+        backgroundTasksBySession = [:]
+        localSessionNotices = [:]
         phase = .launching
     }
 
@@ -8200,6 +8224,9 @@ final class AppModel {
     ///   sheet close over a switch that never happened.
     @discardableResult
     func setModel(provider: String, model: String, effort: String?, sessionId: String) async -> Bool {
+        // Read before either success path writes `modelChoice`. A comparison
+        // after that write would see the new route and never draw a rule.
+        let previousSelection = chosenModelSelection(for: sessionId)
         let route = SessionSettingsSetterRoute(
             isLocalAgentMode: isLocalAgentMode,
             scope: sessionSettingsScope(for: sessionId),
@@ -8232,6 +8259,12 @@ final class AppModel {
                 lastError = String(localized: "Could not switch model")
                 return false
             }
+            recordLocalModelNotice(
+                sessionId: sessionId,
+                previous: previousSelection,
+                model: model,
+                effort: effort,
+            )
             return true
         }
         guard route == .localLegacy else { return false }
@@ -8266,6 +8299,12 @@ final class AppModel {
                 payload: .object(fields),
                 on: connection,
                 as: SelectModelResult.self,
+            )
+            recordLocalModelNotice(
+                sessionId: sessionId,
+                previous: previousSelection,
+                model: model,
+                effort: effort,
             )
             return true
         } catch {
@@ -8549,6 +8588,8 @@ final class AppModel {
         // what keeps them out of the next pairing's export.
         modelChoice = [:]
         newSessionModel = nil
+        backgroundTasksBySession = [:]
+        localSessionNotices = [:]
         modelCatalogState.clear()
         modelCatalogError = nil
         permissionCatalogState.clear()
@@ -10489,7 +10530,8 @@ final class AppModel {
               let cached = await cache.load(sessionId: sessionId),
               !cached.items.contains(where: { item in
                   if case .notice(_, let text, _) = item {
-                      return text.lowercased().contains("compacted")
+                      return ConversationNoticeClassifier.kind(of: text) == .compacted
+                          || text.lowercased().contains("compacted")
                           || text.contains("压缩")
                   }
                   return false
@@ -12338,6 +12380,79 @@ final class AppModel {
             goalPlanError = Self.describe(error, authority: host?.authority ?? host?.baseURL)
             return nil
         }
+    }
+
+    /// Read one session's background tasks.
+    ///
+    /// Quiet on purpose. An older computer answers `NOT_IMPLEMENTED`,
+    /// `UNKNOWN_METHOD` or `UNSUPPORTED`, and a socket can drop between polls.
+    /// None of those is a conversation error, and none of them erases a list
+    /// the screen is already showing. A historical page is not asked: its
+    /// tasks are not live.
+    func fetchBackgroundTasks(for sessionId: String) async {
+        guard isConnected, !isHistoricalSession(sessionId), let connection else { return }
+        do {
+            let frame = try await loggedCall(
+                "session.backgroundTasks",
+                payload: .object(["sessionId": .string(sessionId)]),
+                on: connection,
+                as: SessionBackgroundTasksFrame.self,
+            )
+            guard frame.sessionId.isEmpty || frame.sessionId == sessionId else { return }
+            backgroundTasksBySession[sessionId] = frame.tasks
+        } catch {
+            // Keep the list already shown. A missing method and a dropped
+            // socket are ordinary; neither is the conversation's `lastError`.
+            if !Self.isQuietBackgroundTasksFailure(error) {
+                log.add(.request, "background tasks unavailable for \(sessionId)")
+            }
+        }
+    }
+
+    /// Remember a model or effort switch this phone just had accepted.
+    ///
+    /// The first choice has nothing to compare with, so it draws no rule.
+    /// A host that later echoes the same change is deduped by the fold.
+    private func recordLocalModelNotice(
+        sessionId: String,
+        previous: ModelSelection?,
+        model: String,
+        effort: String?,
+    ) {
+        guard let previous else { return }
+        let modelChanged = previous.model != model
+        let effortChanged = previous.reasoningEffort != effort
+        guard modelChanged || effortChanged else { return }
+        let text: String
+        if modelChanged, effortChanged {
+            text = "mizar:model-effort:\(model)|\(effort ?? "none")"
+        } else if modelChanged {
+            text = "mizar:model:\(model)"
+        } else {
+            text = "mizar:effort:\(effort ?? "none")"
+        }
+        var rows = localSessionNotices[sessionId] ?? []
+        rows.append(.notice(
+            id: "local-notice-\(UUID().uuidString)",
+            text: text,
+            at: Date(),
+        ))
+        localSessionNotices[sessionId] = rows
+    }
+
+    /// An optional background-task read that should leave the screen alone.
+    private static func isQuietBackgroundTasksFailure(_ error: Error) -> Bool {
+        if let failure = error as? MizarError {
+            switch failure.code {
+            case "NOT_IMPLEMENTED", "UNKNOWN_METHOD", "UNSUPPORTED":
+                return true
+            default:
+                return failure.retryable
+            }
+        }
+        if error is URLError { return true }
+        if error is CancellationError { return true }
+        return false
     }
 
     /// Read one session's working-tree figures for the composer's Git capsule.

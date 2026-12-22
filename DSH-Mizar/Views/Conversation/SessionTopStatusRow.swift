@@ -18,6 +18,8 @@ import MizarKit
 enum SessionTopCard: Equatable {
     case goal
     case plan
+    case subagents
+    case backgroundTasks
     case remoteDelegation
 }
 
@@ -32,28 +34,39 @@ struct SessionTopStatusRow: View {
     /// Set on a delegated sub-agent session. The capsule is the Classic peek:
     /// it stays visible, and it does not open the detail card by itself.
     var provenance: DelegationProvenance? = nil
+    var subagentsCount: Int = 0
+    var subagentsRunningCount: Int = 0
+    var backgroundTasksCount: Int = 0
+    var backgroundTasksRunningCount: Int = 0
+    var backgroundTasksHasFailure: Bool = false
     var onReturnToCaller: () -> Void = {}
     let onToggle: (SessionTopCard) -> Void
 
     private enum Chip: Identifiable {
         case goal(SessionGoal)
         case plan(SessionPlan)
+        case subagents
+        case backgroundTasks
         case remote(DelegationProvenance)
 
         var id: String {
             switch self {
             case .goal: "session.goalChip"
             case .plan: "session.planChip"
+            case .subagents: "session.subagentsChip"
+            case .backgroundTasks: "session.backgroundTasksChip"
             case .remote: "session.remoteChip"
             }
         }
     }
 
-    /// Goal, then plan, then the remote capsule when this session was delegated.
+    /// Goal, plan, the census capsules, then the remote capsule.
     private var chips: [Chip] {
         var chips: [Chip] = []
         if let goal { chips.append(.goal(goal)) }
         if let plan { chips.append(.plan(plan)) }
+        if subagentsCount > 0 { chips.append(.subagents) }
+        if backgroundTasksCount > 0 { chips.append(.backgroundTasks) }
         if let provenance { chips.append(.remote(provenance)) }
         return chips
     }
@@ -65,6 +78,19 @@ struct SessionTopStatusRow: View {
                 GoalChip(goal: goal, isOpen: openCard == .goal) { onToggle(.goal) }
             case .plan(let plan):
                 PlanChip(plan: plan, isOpen: openCard == .plan) { onToggle(.plan) }
+            case .subagents:
+                SubagentsChip(
+                    count: subagentsCount,
+                    running: subagentsRunningCount,
+                    isOpen: openCard == .subagents,
+                ) { onToggle(.subagents) }
+            case .backgroundTasks:
+                BackgroundTasksChip(
+                    count: backgroundTasksCount,
+                    running: backgroundTasksRunningCount,
+                    hasFailure: backgroundTasksHasFailure,
+                    isOpen: openCard == .backgroundTasks,
+                ) { onToggle(.backgroundTasks) }
             case .remote(let provenance):
                 RemoteDelegationChip(
                     provenance: provenance,
@@ -187,6 +213,75 @@ private struct PlanChip: View {
 
     private var iconColor: Color {
         plan.hasStepInProgress ? Theme.accentText : Color.secondary
+    }
+}
+
+/// Subagents, as one capsule. A finished census stays, in secondary ink.
+private struct SubagentsChip: View {
+    let count: Int
+    let running: Int
+    let isOpen: Bool
+    var suppliesOwnGlass = true
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 8) {
+                Image(systemName: "person.2")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(isOpen ? Color(.systemBackground) : iconColor)
+                Text(SessionTopDockVisibility.subagentsPeek(running: running, total: count))
+                    .lineLimit(1)
+            }
+            .font(.subheadline.weight(.semibold))
+            .modifier(TopChipSurface(selected: isOpen, suppliesOwnGlass: suppliesOwnGlass))
+        }
+        .buttonStyle(.plain)
+        .animation(Motion.pick(.mizarSnappy), value: isOpen)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(SessionTopDockVisibility.subagentsPeek(running: running, total: count)))
+        .accessibilityAddTraits(isOpen ? [.isButton, .isSelected] : .isButton)
+        .accessibilityIdentifier("session.subagentsChip")
+    }
+
+    private var iconColor: Color {
+        running > 0 ? Theme.accentText : Color.secondary
+    }
+}
+
+/// Background tasks, as one capsule. A failure with nothing running is amber.
+private struct BackgroundTasksChip: View {
+    let count: Int
+    let running: Int
+    let hasFailure: Bool
+    let isOpen: Bool
+    var suppliesOwnGlass = true
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 8) {
+                Image(systemName: "terminal")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(isOpen ? Color(.systemBackground) : iconColor)
+                Text(SessionTopDockVisibility.backgroundTasksPeek(running: running, total: count))
+                    .lineLimit(1)
+            }
+            .font(.subheadline.weight(.semibold))
+            .modifier(TopChipSurface(selected: isOpen, suppliesOwnGlass: suppliesOwnGlass))
+        }
+        .buttonStyle(.plain)
+        .animation(Motion.pick(.mizarSnappy), value: isOpen)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(SessionTopDockVisibility.backgroundTasksPeek(running: running, total: count)))
+        .accessibilityAddTraits(isOpen ? [.isButton, .isSelected] : .isButton)
+        .accessibilityIdentifier("session.backgroundTasksChip")
+    }
+
+    private var iconColor: Color {
+        if running > 0 { return Theme.accentText }
+        if hasFailure { return Theme.waiting }
+        return Color.secondary
     }
 }
 
@@ -319,8 +414,15 @@ struct SessionGoalPlanChrome<GoalCard: View, PlanCard: View>: View {
     var onApprovalReceipt: ((ComposerReceipt) -> Void)? = nil
     var remoteProvenance: DelegationProvenance? = nil
     var onReturnToCaller: () -> Void = {}
+    var subagentsCount: Int = 0
+    var subagentsRunningCount: Int = 0
+    var backgroundTasksCount: Int = 0
+    var backgroundTasksRunningCount: Int = 0
+    var backgroundTasksHasFailure: Bool = false
     @ViewBuilder var goalCard: () -> GoalCard
     @ViewBuilder var planCard: () -> PlanCard
+    var subagentsCard: () -> AnyView = { AnyView(EmptyView()) }
+    var backgroundTasksCard: () -> AnyView = { AnyView(EmptyView()) }
 
     @Namespace private var goalGlass
     @Namespace private var planGlass
@@ -340,6 +442,11 @@ struct SessionGoalPlanChrome<GoalCard: View, PlanCard: View>: View {
                 isEditingGoal: isEditingGoal,
                 interactionsCount: interactionsCount,
                 interactionsSymbol: interactionsSymbol,
+                subagentsCount: subagentsCount,
+                subagentsRunningCount: subagentsRunningCount,
+                backgroundTasksCount: backgroundTasksCount,
+                backgroundTasksRunningCount: backgroundTasksRunningCount,
+                backgroundTasksHasFailure: backgroundTasksHasFailure,
                 workspaceGit: workspaceGit,
                 workspaceGitDetail: workspaceGitDetail,
                 workspaceGitDetailLoading: workspaceGitDetailLoading,
@@ -365,6 +472,8 @@ struct SessionGoalPlanChrome<GoalCard: View, PlanCard: View>: View {
                 onReturnToCaller: onReturnToCaller,
                 goalCard: goalCard,
                 planCard: planCard,
+                subagentsCard: subagentsCard,
+                backgroundTasksCard: backgroundTasksCard,
             )
         } else {
             legacyBody

@@ -233,6 +233,180 @@ struct SessionTopStatusDockTests {
         #expect(SessionTopOrbKind.remoteDelegation.glassID == "session.top.orb.remoteDelegation")
     }
 
+    @Test("subagents and background tasks accordion, and only one orb is open")
+    func censusOrbAccordion() {
+        for kind in [SessionTopOrbKind.subagents, .backgroundTasks] {
+            let toPeek = SessionTopDockReducer.tapOrb(
+                kind,
+                current: .collapsed,
+                composerFocused: false,
+            )
+            #expect(toPeek.next == .peek(kind))
+            #expect(!toPeek.dismissKeyboard)
+
+            let toExpanded = SessionTopDockReducer.tapOrb(
+                kind,
+                current: toPeek.next,
+                composerFocused: false,
+            )
+            #expect(toExpanded.next == .expanded(kind))
+
+            let toCollapsed = SessionTopDockReducer.tapOrb(
+                kind,
+                current: toExpanded.next,
+                composerFocused: false,
+            )
+            #expect(toCollapsed.next == .collapsed)
+        }
+
+        // A peek of one census replaces the other. An expanded card of either
+        // yields to a different orb instead of staying open beside it.
+        let switchPeek = SessionTopDockReducer.tapOrb(
+            .backgroundTasks,
+            current: .peek(.subagents),
+            composerFocused: false,
+        )
+        #expect(switchPeek.next == .peek(.backgroundTasks))
+
+        let fromGoal = SessionTopDockReducer.tapOrb(
+            .subagents,
+            current: .expanded(.goal),
+            composerFocused: false,
+        )
+        #expect(fromGoal.next == .peek(.subagents))
+
+        let fromTasks = SessionTopDockReducer.tapOrb(
+            .git,
+            current: .expanded(.backgroundTasks),
+            composerFocused: false,
+        )
+        #expect(fromTasks.next == .peek(.git))
+
+        let backToTasks = SessionTopDockReducer.tapOrb(
+            .subagents,
+            current: .peek(.plan),
+            composerFocused: false,
+        )
+        #expect(backToTasks.next == .peek(.subagents))
+    }
+
+    @Test("a finished census stays, and a zero count hides the orb and the capsule")
+    func censusStaysWhenNothingIsRunning() {
+        // Running is not an input. A count above zero keeps the fact after
+        // the last child or task has finished.
+        #expect(
+            SessionTopDockVisibility.kinds(
+                interactionsCount: 0,
+                hasGoal: false,
+                hasPlan: false,
+                hasGit: false,
+                subagentsCount: 2,
+                backgroundTasksCount: 0,
+                hasRemote: false,
+            ) == [.subagents],
+        )
+        #expect(
+            SessionTopDockVisibility.kinds(
+                interactionsCount: 0,
+                hasGoal: false,
+                hasPlan: false,
+                hasGit: false,
+                subagentsCount: 0,
+                backgroundTasksCount: 3,
+                hasRemote: false,
+            ) == [.backgroundTasks],
+        )
+        #expect(
+            SessionTopDockVisibility.classicCards(
+                hasGoal: false,
+                hasPlan: false,
+                subagentsCount: 2,
+                backgroundTasksCount: 0,
+                hasRemote: false,
+            ) == [.subagents],
+        )
+        #expect(
+            SessionTopDockVisibility.classicCards(
+                hasGoal: false,
+                hasPlan: false,
+                subagentsCount: 0,
+                backgroundTasksCount: 3,
+                hasRemote: false,
+            ) == [.backgroundTasks],
+        )
+
+        #expect(
+            SessionTopDockVisibility.kinds(
+                interactionsCount: 1,
+                hasGoal: true,
+                hasPlan: true,
+                hasGit: true,
+                subagentsCount: 1,
+                backgroundTasksCount: 1,
+                hasRemote: true,
+            ) == [
+                .interactions, .goal, .plan, .git, .subagents, .backgroundTasks, .remoteDelegation,
+            ],
+        )
+        #expect(
+            SessionTopDockVisibility.classicCards(
+                hasGoal: true,
+                hasPlan: true,
+                subagentsCount: 1,
+                backgroundTasksCount: 1,
+                hasRemote: true,
+            ) == [.goal, .plan, .subagents, .backgroundTasks, .remoteDelegation],
+        )
+
+        #expect(
+            SessionTopDockVisibility.kinds(
+                interactionsCount: 0,
+                hasGoal: false,
+                hasPlan: false,
+                hasGit: false,
+                subagentsCount: 0,
+                backgroundTasksCount: 0,
+                hasRemote: false,
+            ).isEmpty,
+        )
+        #expect(
+            SessionTopDockVisibility.classicCards(
+                hasGoal: true,
+                hasPlan: false,
+                subagentsCount: 0,
+                backgroundTasksCount: 0,
+                hasRemote: false,
+            ) == [.goal],
+        )
+    }
+
+    @Test("census peek copy follows whether any of the count is still running")
+    func censusPeekCopy() {
+        #expect(
+            SessionTopDockVisibility.subagentsPeek(running: 2, total: 5)
+                == String(format: String(localized: "Subagents · %lld running"), 2),
+        )
+        #expect(
+            SessionTopDockVisibility.subagentsPeek(running: 0, total: 5)
+                == String(format: String(localized: "Subagents · %lld done"), 5),
+        )
+        #expect(
+            SessionTopDockVisibility.backgroundTasksPeek(running: 1, total: 4)
+                == String(format: String(localized: "Tasks · %lld running"), 1),
+        )
+        #expect(
+            SessionTopDockVisibility.backgroundTasksPeek(running: 0, total: 4)
+                == String(format: String(localized: "Tasks · %lld done"), 4),
+        )
+    }
+
+    @Test("the side plane is turns and session info")
+    func sidePlaneHasTwoPages() {
+        #expect(SidePlanePage.allCases == [.turns, .sessionInfo])
+        #expect(SidePlanePage.turns.rawValue == 0)
+        #expect(SidePlanePage.sessionInfo.rawValue == 1)
+    }
+
     // MARK: - Source contracts
 
     @Test("Apple Design bottom stack keeps only the palette hint, held prompt and composer")

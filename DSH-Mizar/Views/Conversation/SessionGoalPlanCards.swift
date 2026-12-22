@@ -450,7 +450,7 @@ struct RemoteDelegationCard: View {
 
 /// Classic keeps the solid glass card. Apple Design's glass is poured by the
 /// morph slot, at 28pt, so the card itself stays paper-clear.
-private struct SessionCardMaterial: ViewModifier {
+struct SessionCardMaterial: ViewModifier {
     let apple: Bool
 
     @ViewBuilder

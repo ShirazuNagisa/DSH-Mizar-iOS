@@ -113,6 +113,10 @@ struct NarrativeProcessView: View {
     @State private var expanded: Bool
     @State private var browsingHistory = false
     @State private var openGroups: Set<String>
+    /// Edge flags only. The scroll offset itself stays out of `@State` so a
+    /// 120Hz drag does not invalidate the row on every pixel.
+    @State private var hasContentAbove = false
+    @State private var hasContentBelow = false
 
     private static let bottomID = "narrative.drawer.bottom"
 
@@ -142,26 +146,45 @@ struct NarrativeProcessView: View {
 
     var body: some View {
         if showsRow {
-            VStack(alignment: .leading, spacing: 6) {
-                header
-                if offline {
-                    Text("The connection dropped. This process stays until it returns.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("narrative.offline")
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 6) {
+                    header
+                    if offline {
+                        Text("The connection dropped. This process stays until it returns.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("narrative.offline")
+                    }
                 }
                 if expanded, canExpand {
+                    // Mounted only while open. A folded turn keeps zero rows
+                    // and zero timers; the transition grows the clip from 0.
+                    // The height cap lives on the list. Passing it again here
+                    // would shave the 6pt gap off the bottom, then jump once
+                    // the transition wrapper goes away.
                     drawer
-                        .transition(.opacity.combined(with: .move(edge: .top)))
+                        .padding(.top, 6)
+                        .transition(scrolls
+                            ? AnyTransition(NarrativeDrawerTransition(
+                                maxHeight: nil,
+                                slide: reduceMotion ? 0 : 8,
+                            ))
+                            : .identity)
                 }
             }
-            .animation(Motion.pick(.mizarSnappy), value: expanded)
+            .animation(drawerAnimation, value: expanded)
             .onChange(of: answerStreaming) { _, streaming in
                 guard streaming, expanded, !browsingHistory else { return }
-                withMizarAnimation(.mizarSnappy) { expanded = false }
+                withAnimation(drawerAnimation) { expanded = false }
             }
         }
+    }
+
+    /// Critically damped. A bouncy spring would tug the answer under the
+    /// drawer back and forth. Reduce Motion is a short fade.
+    private var drawerAnimation: Animation {
+        reduceMotion ? .easeOut(duration: 0.16) : .spring(duration: 0.38, bounce: 0)
     }
 
     private var showsRow: Bool {
@@ -191,7 +214,7 @@ struct NarrativeProcessView: View {
     @ViewBuilder private var header: some View {
         if canExpand {
             Button {
-                withMizarAnimation(.mizarSnappy) { expanded.toggle() }
+                withAnimation(drawerAnimation) { expanded.toggle() }
             } label: {
                 headerLabel
                     .contentShape(.rect)
@@ -263,42 +286,63 @@ struct NarrativeProcessView: View {
         return "· \(phrase)"
     }
 
+    /// The open drawer. Snapshots skip the scroll view: `ImageRenderer` draws
+    /// one pass and the rows are the part worth pinning.
     @ViewBuilder private var drawer: some View {
         let flow = NarrativeFlow.partition(segment.items)
         if scrolls {
             scrollingDrawer(flow)
         } else {
-            // ImageRenderer proposes the whole snapshot frame. The clear rail
-            // would otherwise take that height and shove the answer downward.
             drawerRows(flow)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
+    /// Short lists take their natural height, with no scroll and no feather.
+    /// A list past `drawerMaxHeight` is pinned to that height on the first
+    /// frame. The cap is a layout, not a hope that the parent proposes one:
+    /// the conversation scroll view offers `nil`, and once the insertion
+    /// transition is removed an uncapped `ViewThatFits` takes the plain list.
     private func scrollingDrawer(_ flow: NarrativeFlowPartition) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView {
+        NarrativeHeightCap(maxHeight: drawerMaxHeight) {
+            ViewThatFits(in: .vertical) {
                 drawerRows(flow)
-                    .id(Self.bottomID)
-            }
-            .frame(maxHeight: drawerMaxHeight)
-            .mask { feather }
-            .onScrollGeometryChange(for: Bool.self) { geo in
-                let overflow = geo.contentSize.height - geo.contentOffset.y - geo.containerSize.height
-                return overflow > 28
-            } action: { _, away in
-                browsingHistory = away
-            }
-            .onChange(of: flow.all.map(\.id)) { _, _ in
-                guard !browsingHistory else { return }
-                proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                    .fixedSize(horizontal: false, vertical: true)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        drawerRows(flow)
+                            .id(Self.bottomID)
+                    }
+                    .frame(height: drawerMaxHeight)
+                    .mask { feather }
+                    .onScrollGeometryChange(for: NarrativeDrawerEdgeState.self) { geo in
+                        NarrativeDrawerEdgeState.compute(
+                            contentOffsetY: geo.contentOffset.y,
+                            contentHeight: geo.contentSize.height,
+                            containerHeight: geo.containerSize.height,
+                        )
+                    } action: { _, edge in
+                        if hasContentAbove != edge.hasContentAbove { hasContentAbove = edge.hasContentAbove }
+                        if hasContentBelow != edge.hasContentBelow { hasContentBelow = edge.hasContentBelow }
+                    }
+                    .onScrollGeometryChange(for: Bool.self) { geo in
+                        let overflow = geo.contentSize.height - geo.contentOffset.y - geo.containerSize.height
+                        return overflow > 28
+                    } action: { _, away in
+                        browsingHistory = away
+                    }
+                    .onChange(of: flow.all.map(\.id)) { _, _ in
+                        guard !browsingHistory else { return }
+                        proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                    }
+                }
             }
         }
     }
 
     private func drawerRows(_ flow: NarrativeFlowPartition) -> some View {
         // A pinned clock is a still picture: the rail stays, the sweep does not.
-        let phaseActive = now == nil && !flow.activeCluster.isEmpty && !reduceMotion && drawersStill
+        let phaseActive = expanded && now == nil && !flow.activeCluster.isEmpty && !reduceMotion && drawersStill
         return HStack(alignment: .top, spacing: 10) {
             Color.clear.frame(width: ConversationAppleMetrics.processRail)
             VStack(alignment: .leading, spacing: 8) {
@@ -352,7 +396,7 @@ struct NarrativeProcessView: View {
                     shimmerPhase: action.status == .running ? phase : nil,
                     expanded: openGroups.contains(action.id),
                     onToggleGroup: {
-                        withMizarAnimation(.mizarSnappy) {
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(duration: 0.38, bounce: 0)) {
                             if openGroups.contains(action.id) {
                                 openGroups.remove(action.id)
                             } else {
@@ -374,11 +418,154 @@ struct NarrativeProcessView: View {
     private var feather: some View {
         VStack(spacing: 0) {
             LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                .frame(height: 14)
+                .frame(height: hasContentAbove ? 14 : 0)
             Rectangle().fill(.black)
             LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                .frame(height: 16)
+                .frame(height: hasContentBelow ? 16 : 0)
         }
+        .animation(.easeOut(duration: 0.16), value: hasContentAbove)
+        .animation(.easeOut(duration: 0.16), value: hasContentBelow)
+    }
+}
+
+/// Whether the process list has anything scrolled off either edge.
+///
+/// A pure function so the mask can be tested without a scroll view. The
+/// slack is 2pt: sub-pixel resting offsets must not fade the first or last line.
+struct NarrativeDrawerEdgeState: Equatable, Sendable {
+    var hasContentAbove: Bool
+    var hasContentBelow: Bool
+
+    static func compute(
+        contentOffsetY: CGFloat,
+        contentHeight: CGFloat,
+        containerHeight: CGFloat,
+    ) -> NarrativeDrawerEdgeState {
+        let above = contentOffsetY > 2
+        let below = (contentHeight - contentOffsetY - containerHeight) > 2
+        return NarrativeDrawerEdgeState(hasContentAbove: above, hasContentBelow: below)
+    }
+}
+
+/// Keeps `ViewThatFits(in: .vertical)` on a finite proposal.
+///
+/// `sizeThatFits` offers `min(proposal, maxHeight)` so the scrolling branch
+/// is chosen when the list overflows, then returns the child's height clamped
+/// to that cap. A flexible frame would stretch a short list up to the cap,
+/// and a missing cap (the conversation scroll view proposes `nil` after the
+/// insertion transition is removed) would let the plain list grow without bound.
+private struct NarrativeHeightCap: Layout {
+    var maxHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let cap = max(0, min(proposal.height ?? maxHeight, maxHeight))
+        let fitted = subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: cap))
+        return CGSize(width: fitted.width, height: min(fitted.height, cap))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        let cap = max(0, min(proposal.height ?? maxHeight, maxHeight))
+        // Never shave below the cap on sub-point rounding: `ViewThatFits`
+        // would flip from the plain child to the ScrollView fallback.
+        let placeHeight = bounds.height < cap - 0.5 ? cap : bounds.height
+        subview.place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: placeHeight),
+        )
+    }
+}
+
+/// Grows the drawer from height 0 under the title, and pulls it back to 0
+/// on the way out. The clip is the reveal's own bounds, so a frame of the
+/// slide cannot paint above the title row.
+///
+/// `maxHeight` is nil in production. The list caps itself; clamping this
+/// outer view as well would cut the gap above the rows off the bottom.
+private struct NarrativeDrawerTransition: Transition {
+    var maxHeight: CGFloat?
+    var slide: CGFloat
+
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        NarrativeHeightReveal(
+            progress: phase.isIdentity ? 1 : 0,
+            maxHeight: maxHeight,
+            slide: slide,
+        ) {
+            content
+        }
+    }
+}
+
+/// Opens from height 0 to the content's height. Progress is animatable and
+/// clamped, and the clip is the view's own bounds, so a frame of the slide
+/// can never paint above the title row.
+private struct NarrativeHeightReveal<Content: View>: View, Animatable {
+    var progress: CGFloat
+    var maxHeight: CGFloat?
+    var slide: CGFloat = 8
+    var content: Content
+
+    init(
+        progress: CGFloat,
+        maxHeight: CGFloat?,
+        slide: CGFloat = 8,
+        @ViewBuilder content: () -> Content,
+    ) {
+        self.progress = progress
+        self.maxHeight = maxHeight
+        self.slide = slide
+        self.content = content()
+    }
+
+    nonisolated var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    var body: some View {
+        let revealed = min(1, max(0, progress))
+        NarrativeRevealLayout(progress: revealed, maxHeight: maxHeight, slide: slide) {
+            content
+        }
+        .clipped()
+        .opacity(revealed)
+        .allowsHitTesting(revealed > 0.5)
+    }
+}
+
+private struct NarrativeRevealLayout: Layout {
+    var progress: CGFloat
+    var maxHeight: CGFloat?
+    var slide: CGFloat
+
+    func makeCache(subviews: Subviews) -> CGFloat? {
+        nil
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout CGFloat?) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        // Offer the cap, not the animating height. A shrinking proposal would
+        // make `ViewThatFits` flip between the plain list and the scroller
+        // while the drawer is still opening. Nil leaves the measurement to
+        // the list's own cap, so the gap above the rows stays in `full`.
+        let natural = subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: maxHeight))
+        let cap = maxHeight ?? natural.height
+        let full = min(natural.height, max(0, cap))
+        cache = full
+        return CGSize(width: proposal.width ?? natural.width, height: full * progress)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout CGFloat?) {
+        guard let subview = subviews.first else { return }
+        let y = bounds.minY - slide * (1 - progress)
+        subview.place(
+            at: CGPoint(x: bounds.minX, y: y),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: maxHeight),
+        )
     }
 }
 
@@ -394,8 +581,10 @@ private struct NarrativeActionRow: View {
     var onToggleGroup: () -> Void = {}
     var onTapDelegation: ((DelegationTarget) -> Void)? = nil
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
             if action.kind == .group {
                 Button(action: onToggleGroup) {
                     label
@@ -404,7 +593,11 @@ private struct NarrativeActionRow: View {
                 .accessibilityLabel(expanded
                     ? String(localized: "Hide grouped actions")
                     : String(localized: "Show grouped actions"))
-                if expanded {
+                NarrativeHeightReveal(
+                    progress: expanded ? 1 : 0,
+                    maxHeight: nil,
+                    slide: reduceMotion ? 0 : 8,
+                ) {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(action.children) { child in
                             NarrativeActionRow(
@@ -417,8 +610,9 @@ private struct NarrativeActionRow: View {
                         }
                     }
                     .padding(.leading, 14)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .padding(.top, 4)
                 }
+                .animation(reduceMotion ? .easeOut(duration: 0.16) : .spring(duration: 0.38, bounce: 0), value: expanded)
             } else if let target = action.delegation {
                 Button {
                     onTapDelegation?(target)

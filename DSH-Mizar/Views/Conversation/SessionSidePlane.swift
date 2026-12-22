@@ -2,9 +2,9 @@
 //  SessionSidePlane.swift
 //  DSH-Mizar
 //
-//  The drawer on the conversation's right, as one plane of three pages.
+//  The drawer on the conversation's right, as one plane of two pages.
 //
-//  The pages -- turns, subagents, session info -- are laid out edge to edge on a
+//  The pages -- turns and session info -- are laid out edge to edge on a
 //  single surface, the way a hand of cards sits on a table. Tapping a segment
 //  of the control above them does not swap content in place; it translates
 //  the whole plane sideways until the asked-for page fills the viewport. The
@@ -33,7 +33,7 @@
 //      hanging off the screen's edge at rest -- and reads as the one not being
 //      looked at from its position alone. There is no dark veil over it: the
 //      veil read as a different surface and made the three tabs feel like
-//      three screens.
+//      two screens.
 //
 //  The plane's offset is the presentation: it is animated with one spring, so
 //  a second tap mid-flight retargets the travel without a jump.
@@ -165,9 +165,9 @@ struct SessionSidePlane: View {
     /// cannot tap a segment. The same pattern as `-mizarTypewriterDemo`.
     private func alignWithDebugLaunchArgument() {
         let arguments = ProcessInfo.processInfo.arguments
-        let page: SidePlanePage? = arguments.contains("-mizarSidePageSubagents")
-            ? .subagents
-            : (arguments.contains("-mizarSidePageSessionInfo") ? .sessionInfo : nil)
+        let page: SidePlanePage? = arguments.contains("-mizarSidePageSessionInfo")
+            ? .sessionInfo
+            : nil
         guard let page, pageWidth > 0, page != selection else { return }
         plane.show(page)
         planeOffset = -CGFloat(page.rawValue) * pageWidth
@@ -186,10 +186,6 @@ struct SessionSidePlane: View {
                 .frame(width: width, height: height, alignment: .top)
                 .allowsHitTesting(selection == .turns)
                 .accessibilityHidden(selection != .turns)
-            SubagentBoard(focused: selection == .subagents)
-                .frame(width: width, height: height, alignment: .top)
-                .allowsHitTesting(selection == .subagents)
-                .accessibilityHidden(selection != .subagents)
             SessionInfoPanel()
                 .frame(width: width, height: height, alignment: .top)
                 .allowsHitTesting(selection == .sessionInfo)
@@ -221,20 +217,15 @@ struct SessionSidePlane: View {
 ///
 /// A view of its own so that the session list and the turn index are read here
 /// rather than in ``SessionSidePlane``'s body: every list read while a turn runs
-/// would otherwise invalidate all three pages, and only these two strings move.
+/// would otherwise invalidate both pages, and only the turns title moves.
 private struct PageSwitcherHost: View {
     @Binding var selection: SidePlanePage
     @Environment(TurnIndex.self) private var index
-    @Environment(AppModel.self) private var model
 
     var body: some View {
         PageSwitcher(
             selection: $selection,
             turnsTitle: String(localized: "Turns \(index.turns.count)", table: SidePlaneTable.name),
-            subagentsTitle: String(
-                localized: "Subagents \(model.subagents(of: index.sessionId).count)",
-                table: SidePlaneTable.name,
-            ),
         )
     }
 }
@@ -256,8 +247,6 @@ private struct PageSwitcher: UIViewRepresentable {
     @Binding var selection: SidePlanePage
     /// The turns segment's title, which carries the live count.
     let turnsTitle: String
-    /// The subagents segment's title, which carries the live count.
-    let subagentsTitle: String
 
     func makeCoordinator() -> Coordinator {
         Coordinator(selection: $selection)
@@ -266,7 +255,6 @@ private struct PageSwitcher: UIViewRepresentable {
     func makeUIView(context: Context) -> UISegmentedControl {
         let control = UISegmentedControl(items: [
             turnsTitle,
-            subagentsTitle,
             String(localized: "Session Info", table: SidePlaneTable.name),
         ])
         // The chosen segment's ground is the accent, and its ink is whatever
@@ -283,15 +271,12 @@ private struct PageSwitcher: UIViewRepresentable {
     }
 
     func updateUIView(_ control: UISegmentedControl, context: Context) {
-        // The counts in the first two titles move without the operator touching
-        // the control. Guarded because `setTitle` relayouts the control even
-        // when the string is the one it already holds, and a running turn polls
-        // a list every few seconds.
+        // The turns count moves without the operator touching the control.
+        // Guarded because `setTitle` relayouts the control even when the
+        // string is the one it already holds, and a running turn polls a
+        // list every few seconds.
         if control.titleForSegment(at: 0) != turnsTitle {
             control.setTitle(turnsTitle, forSegmentAt: 0)
-        }
-        if control.titleForSegment(at: 1) != subagentsTitle {
-            control.setTitle(subagentsTitle, forSegmentAt: 1)
         }
         // The selection can also have moved from outside -- the debug launch
         // argument lands here. Inside the control it is already right where

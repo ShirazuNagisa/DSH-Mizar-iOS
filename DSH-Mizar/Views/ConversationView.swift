@@ -99,6 +99,12 @@ struct ConversationView: View {
     var narrativeOffline = false
     /// Reserved for the remote portal. iOS-B2 installs the navigation.
     var onTapDelegation: ((DelegationTarget) -> Void)? = nil
+    /// The host is compacting this session right now. A live rule is drawn
+    /// at the bottom until the persisted "history compacted" line arrives.
+    var liveCompacting = false
+    /// In-memory model and effort switches, as wire-shaped notice text, so
+    /// engines that do not echo the change still get the rule.
+    var supplementalNotices: [ConversationItem] = []
 
     @State private var loadingOlder = false
     @State private var exhausted = false
@@ -297,6 +303,7 @@ struct ConversationView: View {
                     .id(item.id)
                     .transition(.rise)
                 }
+                streamFooter
             } else {
                 // One list either way, narrowed to the staged turn while a jump
                 // is playing: the same `ForEach` with the same identities, so
@@ -321,6 +328,9 @@ struct ConversationView: View {
                         claimsUnanchoredTail: position == turns.count - 1 && !narrativeTailOwnedByPending,
                         offline: narrativeOffline,
                         onTapDelegation: onTapDelegation,
+                        retireCompacting: position.map {
+                            ConversationNoticeFold.laterTurnSettledCompaction(after: $0, turns: turns)
+                        } ?? false,
                     )
                     // An explicit id, not merely the ForEach identity: the
                     // screen scrolls to turn ids from a lazy stack, and a target
@@ -329,12 +339,29 @@ struct ConversationView: View {
                     .id(turn.id)
                     .transition(.rise)
                 }
+                streamFooter
             }
 
             // Where the view scrolls to on open.
             Color.clear
                 .frame(height: 1)
                 .id(Self.bottomAnchor)
+    }
+
+    /// Live compaction and in-memory model switches that the host has not
+    /// echoed yet. Drawn after the turns so they sit at the tail of the stream.
+    @ViewBuilder private var streamFooter: some View {
+        let history = turns.isEmpty ? items : turns.flatMap(\.orderedItems)
+        let extra = ConversationNoticeFold.supplemental(
+            history: history,
+            supplements: supplementalNotices,
+            liveCompacting: liveCompacting,
+        )
+        ForEach(extra) { item in
+            ConversationRow(item: item)
+                .id(item.id)
+                .transition(.opacity)
+        }
     }
 
     /// The top of the list, where older messages arrive.

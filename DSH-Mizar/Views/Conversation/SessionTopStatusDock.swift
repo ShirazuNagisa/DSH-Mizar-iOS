@@ -21,11 +21,69 @@ enum SessionTopOrbKind: String, CaseIterable, Identifiable, Hashable, Sendable {
     case goal
     case plan
     case git
+    /// Native or remote subagents. Stays after the last one finishes.
+    case subagents
+    /// Background tasks. Stays after the last one finishes.
+    case backgroundTasks
     /// Present only while the open session carries delegation provenance.
     case remoteDelegation
 
     var id: String { rawValue }
     var glassID: String { "session.top.orb.\(rawValue)" }
+}
+
+/// Which orbs and Classic cards exist. A finished census stays: running
+/// counts affect the colour, not whether the orb is there.
+enum SessionTopDockVisibility {
+    static func kinds(
+        interactionsCount: Int,
+        hasGoal: Bool,
+        hasPlan: Bool,
+        hasGit: Bool,
+        subagentsCount: Int,
+        backgroundTasksCount: Int,
+        hasRemote: Bool,
+    ) -> [SessionTopOrbKind] {
+        var kinds: [SessionTopOrbKind] = []
+        if interactionsCount > 0 { kinds.append(.interactions) }
+        if hasGoal { kinds.append(.goal) }
+        if hasPlan { kinds.append(.plan) }
+        if hasGit { kinds.append(.git) }
+        if subagentsCount > 0 { kinds.append(.subagents) }
+        if backgroundTasksCount > 0 { kinds.append(.backgroundTasks) }
+        if hasRemote { kinds.append(.remoteDelegation) }
+        return kinds
+    }
+
+    static func classicCards(
+        hasGoal: Bool,
+        hasPlan: Bool,
+        subagentsCount: Int,
+        backgroundTasksCount: Int,
+        hasRemote: Bool,
+    ) -> [SessionTopCard] {
+        var cards: [SessionTopCard] = []
+        if hasGoal { cards.append(.goal) }
+        if hasPlan { cards.append(.plan) }
+        if subagentsCount > 0 { cards.append(.subagents) }
+        if backgroundTasksCount > 0 { cards.append(.backgroundTasks) }
+        if hasRemote { cards.append(.remoteDelegation) }
+        return cards
+    }
+
+    static func subagentsPeek(running: Int, total: Int) -> String {
+        if running > 0 {
+            return String(format: String(localized: "Subagents · %lld running"), running)
+        }
+        return String(format: String(localized: "Subagents · %lld done"), total)
+    }
+
+    static func backgroundTasksPeek(running: Int, total: Int) -> String {
+        if running > 0 {
+            return String(format: String(localized: "Tasks · %lld running"), running)
+        }
+        return String(format: String(localized: "Tasks · %lld done"), total)
+    }
 }
 
 /// The dock is either collapsed to orbs, peeking one fact as a capsule, or
@@ -629,6 +687,11 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
     var isEditingGoal: Bool = false
     var interactionsCount: Int = 0
     var interactionsSymbol: String = "hand.raised.fill"
+    var subagentsCount: Int = 0
+    var subagentsRunningCount: Int = 0
+    var backgroundTasksCount: Int = 0
+    var backgroundTasksRunningCount: Int = 0
+    var backgroundTasksHasFailure: Bool = false
     var workspaceGit: WorkspaceGitStatus? = nil
     var workspaceGitDetail: WorkspaceGitDetail? = nil
     var workspaceGitDetailLoading: Bool = false
@@ -654,6 +717,8 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
     var onReturnToCaller: () -> Void = {}
     let goalCard: () -> GoalCard
     let planCard: () -> PlanCard
+    var subagentsCard: () -> AnyView = { AnyView(EmptyView()) }
+    var backgroundTasksCard: () -> AnyView = { AnyView(EmptyView()) }
 
     @Namespace private var dockGlass
     @DrawersStill private var drawersStill
@@ -667,6 +732,11 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         isEditingGoal: Bool = false,
         interactionsCount: Int = 0,
         interactionsSymbol: String = "hand.raised.fill",
+        subagentsCount: Int = 0,
+        subagentsRunningCount: Int = 0,
+        backgroundTasksCount: Int = 0,
+        backgroundTasksRunningCount: Int = 0,
+        backgroundTasksHasFailure: Bool = false,
         workspaceGit: WorkspaceGitStatus? = nil,
         workspaceGitDetail: WorkspaceGitDetail? = nil,
         workspaceGitDetailLoading: Bool = false,
@@ -692,12 +762,19 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         onReturnToCaller: @escaping () -> Void = {},
         @ViewBuilder goalCard: @escaping () -> GoalCard,
         @ViewBuilder planCard: @escaping () -> PlanCard,
+        subagentsCard: @escaping () -> AnyView = { AnyView(EmptyView()) },
+        backgroundTasksCard: @escaping () -> AnyView = { AnyView(EmptyView()) },
     ) {
         self.goal = goal
         self.plan = plan
         self.isEditingGoal = isEditingGoal
         self.interactionsCount = interactionsCount
         self.interactionsSymbol = interactionsSymbol
+        self.subagentsCount = subagentsCount
+        self.subagentsRunningCount = subagentsRunningCount
+        self.backgroundTasksCount = backgroundTasksCount
+        self.backgroundTasksRunningCount = backgroundTasksRunningCount
+        self.backgroundTasksHasFailure = backgroundTasksHasFailure
         self.workspaceGit = workspaceGit
         self.workspaceGitDetail = workspaceGitDetail
         self.workspaceGitDetailLoading = workspaceGitDetailLoading
@@ -723,16 +800,20 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         self.onReturnToCaller = onReturnToCaller
         self.goalCard = goalCard
         self.planCard = planCard
+        self.subagentsCard = subagentsCard
+        self.backgroundTasksCard = backgroundTasksCard
     }
 
     private var visibleKinds: [SessionTopOrbKind] {
-        var kinds: [SessionTopOrbKind] = []
-        if interactionsCount > 0 { kinds.append(.interactions) }
-        if goal != nil || isEditingGoal { kinds.append(.goal) }
-        if plan != nil { kinds.append(.plan) }
-        if workspaceGit != nil { kinds.append(.git) }
-        if remoteProvenance != nil { kinds.append(.remoteDelegation) }
-        return kinds
+        SessionTopDockVisibility.kinds(
+            interactionsCount: interactionsCount,
+            hasGoal: goal != nil || isEditingGoal,
+            hasPlan: plan != nil,
+            hasGit: workspaceGit != nil,
+            subagentsCount: subagentsCount,
+            backgroundTasksCount: backgroundTasksCount,
+            hasRemote: remoteProvenance != nil,
+        )
     }
 
     private var effectivePresentation: SessionTopDockPresentation {
@@ -867,9 +948,6 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         _ kind: SessionTopOrbKind,
         isPeeking: Bool,
     ) -> some View {
-        let badge: ((CGFloat) -> AnyView)? = kind == .interactions
-            ? { visual in AnyView(interactionsBadge(visual: visual)) }
-            : nil
         return TopDockMorphPill(
             progress: isPeeking ? 1 : 0,
             isPeeking: isPeeking,
@@ -877,7 +955,7 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
             maxExpandedWidth: maxExpandedPillWidth,
             glassID: kind.glassID,
             glassNamespace: dockGlass,
-            badge: badge,
+            badge: pillBadge(kind),
         ) { visual in
             orbIcon(kind, isPeeking: isPeeking, visual: visual)
         } detail: {
@@ -1001,6 +1079,16 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
             planOrbIcon(visual: visual)
         case .git:
             gitOrbIcon(visual: visual)
+        case .subagents:
+            Image(systemName: "person.2")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(subagentsRunningCount > 0 ? Theme.accentText : Color.secondary)
+                .frame(width: 18, height: 36)
+        case .backgroundTasks:
+            Image(systemName: "terminal")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(backgroundTasksOrbColor)
+                .frame(width: 18, height: 36)
         case .remoteDelegation:
             Image(systemName: "arrow.triangle.branch")
                 .font(.system(size: 13.5, weight: .semibold))
@@ -1091,6 +1179,42 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
             .accessibilityHidden(true)
     }
 
+    /// A running count on a tucked orb. It fades as the peek capsule opens,
+    /// the same way the request badge does, in the accent rather than a warning.
+    private func runningCountBadge(_ count: Int, visual: CGFloat) -> some View {
+        let ornamentOpacity = max(0, 1 - visual * 2.5)
+        let ornamentScale = 1 - 0.35 * min(1, visual * 1.8)
+        return Text(verbatim: "\(min(count, 99))")
+            .font(.caption2.bold().monospacedDigit())
+            .foregroundStyle(Theme.onAccent)
+            .padding(.horizontal, 3)
+            .frame(minWidth: 15, minHeight: 15)
+            .background(Color.accentColor, in: Capsule())
+            .offset(x: 2, y: -3)
+            .scaleEffect(ornamentScale)
+            .opacity(ornamentOpacity)
+            .accessibilityHidden(true)
+    }
+
+    private func pillBadge(_ kind: SessionTopOrbKind) -> ((CGFloat) -> AnyView)? {
+        switch kind {
+        case .interactions:
+            return { visual in AnyView(self.interactionsBadge(visual: visual)) }
+        case .subagents where subagentsRunningCount > 0:
+            return { visual in AnyView(self.runningCountBadge(self.subagentsRunningCount, visual: visual)) }
+        case .backgroundTasks where backgroundTasksRunningCount > 0:
+            return { visual in AnyView(self.runningCountBadge(self.backgroundTasksRunningCount, visual: visual)) }
+        default:
+            return nil
+        }
+    }
+
+    private var backgroundTasksOrbColor: Color {
+        if backgroundTasksRunningCount > 0 { return Theme.accentText }
+        if backgroundTasksHasFailure { return Theme.waiting }
+        return .secondary
+    }
+
     @ViewBuilder
     private func orbDetail(
         _ kind: SessionTopOrbKind,
@@ -1122,9 +1246,52 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
             .lineLimit(1)
         case .git:
             gitOrbDetail
+        case .subagents:
+            censusPeek(
+                full: SessionTopDockVisibility.subagentsPeek(
+                    running: subagentsRunningCount,
+                    total: subagentsCount,
+                ),
+                compact: censusCountLine(running: subagentsRunningCount, total: subagentsCount),
+            )
+        case .backgroundTasks:
+            censusPeek(
+                full: SessionTopDockVisibility.backgroundTasksPeek(
+                    running: backgroundTasksRunningCount,
+                    total: backgroundTasksCount,
+                ),
+                compact: censusCountLine(
+                    running: backgroundTasksRunningCount,
+                    total: backgroundTasksCount,
+                ),
+            )
         case .remoteDelegation:
             remoteOrbDetail
         }
+    }
+
+    /// Full census line when the capsule has room, the count alone when six
+    /// orbs leave only a short run of text. The icon already names the kind.
+    private func censusPeek(full: String, compact: String) -> some View {
+        HStack(spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                Text(full).fixedSize()
+                Text(compact).fixedSize()
+            }
+            Image(systemName: "chevron.down")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.tertiary)
+        }
+        .font(.subheadline.weight(.semibold))
+        .lineLimit(1)
+    }
+
+    /// The count without the kind name. The orb icon already says which census.
+    private func censusCountLine(running: Int, total: Int) -> String {
+        if running > 0 {
+            return String(format: String(localized: "%lld running"), running)
+        }
+        return String(format: String(localized: "%lld done"), total)
     }
 
     @ViewBuilder
@@ -1228,6 +1395,8 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         case .goal: "session.goalChip"
         case .plan: "session.planChip"
         case .git: "session.gitChip"
+        case .subagents: "session.subagentsChip"
+        case .backgroundTasks: "session.backgroundTasksChip"
         case .remoteDelegation: isPeeking ? "session.remoteChip.peek" : "session.remoteChip"
         }
     }
@@ -1254,6 +1423,13 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
             } else {
                 String(localized: "Clean")
             }
+        case .subagents:
+            SessionTopDockVisibility.subagentsPeek(running: subagentsRunningCount, total: subagentsCount)
+        case .backgroundTasks:
+            SessionTopDockVisibility.backgroundTasksPeek(
+                running: backgroundTasksRunningCount,
+                total: backgroundTasksCount,
+            )
         case .remoteDelegation:
             if let remoteProvenance {
                 RemoteDelegationPortal.peekLine(provenance: remoteProvenance)
@@ -1325,6 +1501,8 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
         case .goal: "session.goalChip"
         case .plan: "session.planChip"
         case .git: "session.gitChip"
+        case .subagents: "session.subagentsChip"
+        case .backgroundTasks: "session.backgroundTasksChip"
         case .remoteDelegation: "session.remote.card"
         }
     }
@@ -1337,6 +1515,12 @@ struct SessionTopStatusDock<GoalCard: View, PlanCard: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .plan:
             planCard()
+                .frame(maxWidth: .infinity, alignment: .leading)
+        case .subagents:
+            subagentsCard()
+                .frame(maxWidth: .infinity, alignment: .leading)
+        case .backgroundTasks:
+            backgroundTasksCard()
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .git:
             if let workspaceGit {

@@ -277,11 +277,19 @@ final class ScreenshotTour: XCTestCase {
         shoot("10-session-info", settle: 0.8)
 
         // The turn index, through the control the operator uses.
+        // Two segments: Turns, then Session Info. Subagents left this bar.
         let control = app.descendants(matching: .any)["side.tab.bar"]
-        if control.waitForExistence(timeout: 10) {
-            let turns = control.buttons.element(boundBy: 0)
-            if settled(turns) { turns.tap() }
-        }
+        XCTAssertTrue(control.waitForExistence(timeout: 10), "the drawer's page control never arrived")
+        XCTAssertEqual(
+            control.buttons.count,
+            2,
+            "the side plane is Turns and Session Info. \(control.debugDescription)",
+        )
+        let turns = control.buttons
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Turns"))
+            .firstMatch
+        XCTAssertTrue(settled(turns), "there is no Turns segment")
+        turns.tap()
         // `firstMatch`: the identifier is propagated to the panel's descendants,
         // so the bare query matches more than one element and a gesture needs one.
         let panel = app.descendants(matching: .any)["turnIndex.panel"].firstMatch

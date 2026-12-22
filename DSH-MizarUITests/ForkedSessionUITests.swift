@@ -160,45 +160,37 @@ final class ForkedSessionUITests: XCTestCase {
 
     // MARK: - The subagent census
 
-    /// The drawer's Subagents tab says how many children this session has.
+    /// The top status dock lists the children this session has.
     ///
-    /// The count and the page come from the same session-list filter, so the
-    /// test checks both halves: a tab that says "Subagents 1" over a page that
-    /// lists the child, not a number invented for the control. `/forked?on=1`
-    /// in `setUp` is what puts one delegated child in the list next to the
-    /// forked session, which must not be counted.
+    /// The census left the drawer's middle segment. `/forked?on=1` in `setUp`
+    /// puts one delegated child next to the forked session, and the chip on
+    /// the fixture session is what opens that row. Classic opens the card on
+    /// the first tap. Apple Design peeks on the first and opens on the second.
     func testTheSubagentsTabCountsTheDelegatedChildren() {
         let app = launch(extra: [
             // `first` is the newest row. With the fork fixture on, that is the
             // delegated child, which has no children of its own. The census is
             // about the fixture session those children belong to.
             "-mizarSelectSession", "session-mock-0001",
-            "-mizarOpenTurnIndex",
         ])
+        expect(app.textViews["composer.field"], "the fixture session did not open")
 
-        let control = app.descendants(matching: .any)["side.tab.bar"]
-        XCTAssertTrue(control.waitForExistence(timeout: Self.patience), "the drawer's page control never arrived")
-        let segment = control.buttons
-            .matching(NSPredicate(format: "label BEGINSWITH %@", "Subagents"))
-            .firstMatch
-        XCTAssertTrue(segment.waitForExistence(timeout: Self.patience), "there is no Subagents segment")
+        let chip = app.descendants(matching: .any)["session.subagentsChip"].firstMatch
         XCTAssertTrue(
-            segment.label.contains("1"),
-            "the Subagents segment does not count the fixture's child: \(segment.label)",
+            chip.waitForExistence(timeout: Self.patience),
+            "the subagents chip never arrived. \(app.debugDescription)",
         )
-        // Tap the segment rather than asking the launch argument for the page:
-        // the argument is applied when the plane has a measured width, which is
-        // not guaranteed before the drawer opens. A tap is also the thing the
-        // operator does.
-        segment.tap()
+        chip.tap()
 
-        // The page it opens is the same census: one row, for the child the
-        // fixture delegated. A count with no row under it would be a number
-        // about nothing.
         let child = app.descendants(matching: .any)["subagent.row.mock-subagent-session-0001"]
+        if !child.waitForExistence(timeout: 3) {
+            let peek = app.descendants(matching: .any)["session.subagentsChip"].firstMatch
+            XCTAssertTrue(peek.waitForExistence(timeout: Self.patience), "the subagents peek never arrived")
+            peek.tap()
+        }
         XCTAssertTrue(
             child.waitForExistence(timeout: Self.patience),
-            "the Subagents page did not list the delegated child. \(app.debugDescription)",
+            "the subagents card did not list the delegated child. \(app.debugDescription)",
         )
     }
 

@@ -526,11 +526,45 @@ struct SessionDetailView: View {
     private var topGoal: SessionGoal? { goalPlan.goal(for: sessionId) }
     private var topPlan: SessionPlan? { goalPlan.plan(for: sessionId) }
 
+    /// Native children plus remote hops, one row per session.
+    private var topSubagentEntries: [SessionSubagentEntry] {
+        SessionSubagentEntry.entries(
+            nativeRows: model.subagents(of: sessionId),
+            narrative: model.narrativeState(for: sessionId),
+            snapshots: [:],
+        )
+    }
+
+    private var topBackgroundTasks: [SessionBackgroundTask] {
+        model.backgroundTasks(for: sessionId)
+    }
+
+    private var topSubagentsCount: Int { topSubagentEntries.count }
+
+    private var topSubagentsRunningCount: Int {
+        topSubagentEntries.filter { $0.status == .running }.count
+    }
+
+    /// Live tasks only. A saved transcript does not poll the host for them.
+    private var topBackgroundTasksCount: Int {
+        isHistoricalSession ? 0 : topBackgroundTasks.count
+    }
+
+    private var topBackgroundTasksRunningCount: Int {
+        topBackgroundTasks.filter(\.isRunning).count
+    }
+
+    private var topBackgroundTasksHasFailure: Bool {
+        topBackgroundTasks.contains { $0.status == .failed }
+    }
+
     /// Whether the goal and plan row belongs on this page at all.
     ///
     /// A historical page hides the live facts. A delegated session still shows
     /// the remote capsule, including an archived one, because that capsule is
-    /// the way back. A hop that could not leave this page shows its notice here.
+    /// the way back. Remote subagents stay readable on a saved transcript.
+    /// Background tasks are a live census. A hop that could not leave this
+    /// page shows its notice here.
     private var topRowVisible: Bool {
         let remote = model.narrativeProvenance(for: sessionId) != nil
             || model.delegationNotice != nil
@@ -539,14 +573,16 @@ struct SessionDetailView: View {
                 && (!topDockVisibleKinds.isEmpty || appleTransientNotice != nil || remote)
         }
         if isHistoricalSession {
-            return !composerExpanded && remote
+            return !composerExpanded && (remote || topSubagentsCount > 0)
         }
-        return SessionGoalPlanAvailability.isDesktopAgent(
+        let desktopFacts = SessionGoalPlanAvailability.isDesktopAgent(
             sessionId: sessionId,
             isLocalAgent: model.isLocalAgentMode,
             hasDesktop: model.host?.desktop != nil,
             engineScope: model.engineScope,
-        ) && !composerExpanded && (topGoal != nil || topPlan != nil || remote)
+        ) && (topGoal != nil || topPlan != nil || remote)
+        return !composerExpanded
+            && (desktopFacts || topSubagentsCount > 0 || topBackgroundTasksCount > 0)
     }
 
     // MARK: - Apple Design top status dock state
@@ -580,17 +616,15 @@ struct SessionDetailView: View {
 
     private var topDockVisibleKinds: [SessionTopOrbKind] {
         guard composerStyle == .appleDesign else { return [] }
-        var kinds: [SessionTopOrbKind] = []
-        if !isHistoricalSession {
-            if !sessionPendingInteractionIDs.isEmpty { kinds.append(.interactions) }
-            if topGoal != nil || goalEdit != nil { kinds.append(.goal) }
-            if topPlan != nil { kinds.append(.plan) }
-            if topDockWorkspaceGit != nil { kinds.append(.git) }
-        }
-        if model.narrativeProvenance(for: sessionId) != nil {
-            kinds.append(.remoteDelegation)
-        }
-        return kinds
+        return SessionTopDockVisibility.kinds(
+            interactionsCount: isHistoricalSession ? 0 : sessionPendingInteractionIDs.count,
+            hasGoal: !isHistoricalSession && (topGoal != nil || goalEdit != nil),
+            hasPlan: !isHistoricalSession && topPlan != nil,
+            hasGit: !isHistoricalSession && topDockWorkspaceGit != nil,
+            subagentsCount: topSubagentsCount,
+            backgroundTasksCount: topBackgroundTasksCount,
+            hasRemote: model.narrativeProvenance(for: sessionId) != nil,
+        )
     }
 
     private var appleTransientNotice: SessionTopTransientNotice? {
@@ -656,6 +690,11 @@ struct SessionDetailView: View {
                 onApprovalReceipt: { note in showTopReceipt(note) },
                 remoteProvenance: model.narrativeProvenance(for: sessionId),
                 onReturnToCaller: { returnToCaller() },
+                subagentsCount: topSubagentsCount,
+                subagentsRunningCount: topSubagentsRunningCount,
+                backgroundTasksCount: topBackgroundTasksCount,
+                backgroundTasksRunningCount: topBackgroundTasksRunningCount,
+                backgroundTasksHasFailure: topBackgroundTasksHasFailure,
             ) {
                 if let goal = topGoal {
                     goalCard(goal)
@@ -664,6 +703,18 @@ struct SessionDetailView: View {
                 if let plan = topPlan {
                     SessionPlanCard(plan: plan, onCollapse: { dismissTopDock() })
                 }
+            } subagentsCard: {
+                AnyView(SessionSubagentsCard(
+                    sessionId: sessionId,
+                    narrative: model.narrativeState(for: sessionId),
+                    onOpenDelegation: { openDelegation($0) },
+                    onCollapse: { dismissTopDock() },
+                ))
+            } backgroundTasksCard: {
+                AnyView(SessionBackgroundTasksCard(
+                    tasks: model.backgroundTasks(for: sessionId),
+                    onCollapse: { dismissTopDock() },
+                ))
             }
             .padding(.top, 6)
             .padding(.horizontal, 16)
@@ -674,6 +725,11 @@ struct SessionDetailView: View {
                     plan: isHistoricalSession ? nil : topPlan,
                     openCard: openTopCard,
                     provenance: model.narrativeProvenance(for: sessionId),
+                    subagentsCount: topSubagentsCount,
+                    subagentsRunningCount: topSubagentsRunningCount,
+                    backgroundTasksCount: topBackgroundTasksCount,
+                    backgroundTasksRunningCount: topBackgroundTasksRunningCount,
+                    backgroundTasksHasFailure: topBackgroundTasksHasFailure,
                     onReturnToCaller: { returnToCaller() },
                     onToggle: { toggleTopCard($0) },
                 )
@@ -1031,6 +1087,10 @@ struct SessionDetailView: View {
             if presentation == .expanded(.git) {
                 loadWorkspaceGitDetail(force: true)
             }
+            if presentation == .expanded(.backgroundTasks) {
+                let id = sessionId
+                Task { await model.fetchBackgroundTasks(for: id) }
+            }
             if previous == .expanded(.interactions) {
                 applyRemoteDefaultPeek()
             }
@@ -1151,7 +1211,10 @@ struct SessionDetailView: View {
             // The model's poll found a new session list; the turn rows live here,
             // so the cache is re-read for the running row to become the finished
             // one without a tap.
-            Task { await refreshConversationForRunningPoll() }
+            Task {
+                await refreshConversationForRunningPoll()
+                await model.fetchBackgroundTasks(for: sessionId)
+            }
         }
         .onChange(of: model.runningPollIsActive) { _, active in
             guard !isHistoricalSession, !active else { return }
@@ -1737,6 +1800,8 @@ struct SessionDetailView: View {
             narrativeTailOwnedByPending: !outgoing.isEmpty,
             narrativeOffline: narrativeLinkDown,
             onTapDelegation: { target in openDelegation(target) },
+            liveCompacting: model.isCompacting(sessionId),
+            supplementalNotices: model.supplementalNotices(for: sessionId),
         )
     }
 
@@ -2032,6 +2097,10 @@ struct SessionDetailView: View {
     private func toggleTopCard(_ card: SessionTopCard) {
         goalNotice = nil
         openTopCard = openTopCard == card ? nil : card
+        if openTopCard == .backgroundTasks {
+            let id = sessionId
+            Task { await model.fetchBackgroundTasks(for: id) }
+        }
     }
 
     /// A tap outside the glass, or a second tap on the title, puts the card away.
@@ -2098,6 +2167,14 @@ struct SessionDetailView: View {
             if let plan = topPlan {
                 SessionPlanCard(plan: plan)
             }
+        case .subagents:
+            SessionSubagentsCard(
+                sessionId: sessionId,
+                narrative: model.narrativeState(for: sessionId),
+                onOpenDelegation: { openDelegation($0) },
+            )
+        case .backgroundTasks:
+            SessionBackgroundTasksCard(tasks: model.backgroundTasks(for: sessionId))
         case .remoteDelegation:
             if let provenance = model.narrativeProvenance(for: sessionId) {
                 RemoteDelegationCard(
@@ -4241,6 +4318,7 @@ struct SessionDetailView: View {
         if let frame = await model.fetchGoalPlan(for: sessionId) {
             goalPlan.apply(frame)
         }
+        await model.fetchBackgroundTasks(for: sessionId)
         // History and the settings revision are different reads. "Check again"
         // and a pull to refresh have to ask for the revision, or a session that
         // opened before the computer answered stays on the unknown-support row.
@@ -4335,6 +4413,7 @@ struct SessionDetailView: View {
         if let frame = await model.fetchGoalPlan(for: sessionId) {
             goalPlan.apply(frame)
         }
+        await model.fetchBackgroundTasks(for: sessionId)
         // Only replace what is on screen when there is something to replace it
         // with. A read that failed returns the cache rather than nothing, but a
         // cache can be empty on a first visit -- and assigning that over a

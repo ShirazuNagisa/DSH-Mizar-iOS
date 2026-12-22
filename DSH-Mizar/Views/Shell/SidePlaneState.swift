@@ -2,7 +2,7 @@
 //  SidePlaneState.swift
 //  DSH-Mizar
 //
-//  Which of the drawer's three pages is in front.
+//  Which of the drawer's two pages is in front.
 //
 //  The plane used to own this as its own `@State`, and that was right while the
 //  only way across was the segmented control: nothing outside the plane needed
@@ -17,23 +17,21 @@
 
 import Foundation
 
-/// The three pages, in the order the plane lays them out.
+/// The two pages, in the order the plane lays them out.
 ///
 /// The raw value is the page's index in the plane, which is what the offset is
 /// computed from — so the order here and the order in the `HStack` are the same
 /// fact, and changing one without the other would slide the plane to the wrong
-/// page.
+/// page. Subagents left this plane for the top status row; session info is
+/// index 1 so the travel still matches the segment.
 enum SidePlanePage: Int, CaseIterable, Sendable {
-    case turns
-    case subagents
+    case turns = 0
     /// The conversation's information: environment, context and usage.
     ///
-    /// It used to be `preview`, and the file viewer it drew has moved out of
-    /// the plane entirely: a file now opens in the system's own bottom sheet
-    /// from a tap on the file (see `PreviewSheet`). The *position* is unchanged
-    /// -- still index 2, still the third segment -- because the plane's travel
-    /// is computed from the raw value.
-    case sessionInfo
+    /// It used to be the third segment. The file viewer it once drew has moved
+    /// out of the plane entirely: a file now opens in the system's own bottom
+    /// sheet from a tap on the file (see `PreviewSheet`).
+    case sessionInfo = 1
 }
 
 /// Where the drawer's plane is looking.

@@ -1614,3 +1614,30 @@
 "Remote subagent" = "Remote 子代理";
 "Target host %@ is currently offline" = "目标主机 %@ 当前离线";
 "Showing a saved copy. %@ is offline." = "已打开本地缓存。%@ 当前离线，此会话为只读。";
+
+/* 会话分割线 */
+"Compacting history…" = "正在压缩历史";
+"History compacted" = "历史已压缩";
+"Switched to %@" = "已切换至 %@";
+"Reasoning set to %@" = "思考强度已调至%@";
+"Switched to %@ · %@ reasoning" = "已切换至 %@ · 思考强度%@";
+"Minimal" = "极低";
+"Low" = "低";
+"Medium" = "中";
+"High" = "高";
+"Max" = "极高";
+
+/* 顶部子代理与后台任务 */
+"Subagents" = "子代理";
+"Subagents · %lld running" = "子代理 · %lld 运行中";
+"Subagents · %lld done" = "子代理 · %lld 已完成";
+"Hide subagents" = "收起子代理";
+"Background tasks" = "后台任务";
+"Tasks · %lld running" = "后台任务 · %lld 运行中";
+"Tasks · %lld done" = "后台任务 · %lld 已完成";
+"Hide background tasks" = "收起后台任务";
+"Exit %lld" = "退出码 %lld";
+"Killed" = "已终止";
+"%lld running" = "%lld 运行中";
+"%lld done" = "%lld 已完成";
+"Failed" = "失败";

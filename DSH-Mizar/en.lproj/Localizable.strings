@@ -1612,3 +1612,30 @@
 "Remote subagent" = "Remote subagent";
 "Target host %@ is currently offline" = "Target host %@ is currently offline";
 "Showing a saved copy. %@ is offline." = "Showing a saved copy. %@ is offline.";
+
+/* Conversation rules */
+"Compacting history…" = "Compacting history…";
+"History compacted" = "History compacted";
+"Switched to %@" = "Switched to %@";
+"Reasoning set to %@" = "Reasoning set to %@";
+"Switched to %@ · %@ reasoning" = "Switched to %@ · %@ reasoning";
+"Minimal" = "Minimal";
+"Low" = "Low";
+"Medium" = "Medium";
+"High" = "High";
+"Max" = "Max";
+
+/* Top dock: subagents and background tasks */
+"Subagents" = "Subagents";
+"Subagents · %lld running" = "Subagents · %lld running";
+"Subagents · %lld done" = "Subagents · %lld done";
+"Hide subagents" = "Hide subagents";
+"Background tasks" = "Background tasks";
+"Tasks · %lld running" = "Tasks · %lld running";
+"Tasks · %lld done" = "Tasks · %lld done";
+"Hide background tasks" = "Hide background tasks";
+"Exit %lld" = "Exit %lld";
+"Killed" = "Killed";
+"%lld running" = "%lld running";
+"%lld done" = "%lld done";
+"Failed" = "Failed";

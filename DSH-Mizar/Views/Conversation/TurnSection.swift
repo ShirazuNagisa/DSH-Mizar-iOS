@@ -58,6 +58,9 @@ struct TurnSection: View {
     var offline = false
     /// Reserved for the remote portal. iOS-B2 installs the navigation.
     var onTapDelegation: ((DelegationTarget) -> Void)? = nil
+    /// A later turn already finished or cancelled compaction, so this turn's
+    /// leftover in-flight line must not stay on the history.
+    var retireCompacting = false
 
     @State private var realizationSequence = 0
     @Environment(TurnIndex.self) private var index
@@ -151,7 +154,12 @@ struct TurnSection: View {
     }
 
     private var layout: [LayoutRow] {
-        let items = ConversationNoticeFold.fold(turn.orderedItems)
+        let items = ConversationNoticeFold.fold(
+            ConversationNoticeFold.retiringCompacting(
+                turn.orderedItems,
+                becauseLaterSettled: retireCompacting,
+            ),
+        )
         let userIndexes = items.indices.filter { isUser(items[$0]) }
         let lastUser = userIndexes.last
         var rendered = Set<String>()
