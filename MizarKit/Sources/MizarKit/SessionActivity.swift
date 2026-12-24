@@ -221,10 +221,10 @@ public extension MizarConnection {
         turn: Int? = nil,
     ) async throws -> SessionActivityResult {
         var fields: [String: JSONValue] = ["sessionId": .string(sessionId)]
-        if let maxEntries { fields["maxEntries"] = .number(Double(maxEntries)) }
+        if let maxEntries { fields["maxEntries"] = .integer(Int64(maxEntries)) }
         if let beforeSeq {
-            fields["beforeSeq"] = .number(Double(beforeSeq))
-            if let turn { fields["turn"] = .number(Double(turn)) }
+            fields["beforeSeq"] = .integer(Int64(beforeSeq))
+            if let turn { fields["turn"] = .integer(Int64(turn)) }
         }
         return try await call("session.activity", payload: .object(fields), as: SessionActivityResult.self)
     }

@@ -727,6 +727,7 @@ private extension CachedConversation {
             contentRevision: contentRevision,
             narratives: narratives,
             provenance: provenance,
+            seqPrecisionFixed: seqPrecisionFixed,
         )
     }
 }

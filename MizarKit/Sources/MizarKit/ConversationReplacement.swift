@@ -418,6 +418,7 @@ public enum ConversationReplacementCommit {
             contentRevision: contentRevision,
             narratives: current?.narratives,
             provenance: current?.provenance,
+            seqPrecisionFixed: current?.seqPrecisionFixed,
         )
     }
 
@@ -455,6 +456,7 @@ public enum ConversationReplacementCommit {
             contentRevision: contentRevision,
             narratives: current?.narratives,
             provenance: current?.provenance,
+            seqPrecisionFixed: current?.seqPrecisionFixed,
         )
     }
 

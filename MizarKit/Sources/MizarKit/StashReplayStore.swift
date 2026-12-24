@@ -323,6 +323,7 @@ public enum StashIngest {
                     contentRevision: cached?.contentRevision,
                     narratives: cached?.narratives,
                     provenance: cached?.provenance,
+                    seqPrecisionFixed: cached?.seqPrecisionFixed,
                 )
             }
         }

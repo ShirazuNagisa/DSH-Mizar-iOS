@@ -341,6 +341,11 @@ struct SessionDetailView: View {
     /// question two of them can answer "no" to before either starts. Whoever
     /// increments first owns the socket; everyone else waits for zero.
     @State private var conversationLoads = 0
+    /// A live push arrived while a conversation read was already in flight.
+    /// Released with the lock, then the page is read once more.
+    @State private var pendingLiveRefresh = false
+    /// Debounces a burst of `session.changed` and narrative pushes into one read.
+    @State private var liveRefreshTask: Task<Void, Never>?
     /// The turn the conversation has been reduced to, for the length of a long
     /// jump. See ``jump(to:proxy:)``.
     @State private var stagedTurn: String?
@@ -1058,6 +1063,11 @@ struct SessionDetailView: View {
             openTopCard = nil
             goalEdit = nil
             topDockDismissTask?.cancel()
+            // The 140 ms live refresh belongs to the session that was open.
+            // Left running, it writes that session's page into the next one.
+            liveRefreshTask?.cancel()
+            liveRefreshTask = nil
+            pendingLiveRefresh = false
             remoteAutoPeekKey = nil
             setTopDockPresentation(.collapsed, animated: false)
             applyRemoteDefaultPeek()
@@ -1205,6 +1215,15 @@ struct SessionDetailView: View {
             guard let completion, completion != previous else { return }
             let started = conversationSnapshot
             Task { await applyCompletedContentRevision(completion, since: started) }
+        }
+        .onChange(of: model.sessionLiveRefreshVersion[sessionId] ?? 0) { _, version in
+            guard version > 0, !isHistoricalSession else { return }
+            liveRefreshTask?.cancel()
+            liveRefreshTask = Task {
+                try? await Task.sleep(for: .milliseconds(140))
+                guard !Task.isCancelled else { return }
+                await refreshConversationForLiveEvent()
+            }
         }
         .onChange(of: model.runningPollTicks) { _, _ in
             guard !isHistoricalSession else { return }
@@ -4009,7 +4028,7 @@ struct SessionDetailView: View {
             // conversation the operator is reading is the same erasure this
             // screen just stopped doing to its figures.
             let synced = await model.syncConversation(for: sessionId)
-            conversationLoads -= 1
+            releaseConversationRead()
             let cached = await model.cachedConversation(for: sessionId)
             withMizarAnimation(.mizarSmooth) {
                 if !synced.items.isEmpty {
@@ -4072,7 +4091,7 @@ struct SessionDetailView: View {
               !shell.isSettling,
               claimConversationReadIfIdle()
         else { return }
-        defer { conversationLoads -= 1 }
+        defer { releaseConversationRead() }
         let generation = shell.perf.generation
         let waitSpan = shell.perf.begin("drawer.running.wait")
         // Through the cache, like every other read of this conversation: the
@@ -4169,6 +4188,48 @@ struct SessionDetailView: View {
         guard conversationLoads == 0 else { return false }
         conversationLoads += 1
         return true
+    }
+
+    /// Drop one conversation read and, if a live push was waiting, read again.
+    private func releaseConversationRead() {
+        conversationLoads -= 1
+        guard conversationLoads == 0, pendingLiveRefresh else { return }
+        pendingLiveRefresh = false
+        Task { await refreshConversationForLiveEvent() }
+    }
+
+    /// Pull messages, turns, stats and background tasks after a desktop push.
+    ///
+    /// A read already in flight is not dropped. It is marked, and this runs
+    /// again when that read releases the lock, so a one-second turn still lands.
+    private func refreshConversationForLiveEvent() async {
+        guard scenePhase == .active,
+              !isHistoricalSession,
+              model.selectedSessionId == sessionId,
+              !shell.isDragging,
+              !shell.isSettling
+        else { return }
+        guard claimConversationReadIfIdle() else {
+            pendingLiveRefresh = true
+            return
+        }
+        defer { releaseConversationRead() }
+        let synced = await model.syncConversation(for: sessionId)
+        let cached = await model.cachedConversation(for: sessionId)
+        withMizarAnimation(.mizarSmooth) {
+            if !synced.items.isEmpty {
+                items = synced.items
+                conversationSessionId = sessionId
+            }
+            if let cached {
+                show(turns: cached.turns ?? [])
+            }
+        }
+        if let frame = synced.stats {
+            stats = frame
+            statsSessionId = sessionId
+        }
+        await model.fetchBackgroundTasks(for: sessionId)
     }
 
     /// Take the conversation read lock, waiting for whoever holds it.
@@ -4356,7 +4417,7 @@ struct SessionDetailView: View {
         // screen before either of them starts. `false` is the screen being torn
         // down, and a `defer` below is only installed once the lock is held.
         guard await takeConversationReadLock() else { return false }
-        defer { conversationLoads -= 1 }
+        defer { releaseConversationRead() }
         loading = true
         loadingConversation = true
         // The phone's own copy first. It is instant, it is there when the
@@ -4483,7 +4544,7 @@ struct SessionDetailView: View {
     /// Load the page and figures a historical row already stores on this phone.
     private func loadHistoricalCache() async {
         guard await takeConversationReadLock() else { return }
-        defer { conversationLoads -= 1 }
+        defer { releaseConversationRead() }
         loading = true
         loadingConversation = true
         if let cached = await model.cachedConversation(for: sessionId) {

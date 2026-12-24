@@ -145,6 +145,9 @@ struct MarkdownBlocksView: View {
     /// transcript row from observing the whole `AppSettings` object.
     @AppStorage(MizarSettings.readingScaleKey) private var readingScaleRaw = ReadingTextScale.standard.rawValue
     @AppStorage(MizarSettings.wrapCodeBlocksKey) private var wrapCodeBlocks = false
+    /// The column of text this message is laid out in. Tables fit 2–3 columns
+    /// into it instead of scrolling a 220pt column off the right edge.
+    @State private var tableViewportWidth: CGFloat?
 
     private var readingScale: CGFloat {
         CGFloat((ReadingTextScale(rawValue: readingScaleRaw) ?? .standard).scaleFactor)
@@ -550,16 +553,31 @@ struct MarkdownBlocksView: View {
     /// grid measures its own columns and gives each a definite width, so a cell
     /// that does not fit wraps and its row grows.
     private func tableView(_ table: MarkdownTable) -> some View {
-        ScrollView(.horizontal) {
-            MarkdownTableGrid(table: table)
+        let width = tableViewportWidth
+        let grid = MarkdownTableGrid(table: table, availableWidth: width)
+        return Group {
+            if MarkdownTableGrid.fits(table, availableWidth: width) {
+                grid
+            } else {
+                ScrollView(.horizontal) {
+                    grid
+                }
+                .scrollIndicators(.automatic)
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            }
         }
-        .scrollIndicators(.automatic)
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .frame(maxWidth: .infinity, alignment: .leading)
         // Same reason as the code block: a horizontal scroll view left to
         // itself takes the height it is offered, which in a conversation row is
-        // the rest of the screen.
+        // the rest of the screen. Measuring here, not with a `GeometryReader`,
+        // keeps that height.
         .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { next in
+            guard next > 0, tableViewportWidth != next else { return }
+            tableViewportWidth = next
+        }
     }
 }
 
@@ -836,15 +854,23 @@ private enum CodeHighlightMemo {
 /// this is the largest piece of the table that can be pinned as a reference.
 struct MarkdownTableGrid: View {
     let table: MarkdownTable
+    /// The text column this table may occupy. `nil` keeps the standalone
+    /// measurement used by snapshots and any caller that does not know a width.
+    var availableWidth: CGFloat? = nil
 
     /// The band a column may occupy. The same numbers the old flexible frame
     /// used, so a short table does not change size.
     private static let minWidth: CGFloat = 84
     private static let maxWidth: CGFloat = 220
+    /// Horizontal padding on each cell. The viewport budget subtracts it.
+    private static let horizontalPadding: CGFloat = 20
+    /// The narrowest text width a fitted column may keep. Below this, a wide
+    /// table scrolls instead of crushing every column.
+    private static let minFitWidth: CGFloat = 72
 
     var body: some View {
-        let widths = Self.columnWidths(for: table)
-        Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+        let widths = Self.columnWidths(for: table, availableWidth: availableWidth)
+        Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
             GridRow {
                 ForEach(table.header.indices, id: \.self) { column in
                     tableCell(
@@ -870,6 +896,10 @@ struct MarkdownTableGrid: View {
                 }
             }
         }
+        // A parent that offers leftover height (the snapshot frame, a row)
+        // must not stretch the table. Rows stay as tall as their text; a
+        // short cell still fills its own row via the flexible frame above.
+        .fixedSize(horizontal: false, vertical: true)
         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
@@ -879,6 +909,22 @@ struct MarkdownTableGrid: View {
 
     // MARK: - Measuring
 
+    /// Whether the table can sit in `availableWidth` without a horizontal scroller.
+    ///
+    /// `nil` has not been measured yet, so the scroller stays until the column
+    /// reports a width. One or two or three columns that fit at 72pt each do.
+    /// Four or more that cannot are left to scroll at their natural widths.
+    static func fits(_ table: MarkdownTable, availableWidth: CGFloat?) -> Bool {
+        guard let availableWidth, availableWidth > 0 else { return false }
+        let natural = columnWidths(for: table)
+        guard natural.count >= 2 else { return true }
+        let padding = horizontalPadding * CGFloat(natural.count)
+        let naturalTotal = natural.reduce(0, +) + padding
+        if naturalTotal <= availableWidth { return true }
+        let minimumTotal = (minFitWidth + horizontalPadding) * CGFloat(natural.count)
+        return minimumTotal <= availableWidth
+    }
+
     /// How wide each column is, from the widest thing it has to hold.
     ///
     /// Measured with the same text style the cells are drawn in, so Dynamic
@@ -887,9 +933,38 @@ struct MarkdownTableGrid: View {
     /// parse the cells draw; bold runs measure a hair narrow, which only wraps
     /// a line earlier and never truncates one.
     ///
-    /// - Parameter table: the table.
-    /// - Returns: one width per column, in the 84...220 band.
-    static func columnWidths(for table: MarkdownTable) -> [CGFloat] {
+    /// When `availableWidth` is set and the natural 84...220 columns would run
+    /// past it, but every column can still keep 72pt, the spare width is split
+    /// by the unclamped content width. The long column keeps the larger share
+    /// and the total, padding included, is the viewport.
+    ///
+    /// - Parameters:
+    ///   - table: the table.
+    ///   - availableWidth: the text column, or `nil` to keep the 84...220 band.
+    /// - Returns: one width per column.
+    static func columnWidths(for table: MarkdownTable, availableWidth: CGFloat? = nil) -> [CGFloat] {
+        let natural = naturalColumnWidths(for: table)
+        guard let availableWidth, availableWidth > 0, natural.count >= 2 else { return natural }
+        let padding = horizontalPadding * CGFloat(natural.count)
+        let naturalTotal = natural.reduce(0, +) + padding
+        guard naturalTotal > availableWidth else { return natural }
+        let minimumTotal = (minFitWidth + horizontalPadding) * CGFloat(natural.count)
+        guard minimumTotal <= availableWidth else { return natural }
+        return distribute(
+            contentColumnWidths(for: table),
+            budget: availableWidth - padding,
+            minimum: minFitWidth,
+        )
+    }
+
+    private static func naturalColumnWidths(for table: MarkdownTable) -> [CGFloat] {
+        contentColumnWidths(for: table).map { widest in
+            min(max(widest, minWidth), maxWidth)
+        }
+    }
+
+    /// Unclamped content width of each column, used as the fit ratio.
+    private static func contentColumnWidths(for table: MarkdownTable) -> [CGFloat] {
         let body = UIFont.preferredFont(forTextStyle: .callout)
         let header = UIFont.systemFont(ofSize: body.pointSize, weight: .semibold)
         return table.header.indices.map { column in
@@ -897,8 +972,50 @@ struct MarkdownTableGrid: View {
             for row in table.rows where column < row.count {
                 widest = max(widest, measuredWidth(of: row[column], font: body))
             }
-            return min(max((widest + 2).rounded(.up), minWidth), maxWidth)
+            return max((widest + 2).rounded(.up), 1)
         }
+    }
+
+    /// Split `budget` by content width, keeping every column at least `minimum`,
+    /// and put the leftover point on the widest column so the sum is exact.
+    private static func distribute(
+        _ measured: [CGFloat],
+        budget: CGFloat,
+        minimum: CGFloat,
+    ) -> [CGFloat] {
+        let count = measured.count
+        guard count > 0 else { return [] }
+        let sum = measured.reduce(0, +)
+        var widths = measured.map { value in
+            sum > 0 ? (value / sum) * budget : budget / CGFloat(count)
+        }
+        for _ in 0..<4 {
+            var deficit: CGFloat = 0
+            var flexible: [Int] = []
+            for index in widths.indices {
+                if widths[index] < minimum {
+                    deficit += minimum - widths[index]
+                    widths[index] = minimum
+                } else if widths[index] > minimum + 0.5 {
+                    flexible.append(index)
+                }
+            }
+            guard deficit > 0.5, !flexible.isEmpty else { break }
+            let flexSum = flexible.reduce(CGFloat(0)) { $0 + widths[$1] }
+            let room = flexSum - CGFloat(flexible.count) * minimum
+            guard room > deficit, flexSum > 0 else {
+                for index in flexible { widths[index] = minimum }
+                break
+            }
+            for index in flexible {
+                widths[index] -= (widths[index] / flexSum) * deficit
+            }
+        }
+        let delta = budget - widths.reduce(0, +)
+        if let widest = widths.indices.max(by: { widths[$0] < widths[$1] }) {
+            widths[widest] += delta
+        }
+        return widths
     }
 
     private static func measuredWidth(of markdown: String, font: UIFont) -> CGFloat {
@@ -922,9 +1039,15 @@ struct MarkdownTableGrid: View {
             .equatable()
             .font(isHeader ? .callout.weight(.semibold) : .callout)
             .multilineTextAlignment(alignment.tableTextAlignment)
-            .frame(width: width, alignment: alignment.tableAlignment)
+            .frame(width: width, alignment: alignment.tableTopAlignment)
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
+            // The text's own height is what sizes the row. The flexible frame
+            // only accepts the height the row already chose, so a short
+            // neighbour's fill and bottom rule meet the tall cell, and the
+            // words stay at the top. Marking the cell unsized on the vertical
+            // axis drops that text height and the row collapses to one line.
+            .frame(maxHeight: .infinity, alignment: alignment.tableTopAlignment)
             .background(fill)
             // Row and column lines, drawn inside the cell so the grid needs no
             // divider rows of its own.
@@ -1003,11 +1126,11 @@ struct InlineMarkdownText: View, Equatable {
 }
 
 private extension MarkdownTableAlignment {
-    var tableAlignment: Alignment {
+    var tableTopAlignment: Alignment {
         switch self {
-        case .leading: .leading
-        case .center: .center
-        case .trailing: .trailing
+        case .leading: .topLeading
+        case .center: .top
+        case .trailing: .topTrailing
         }
     }
 

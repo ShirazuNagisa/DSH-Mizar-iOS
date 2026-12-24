@@ -99,6 +99,21 @@ public struct CachedConversation: Codable, Sendable, Equatable {
     /// Lineage, when this session is a delegated sub-agent.
     public let provenance: DelegationProvenance?
 
+    /// Whether `deliveredSeq` was written by a decoder that keeps integers
+    /// above `2^53`. `nil` is a cache from before that fix. Optional so those
+    /// files still open.
+    public let seqPrecisionFixed: Bool?
+
+    /// `2^53`. Every integer above this is not an exact `Double`.
+    public static let seqPrecisionLimit = 9_007_199_254_740_992
+
+    /// The stored watermark was rounded through `Double` and must be re-read
+    /// in full once. A flag of `true`, or any ordinary small `seq`, is left alone.
+    public var needsSeqPrecisionRepair: Bool {
+        guard let deliveredSeq, deliveredSeq > Self.seqPrecisionLimit else { return false }
+        return seqPrecisionFixed != true
+    }
+
     public init(
         sessionId: String,
         items: [ConversationItem],
@@ -114,6 +129,7 @@ public struct CachedConversation: Codable, Sendable, Equatable {
         contentRevision: String? = nil,
         narratives: [TurnNarrativeSegment]? = nil,
         provenance: DelegationProvenance? = nil,
+        seqPrecisionFixed: Bool? = nil,
     ) {
         self.turns = turns
         self.oldestSeq = oldestSeq
@@ -124,6 +140,7 @@ public struct CachedConversation: Codable, Sendable, Equatable {
         self.contentRevision = contentRevision
         self.narratives = narratives
         self.provenance = provenance
+        self.seqPrecisionFixed = seqPrecisionFixed
         self.sessionId = sessionId
         self.items = items
         self.throughSeq = throughSeq
@@ -155,6 +172,7 @@ extension CachedConversation {
             contentRevision: contentRevision,
             narratives: narratives,
             provenance: provenance,
+            seqPrecisionFixed: seqPrecisionFixed,
         )
     }
 
@@ -178,6 +196,7 @@ extension CachedConversation {
             contentRevision: contentRevision,
             narratives: segments ?? narratives,
             provenance: provenance ?? self.provenance,
+            seqPrecisionFixed: seqPrecisionFixed,
         )
     }
 }

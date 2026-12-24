@@ -1916,6 +1916,25 @@ final class AppModel {
     @ObservationIgnored private var eventListenerStartingFor: MizarConnection?
     /// One coalesced session-catalog refresh for a burst of `session.changed`.
     private var sessionChangedRefresh: Task<Void, Never>?
+    /// A `session.changed` arrived while the catalog refresh was cooling down.
+    /// The cooldown used to return and drop it. This asks for one more refresh
+    /// when the cooldown ends.
+    private(set) var sessionChangedPending = false
+    /// How many times the coalesced refresh task actually called `refreshSessions`.
+    /// Tests wait on the task and read this; a wall-clock deadline is not a signal.
+    private(set) var sessionChangedRefreshCount = 0
+    /// How long a burst of catalog events waits before one `refreshSessions`.
+    /// Tests shorten it. The screen waits 200 ms.
+    var sessionChangedCoalesceDelay: Duration = .milliseconds(200)
+    /// How long the catalog slot stays taken after a refresh, so a host that
+    /// emits one event per session cannot restart the read every 200 ms.
+    /// A live session signal does not wait on this. Tests shorten it.
+    var sessionChangedCooldown: Duration = .seconds(2)
+    /// Bumped when the open conversation should pull messages now.
+    ///
+    /// Reassigned as a whole so `@Observable` sees the write. A subscript
+    /// mutation of the stored dictionary does not.
+    private(set) var sessionLiveRefreshVersion: [String: Int] = [:]
     /// The resident task that asks the local network whether the computer is on
     /// it. See ``lanWatchTick()``.
     ///
@@ -5623,7 +5642,7 @@ final class AppModel {
                     continue
                 }
                 if name == "session.changed" {
-                    await self.handleSessionChanged()
+                    await self.handleSessionChanged(data)
                     continue
                 }
                 if name == "engine_status" {
@@ -5747,19 +5766,74 @@ final class AppModel {
     /// Coalesced: a desktop turn emits several summary updates, and each one is
     /// not worth a session.list/workspace.list pair. A short delay makes the
     /// burst one read while keeping a newly started session visibly immediate.
-    private func handleSessionChanged() async {
-        guard appIsActive, sessionChangedRefresh == nil else { return }
+    ///
+    /// The open conversation does not wait for that delay. `data` carries
+    /// `sessionId` and `running`; the version for that session moves before
+    /// the catalog read, and an event that lands during the cooldown is kept
+    /// and run once the cooldown ends.
+    func handleSessionChanged(_ data: JSONValue = .object([:])) async {
+        noteSessionLiveChange(data)
+        guard appIsActive else { return }
+        if sessionChangedRefresh != nil {
+            sessionChangedPending = true
+            return
+        }
+        sessionChangedPending = false
+        let coalesce = sessionChangedCoalesceDelay
+        let cooldown = sessionChangedCooldown
         sessionChangedRefresh = Task { [weak self] in
-            defer { self?.sessionChangedRefresh = nil }
-            try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled, let self, self.appIsActive else { return }
+            try? await Task.sleep(for: coalesce)
+            guard !Task.isCancelled, let self, self.appIsActive else {
+                self?.sessionChangedRefresh = nil
+                return
+            }
+            self.sessionChangedRefreshCount += 1
             await self.refreshSessions(reconnectingIfNeeded: false)
             // The host emits one summary event per session when its catalog is
             // refreshed, which can be hundreds in a row. Hold the coalescing
             // slot briefly after the read so a new-session event cannot turn
             // that burst into a full session/workspace write every 200 ms.
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: cooldown)
+            guard !Task.isCancelled else {
+                self.sessionChangedRefresh = nil
+                return
+            }
+            let followUp = self.sessionChangedPending && self.appIsActive
+            self.sessionChangedRefresh = nil
+            if followUp {
+                self.sessionChangedPending = false
+                await self.handleSessionChanged(.object([:]))
+            }
         }
+    }
+
+    /// Wait until the coalesced catalog refresh, including one cooldown follow-up, has finished.
+    func waitForSessionChangedRefresh() async {
+        while let task = sessionChangedRefresh {
+            await task.value
+        }
+    }
+
+    /// Tell the open conversation, and the in-memory row, about one `session.changed`.
+    private func noteSessionLiveChange(_ data: JSONValue) {
+        let removed = data["removed"]?.boolValue ?? false
+        guard let sessionId = data["sessionId"]?.stringValue, !sessionId.isEmpty, !removed else { return }
+        bumpSessionLiveRefresh(sessionId)
+        guard let running = data["running"]?.boolValue,
+              let index = hostSessions.firstIndex(where: { $0.sessionId == sessionId }),
+              hostSessions[index].running != running
+        else { return }
+        var rows = hostSessions
+        rows[index] = rows[index].settingRunning(running)
+        replaceHostSessions(rows)
+    }
+
+    /// Move the live-refresh generation for one session.
+    private func bumpSessionLiveRefresh(_ sessionId: String) {
+        guard !sessionId.isEmpty else { return }
+        var versions = sessionLiveRefreshVersion
+        versions[sessionId, default: 0] &+= 1
+        sessionLiveRefreshVersion = versions
     }
 
     private func noteHostEvent(_ name: String) {
@@ -7771,7 +7845,7 @@ final class AppModel {
         let hostId = host?.hostId
         let payload = JSONValue.object([
             "sessionId": .string(sessionId),
-            "atSeq": .number(Double(atSeq)),
+            "atSeq": .integer(Int64(atSeq)),
         ])
         struct ForkResult: Decodable, Sendable { let sessionId: String }
         let result = try await loggedCall("session.fork", payload: payload, on: connection, as: ForkResult.self)
@@ -10657,6 +10731,7 @@ final class AppModel {
             contentRevision: known.contentRevision,
             narratives: NarrativeFlow.union(known.narratives, page.narratives),
             provenance: page.provenance ?? known.provenance,
+            seqPrecisionFixed: known.seqPrecisionFixed,
         )
     }
 
@@ -11121,9 +11196,7 @@ final class AppModel {
     /// - Parameter known: the cached conversation, when one is stored.
     /// - Returns: the cursor to send.
     private static func nextCursor(for known: CachedConversation?) -> SessionMessagesCursor {
-        if let held = known?.deliveredSeq { return .after(held) }
-        if known == nil { return .empty }
-        return .unstated
+        .resolving(known)
     }
 
     /// Sync every session's history to this phone.
@@ -11378,6 +11451,7 @@ final class AppModel {
                 contentRevision: base.contentRevision,
                 narratives: base.narratives,
                 provenance: base.provenance,
+                seqPrecisionFixed: base.seqPrecisionFixed,
             )
         }
         return historyValidity?() ?? true
@@ -11516,40 +11590,57 @@ final class AppModel {
                     admission.refuse()
                     return cached
                 }
+                // A Double-rounded OpenCode watermark cannot be merged: the old
+                // ids never collide with the exact ones, so both copies would
+                // stay, and `max` would keep the rounded position that skips
+                // the real records. Replace the page once, then mark it fixed.
+                let repairing = cached?.needsSeqPrecisionRepair == true && !fresh.isEmpty
+                let preserveEcho = verdict == .unknown && !repairing
+                let markFixed = !result.records.isEmpty
+                    && (repairing || cached?.needsSeqPrecisionRepair != true)
                 return CachedConversation(
                     sessionId: sessionId,
                     // A nil echo that can only prove it is a copy of the
                     // revision stored now adds item ids the phone lacks; it
                     // never rewrites a same-id value.
-                    items: verdict == .unknown
-                        ? Self.mergingUnknownEcho(cached: cached?.items ?? [], fresh: fresh)
-                        : mergeConversations(cached: cached?.items ?? [], fresh: fresh),
+                    items: repairing
+                        ? fresh
+                        : (preserveEcho
+                            ? Self.mergingUnknownEcho(cached: cached?.items ?? [], fresh: fresh)
+                            : mergeConversations(cached: cached?.items ?? [], fresh: fresh)),
                     throughSeq: result.asOfSeq,
                     // A delta read does not get to say whether older history
                     // exists: it asked for new records, and the host answers
                     // `false` for a delta by design. Keeping the cached flag is
                     // what stops one incremental sync from clearing a backfill
                     // that has not finished, or from starting one that has.
-                    hasMore: isDelta ? (cached?.hasMore ?? false) : result.hasMore,
+                    hasMore: repairing
+                        ? result.hasMore
+                        : (isDelta ? (cached?.hasMore ?? false) : result.hasMore),
                     // Grouped on the fresh page and kept beside it, because a
                     // page is where the turn boundaries are -- they are in the
                     // records, and the merged item list has already lost which
                     // step belonged to what. An unknown echo preserves same-id
                     // prompt and step values in the turns the screen draws too.
-                    turns: verdict == .unknown
-                        ? mergeTurns(
-                            cached: cached?.turns ?? [],
-                            fresh: freshTurns,
-                            preservingKnownItems: true,
-                        )
-                        : mergeTurns(cached: cached?.turns ?? [], fresh: freshTurns),
+                    turns: repairing
+                        ? freshTurns
+                        : (preserveEcho
+                            ? mergeTurns(
+                                cached: cached?.turns ?? [],
+                                fresh: freshTurns,
+                                preservingKnownItems: true,
+                            )
+                            : mergeTurns(cached: cached?.turns ?? [], fresh: freshTurns)),
                     // The older of the two: this page may not reach as far back as
                     // what is already stored, and paging from the wrong end would
-                    // re-fetch what is already here.
-                    oldestSeq: [cached?.oldestSeq, older].compactMap { $0 }.min(),
-                    historyCursor: [cached?.historyCursor, result.oldestRawSeq]
-                        .compactMap { $0 }
-                        .min(),
+                    // re-fetch what is already here. A precision repair drops the
+                    // rounded cursor and starts from the page that just arrived.
+                    oldestSeq: repairing
+                        ? older
+                        : [cached?.oldestSeq, older].compactMap { $0 }.min(),
+                    historyCursor: repairing
+                        ? result.oldestRawSeq
+                        : [cached?.historyCursor, result.oldestRawSeq].compactMap { $0 }.min(),
                     // The page's context figure, folded into the frame the
                     // composer draws from: every refresh carries one, so the
                     // occupancy ring moves with the turn instead of waiting for
@@ -11559,15 +11650,18 @@ final class AppModel {
                     // Advanced, never replaced: the page starts at a position
                     // newer than what is stored, and the highest position this
                     // phone has seen is the only thing it may claim next time.
-                    deliveredSeq: [cached?.deliveredSeq, result.newestDeliveredSeq]
-                        .compactMap { $0 }
-                        .max(),
+                    // The repair must not keep a rounded watermark that is
+                    // numerically above every exact seq in the page.
+                    deliveredSeq: repairing
+                        ? result.newestDeliveredSeq
+                        : [cached?.deliveredSeq, result.newestDeliveredSeq].compactMap { $0 }.max(),
                     // Carried, never written from this page: an ordinary or
                     // stale delta cannot prove a revision. Only the staged
                     // verified commit may advance it.
                     contentRevision: cached?.contentRevision,
                     narratives: NarrativeFlow.union(cached?.narratives, result.narratives),
                     provenance: result.provenance ?? cached?.provenance,
+                    seqPrecisionFixed: markFixed ? true : cached?.seqPrecisionFixed,
                 )
             }
             guard historyValidity?() ?? true else { throw CancellationError() }
@@ -11884,6 +11978,7 @@ final class AppModel {
                 contentRevision: known?.contentRevision,
                 narratives: known?.narratives,
                 provenance: known?.provenance,
+                seqPrecisionFixed: known?.seqPrecisionFixed,
             )
         }
     }
@@ -12035,6 +12130,7 @@ final class AppModel {
                 contentRevision: existing?.contentRevision,
                 narratives: existing?.narratives,
                 provenance: existing?.provenance,
+                seqPrecisionFixed: existing?.seqPrecisionFixed,
             )
         }
         if let scope = sessionSettingsScope(for: sessionId) {
@@ -12159,7 +12255,7 @@ final class AppModel {
             "maxMessages": .number(Double(maxMessages)),
         ]
         if let parentSessionId { fields["parentSessionId"] = .string(parentSessionId) }
-        if let beforeSeq { fields["beforeSeq"] = .number(Double(beforeSeq)) }
+        if let beforeSeq { fields["beforeSeq"] = .integer(Int64(beforeSeq)) }
         // `.unstated` leaves the key out on purpose: the host may then answer
         // from what it has already delivered to this device.
         if let cursor = afterSeq.fieldValue { fields["afterSeq"] = cursor }
@@ -14450,24 +14546,38 @@ final class AppModel {
         let sessionId = Self.narrativeSessionId(event)
         guard !sessionId.isEmpty else { return }
         var state = narrativeStates[sessionId] ?? NarrativeState(sessionId: sessionId)
+        var refreshConversation = false
         switch event {
         case .update(let update):
-            let known = state.segments.contains { $0.segmentId == update.segment.segmentId }
+            let previous = state.segments.first { $0.segmentId == update.segment.segmentId }
+            let revisionOK = update.revision >= state.revision
             let reduced = NarrativeReducer.reduce(state, event)
             let applied = reduced.segments.contains { $0.segmentId == update.segment.segmentId }
             state = reduced
-            if !known, applied {
+            if previous == nil, applied {
                 state.segments = Self.droppingOldestLocalPending(state.segments)
+            }
+            // A new segment is a desktop turn that just opened. A live row that
+            // settles is the turn that just finished. Either one should pull
+            // the message log now, not on the next 10 s poll.
+            if revisionOK, applied {
+                if previous == nil {
+                    refreshConversation = true
+                } else if previous?.isLive == true, !update.segment.isLive {
+                    refreshConversation = true
+                }
             }
         case .snapshot:
             let locals = state.segments.filter(Self.isLocalPending)
             state = NarrativeReducer.reduce(state, event)
             state.segments = Self.restoringUncoveredLocals(locals, into: state.segments)
             state.segments = state.orderedSegments
-        case .answer:
+        case .answer(let answer):
             state = NarrativeReducer.reduce(state, event)
+            if answer.final { refreshConversation = true }
         }
         narrativeStates[sessionId] = state
+        if refreshConversation { bumpSessionLiveRefresh(sessionId) }
         switch event {
         case .update, .snapshot:
             scheduleNarrativePersist(sessionId)

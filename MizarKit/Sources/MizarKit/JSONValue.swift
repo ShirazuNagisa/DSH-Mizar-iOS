@@ -15,9 +15,15 @@
 import Foundation
 
 /// Any JSON value.
-public enum JSONValue: Codable, Sendable, Equatable {
+///
+/// Integers are kept as ``Int64`` rather than ``Double``. A JSON number above
+/// `2^53` (OpenCode's `seq` is `epoch_ms * 1_000_000 + rank`) is not an exact
+/// `Double`, and rounding it makes two records in the same millisecond share
+/// one id. `Bool` is still tried first so `true` is never read as `1`.
+public enum JSONValue: Codable, Sendable {
     case null
     case bool(Bool)
+    case integer(Int64)
     case number(Double)
     case string(String)
     case array([JSONValue])
@@ -29,6 +35,8 @@ public enum JSONValue: Codable, Sendable, Equatable {
             self = .null
         } else if let value = try? container.decode(Bool.self) {
             self = .bool(value)
+        } else if let value = try? container.decode(Int64.self) {
+            self = .integer(value)
         } else if let value = try? container.decode(Double.self) {
             self = .number(value)
         } else if let value = try? container.decode(String.self) {
@@ -50,10 +58,41 @@ public enum JSONValue: Codable, Sendable, Equatable {
         switch self {
         case .null: try container.encodeNil()
         case .bool(let value): try container.encode(value)
+        case .integer(let value): try container.encode(value)
         case .number(let value): try container.encode(value)
         case .string(let value): try container.encode(value)
         case .array(let value): try container.encode(value)
         case .object(let value): try container.encode(value)
+        }
+    }
+}
+
+extension JSONValue: Equatable {
+    /// `.integer(42)` compares equal to `.number(42)`. A value decoded after
+    /// this change and a fixture still written as `.number` are the same JSON
+    /// integer. A fraction, a non-finite number, or an integer `Double` cannot
+    /// hold exactly does not compare equal.
+    public static func == (lhs: JSONValue, rhs: JSONValue) -> Bool {
+        switch (lhs, rhs) {
+        case (.null, .null):
+            return true
+        case (.bool(let left), .bool(let right)):
+            return left == right
+        case (.integer(let left), .integer(let right)):
+            return left == right
+        case (.number(let left), .number(let right)):
+            return left == right
+        case (.integer(let integer), .number(let number)),
+             (.number(let number), .integer(let integer)):
+            return number.isFinite && number.rounded() == number && Int64(exactly: number) == integer
+        case (.string(let left), .string(let right)):
+            return left == right
+        case (.array(let left), .array(let right)):
+            return left == right
+        case (.object(let left), .object(let right)):
+            return left == right
+        default:
+            return false
         }
     }
 }
@@ -68,21 +107,36 @@ extension JSONValue {
     }
 
     /// The value as a number, or `nil` when it is another type.
+    ///
+    /// An integer is widened to `Double`. That loses precision above `2^53`;
+    /// readers of a log position want ``intValue``.
     public var numberValue: Double? {
-        if case .number(let value) = self { return value }
-        return nil
+        switch self {
+        case .integer(let value): Double(value)
+        case .number(let value): value
+        default: nil
+        }
     }
 
     /// The value as an integer, or `nil` when it is not an integral number.
     public var intValue: Int? {
-        guard case .number(let value) = self, value.isFinite else { return nil }
-        let rounded = value.rounded()
-        guard rounded == value else { return nil }
-        // `Int(_:)` traps on a magnitude `Int` cannot hold -- and a record whose
-        // position or turn is `1e300` is malformed, not a position. `nil` here
-        // is the answer every reader of this property already handles, so a
-        // bad record costs one unreadable field rather than the process.
-        return Int(exactly: rounded)
+        switch self {
+        case .integer(let value):
+            // Same overflow policy as the `Double` arm: a magnitude `Int`
+            // cannot hold is an unreadable field, not a trap.
+            return Int(exactly: value)
+        case .number(let value):
+            guard value.isFinite else { return nil }
+            let rounded = value.rounded()
+            guard rounded == value else { return nil }
+            // `Int(_:)` traps on a magnitude `Int` cannot hold -- and a record whose
+            // position or turn is `1e300` is malformed, not a position. `nil` here
+            // is the answer every reader of this property already handles, so a
+            // bad record costs one unreadable field rather than the process.
+            return Int(exactly: rounded)
+        default:
+            return nil
+        }
     }
 
     /// The value as a boolean, or `nil` when it is another type.

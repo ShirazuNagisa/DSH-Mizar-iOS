@@ -168,8 +168,22 @@ public enum SessionMessagesCursor: Sendable, Equatable {
         switch self {
         case .unstated: nil
         case .empty: .null
-        case .after(let seq): .number(Double(seq))
+        case .after(let seq): .integer(Int64(seq))
         }
+    }
+
+    /// The cursor a stored conversation should send on its next read.
+    ///
+    /// A cache whose `deliveredSeq` was stored through `Double` and sits above
+    /// `2^53` is not a position the host can continue from: the rounded
+    /// watermark skips every later record in that millisecond. One full page
+    /// replaces it. Ordinary DSH / Claude / Codex / Grok positions are far
+    /// below the limit and keep their delta.
+    public static func resolving(_ known: CachedConversation?) -> SessionMessagesCursor {
+        if known?.needsSeqPrecisionRepair == true { return .empty }
+        if let held = known?.deliveredSeq { return .after(held) }
+        if known == nil { return .empty }
+        return .unstated
     }
 }
 

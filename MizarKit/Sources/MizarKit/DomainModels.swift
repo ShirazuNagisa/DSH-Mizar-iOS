@@ -412,6 +412,27 @@ public struct SessionRow: Codable, Sendable, Equatable, Identifiable {
 
     public var id: String { sessionId }
 
+    /// The same row with only its running flag changed.
+    public func settingRunning(_ running: Bool) -> SessionRow {
+        SessionRow(
+            sessionId: sessionId,
+            updatedAt: updatedAt,
+            running: running,
+            blank: blank,
+            agentAvailable: agentAvailable,
+            cwd: cwd,
+            parentSessionId: parentSessionId,
+            origin: origin,
+            source: source,
+            title: title,
+            model: model,
+            context: context,
+            turnStartedAt: turnStartedAt,
+            contentRevision: contentRevision,
+            provenance: provenance,
+        )
+    }
+
     public init(
         sessionId: String,
         updatedAt: Double,

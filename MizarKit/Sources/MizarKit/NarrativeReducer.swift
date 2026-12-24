@@ -72,6 +72,148 @@ public enum NarrativeFlow {
         partition(coalesce(items))
     }
 
+    /// One item the turn layout can place without knowing how it is drawn.
+    public struct NarrativeTurnLayoutItem: Sendable, Equatable {
+        public enum Role: Sendable, Equatable {
+            case user
+            case assistant
+            case other
+        }
+
+        public var id: String
+        public var seq: Int?
+        public var role: Role
+
+        public init(id: String, seq: Int?, role: Role) {
+            self.id = id
+            self.seq = seq
+            self.role = role
+        }
+    }
+
+    /// Reading order of one turn: user bubbles, the process row under each, then the answer.
+    public struct NarrativeTurnLayout: Sendable, Equatable {
+        public enum Row: Sendable, Equatable {
+            case item(id: String)
+            case narrative(id: String, segmentIds: [String])
+        }
+
+        public var rows: [Row]
+        /// Every segment that belongs to this turn, including one not yet given its own row.
+        public var ownedSegmentIds: Set<String>
+
+        public init(rows: [Row], ownedSegmentIds: Set<String>) {
+            self.rows = rows
+            self.ownedSegmentIds = ownedSegmentIds
+        }
+    }
+
+    /// Place each process row under the user bubble it belongs to, and never after the answer.
+    ///
+    /// Turn numbers win over log positions. A segment whose turn differs is not
+    /// this turn's, even when a `Double`-rounded `orderSeq` puts its anchor
+    /// inside this turn's window. A segment whose turn matches stays here even
+    /// when the cached `orderSeq` or user `seq` was rounded upward past the
+    /// anchor. Segments that still have no turn number keep the seq window,
+    /// and the first user bubble's lower bound is the lesser of the turn start
+    /// and that bubble's seq so a TurnStart anchor is not left over.
+    ///
+    /// Anything that belongs and was not placed under a bubble is inserted at
+    /// the last user bubble's process slot, which is before that bubble's answer.
+    public static func layoutTurn(
+        turnNumber: Int?,
+        orderSeq: Int?,
+        items: [NarrativeTurnLayoutItem],
+        segments: [TurnNarrativeSegment],
+        nextAnchorSeq: Int?,
+        claimsUnanchoredTail: Bool,
+        turnStartedAt: Date?,
+        isNoticeOnly: Bool,
+    ) -> NarrativeTurnLayout {
+        let userIndexes = items.indices.filter { items[$0].role == .user }
+        let owned = segments.filter { segment in
+            owns(
+                segment,
+                turnNumber: turnNumber,
+                orderSeq: orderSeq,
+                items: items,
+                userIndexes: userIndexes,
+                nextAnchorSeq: nextAnchorSeq,
+                claimsUnanchoredTail: claimsUnanchoredTail,
+                turnStartedAt: turnStartedAt,
+            )
+        }
+        var placed = Set<String>()
+        var rows: [NarrativeTurnLayout.Row] = []
+
+        func take(_ matched: [TurnNarrativeSegment], id: String) {
+            let fresh = matched
+                .filter { placed.insert($0.segmentId).inserted }
+                .sorted(by: TurnNarrativeSegment.readingOrder)
+            guard !fresh.isEmpty else { return }
+            rows.append(.narrative(id: id, segmentIds: fresh.map(\.segmentId)))
+        }
+
+        if userIndexes.isEmpty, !isNoticeOnly {
+            take(owned, id: "narrative-leading")
+        }
+
+        var lastUserSlot: Int?
+        var lastUserId: String?
+        for index in items.indices {
+            let item = items[index]
+            switch item.role {
+            case .user:
+                rows.append(.item(id: item.id))
+                let isFirst = index == userIndexes.first
+                let isLast = index == userIndexes.last
+                let matched = segments.filter { segment in
+                    matchesUser(
+                        segment,
+                        item: item,
+                        isFirst: isFirst,
+                        isLast: isLast,
+                        nextBoundary: nextUserBoundary(after: index, in: items, nextAnchorSeq: nextAnchorSeq),
+                        turnNumber: turnNumber,
+                        orderSeq: orderSeq,
+                        claimsUnanchoredTail: claimsUnanchoredTail,
+                        turnStartedAt: turnStartedAt,
+                    )
+                }
+                take(matched, id: "narrative-\(item.id)")
+                lastUserSlot = rows.count
+                lastUserId = item.id
+            case .assistant, .other:
+                rows.append(.item(id: item.id))
+            }
+        }
+
+        if let lastUserSlot, let lastUserId {
+            let leftovers = owned
+                .filter { !placed.contains($0.segmentId) }
+                .sorted(by: TurnNarrativeSegment.readingOrder)
+            if !leftovers.isEmpty {
+                let ids = leftovers.map(\.segmentId)
+                if lastUserSlot > 0,
+                   case .narrative(let id, var existing) = rows[lastUserSlot - 1],
+                   id == "narrative-\(lastUserId)" {
+                    existing.append(contentsOf: ids)
+                    let ordered = existing.compactMap { segmentId in
+                        segments.first { $0.segmentId == segmentId }
+                    }.sorted(by: TurnNarrativeSegment.readingOrder).map(\.segmentId)
+                    rows[lastUserSlot - 1] = .narrative(id: id, segmentIds: ordered)
+                } else {
+                    rows.insert(.narrative(id: "narrative-\(lastUserId)", segmentIds: ids), at: lastUserSlot)
+                }
+            }
+        }
+
+        return NarrativeTurnLayout(
+            rows: rows,
+            ownedSegmentIds: Set(owned.map(\.segmentId)),
+        )
+    }
+
     /// Segments that belong between this prompt and the next one.
     public static func segments(
         anchorSeq: Int?,
@@ -188,6 +330,85 @@ public enum NarrativeFlow {
         guard segment.segmentId.hasPrefix("local-pending-"), let endedAt else { return false }
         let endedMs = Int64((endedAt.timeIntervalSince1970 * 1000).rounded())
         return segment.startedAt > endedMs
+    }
+
+    private static func sameTurn(_ segment: TurnNarrativeSegment, turnNumber: Int?) -> Bool {
+        guard let segmentTurn = segment.turn, let turnNumber else { return false }
+        return segmentTurn == turnNumber
+    }
+
+    private static func turnMismatch(_ segment: TurnNarrativeSegment, turnNumber: Int?) -> Bool {
+        guard let segmentTurn = segment.turn, let turnNumber else { return false }
+        return segmentTurn != turnNumber
+    }
+
+    private static func nextUserBoundary(
+        after index: Int,
+        in items: [NarrativeTurnLayoutItem],
+        nextAnchorSeq: Int?,
+    ) -> Int? {
+        let rest = items.index(after: index)..<items.endIndex
+        if let next = rest.first(where: { items[$0].role == .user }) {
+            return items[next].seq ?? nextAnchorSeq
+        }
+        return nextAnchorSeq
+    }
+
+    private static func matchesUser(
+        _ segment: TurnNarrativeSegment,
+        item: NarrativeTurnLayoutItem,
+        isFirst: Bool,
+        isLast: Bool,
+        nextBoundary: Int?,
+        turnNumber: Int?,
+        orderSeq: Int?,
+        claimsUnanchoredTail: Bool,
+        turnStartedAt: Date?,
+    ) -> Bool {
+        if turnMismatch(segment, turnNumber: turnNumber) { return false }
+        if segment.anchorSeq == nil {
+            guard isLast, claimsUnanchoredTail else { return false }
+            return claimsUnanchored(segment, forTurn: turnNumber, turnStartedAt: turnStartedAt)
+        }
+        let anchor = segment.anchorSeq!
+        if sameTurn(segment, turnNumber: turnNumber), isFirst {
+            if let nextBoundary, anchor >= nextBoundary { return false }
+            return true
+        }
+        let lower: Int? = if isFirst {
+            [orderSeq, item.seq].compactMap { $0 }.min()
+        } else {
+            item.seq ?? orderSeq
+        }
+        if let lower, anchor < lower { return false }
+        if let nextBoundary, anchor >= nextBoundary { return false }
+        return lower != nil
+    }
+
+    private static func owns(
+        _ segment: TurnNarrativeSegment,
+        turnNumber: Int?,
+        orderSeq: Int?,
+        items: [NarrativeTurnLayoutItem],
+        userIndexes: [Int],
+        nextAnchorSeq: Int?,
+        claimsUnanchoredTail: Bool,
+        turnStartedAt: Date?,
+    ) -> Bool {
+        if turnMismatch(segment, turnNumber: turnNumber) { return false }
+        if segment.anchorSeq == nil {
+            guard claimsUnanchoredTail else { return false }
+            return claimsUnanchored(segment, forTurn: turnNumber, turnStartedAt: turnStartedAt)
+        }
+        if sameTurn(segment, turnNumber: turnNumber) { return true }
+        let anchor = segment.anchorSeq!
+        let lower: Int? = {
+            guard let first = userIndexes.first else { return orderSeq }
+            return [orderSeq, items[first].seq].compactMap { $0 }.min()
+        }()
+        if let lower, anchor < lower { return false }
+        if let nextAnchorSeq, anchor >= nextAnchorSeq { return false }
+        return lower != nil
     }
 
     private static let trivial: Set<NarrativeActionKind> = [

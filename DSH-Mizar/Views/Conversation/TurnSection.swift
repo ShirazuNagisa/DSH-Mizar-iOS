@@ -153,60 +153,59 @@ struct TurnSection: View {
         var kind: Kind
     }
 
-    private var layout: [LayoutRow] {
-        let items = ConversationNoticeFold.fold(
+    private var foldedItems: [ConversationItem] {
+        ConversationNoticeFold.fold(
             ConversationNoticeFold.retiringCompacting(
                 turn.orderedItems,
                 becauseLaterSettled: retireCompacting,
             ),
         )
-        let userIndexes = items.indices.filter { isUser(items[$0]) }
-        let lastUser = userIndexes.last
-        var rendered = Set<String>()
+    }
+
+    private func layoutPlan(for items: [ConversationItem]) -> NarrativeFlow.NarrativeTurnLayout {
+        NarrativeFlow.layoutTurn(
+            turnNumber: turn.turn,
+            orderSeq: turn.orderSeq,
+            items: items.map { item in
+                NarrativeFlow.NarrativeTurnLayoutItem(
+                    id: item.id,
+                    seq: item.seq,
+                    role: isUser(item) ? .user : (isAssistant(item) ? .assistant : .other),
+                )
+            },
+            segments: narrative.segments,
+            nextAnchorSeq: nextAnchorSeq,
+            claimsUnanchoredTail: claimsUnanchoredTail,
+            turnStartedAt: turn.startedAt,
+            isNoticeOnly: isNoticeOnly,
+        )
+    }
+
+    private var layout: [LayoutRow] {
+        let items = foldedItems
+        let plan = layoutPlan(for: items)
+        let byId = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var rows: [LayoutRow] = []
-
-        if userIndexes.isEmpty, !isNoticeOnly {
-            let leading = segments(
-                from: turn.orderSeq,
-                until: nextAnchorSeq,
-                claimTail: claimsUnanchoredTail,
-            )
-            if !leading.isEmpty {
-                rendered.formUnion(leading.map(\.segmentId))
-                rows.append(LayoutRow(id: "narrative-leading", kind: .narrative(leading)))
-            }
-        }
-
-        for index in items.indices {
-            let item = items[index]
-            if isUser(item) {
-                rows.append(LayoutRow(id: item.id, kind: .item(item, assistant: false)))
-                let matched = segments(
-                    from: item.seq ?? turn.orderSeq,
-                    until: nextBoundary(after: index, in: items),
-                    claimTail: claimsUnanchoredTail && index == lastUser,
-                ).filter { !rendered.contains($0.segmentId) }
-                if !matched.isEmpty {
-                    rendered.formUnion(matched.map(\.segmentId))
-                    rows.append(LayoutRow(id: "narrative-\(item.id)", kind: .narrative(matched)))
+        for row in plan.rows {
+            switch row {
+            case .item(let id):
+                guard let item = byId[id] else { continue }
+                if isAssistant(item) {
+                    // Every segment of this turn counts, including one that the
+                    // seq window missed and the layout put back under the prompt.
+                    if showsHistoryAnswer(rendered: plan.ownedSegmentIds) {
+                        rows.append(LayoutRow(id: item.id, kind: .item(item, assistant: true)))
+                    }
+                } else {
+                    rows.append(LayoutRow(id: item.id, kind: .item(item, assistant: false)))
                 }
-            } else if isAssistant(item) {
-                if showsHistoryAnswer(rendered: rendered) {
-                    rows.append(LayoutRow(id: item.id, kind: .item(item, assistant: true)))
+            case .narrative(let id, let segmentIds):
+                let drawn = segmentIds.compactMap { segmentId in
+                    narrative.segments.first { $0.segmentId == segmentId }
                 }
-            } else {
-                rows.append(LayoutRow(id: item.id, kind: .item(item, assistant: false)))
-            }
-        }
-
-        if !userIndexes.isEmpty {
-            let leftovers = segments(
-                from: turn.orderSeq,
-                until: nextAnchorSeq,
-                claimTail: claimsUnanchoredTail,
-            ).filter { !rendered.contains($0.segmentId) }
-            if !leftovers.isEmpty {
-                rows.append(LayoutRow(id: "narrative-rest", kind: .narrative(leftovers)))
+                if !drawn.isEmpty {
+                    rows.append(LayoutRow(id: id, kind: .narrative(drawn)))
+                }
             }
         }
         _ = stashProcess
@@ -219,41 +218,6 @@ struct TurnSection: View {
             answers: answersHidingTruncatedPrefixes(in: segments),
             offline: offline,
             onTapDelegation: onTapDelegation,
-        )
-    }
-
-    /// The log position of the next user message, or the next turn.
-    private func nextBoundary(after index: Int, in items: [ConversationItem]) -> Int? {
-        let rest = items.index(after: index)..<items.endIndex
-        if let next = rest.first(where: { isUser(items[$0]) }) {
-            return items[next].seq ?? nextAnchorSeq
-        }
-        return nextAnchorSeq
-    }
-
-    /// Segments whose anchor sits in `[anchor, next)`.
-    private func segments(from anchor: Int?, until next: Int?, claimTail: Bool) -> [TurnNarrativeSegment] {
-        guard let anchor else {
-            guard claimTail, next == nil else { return [] }
-            return narrative.segments
-                .filter { $0.anchorSeq == nil && claimsThisTurn($0) }
-                .sorted(by: TurnNarrativeSegment.readingOrder)
-        }
-        var matched = NarrativeFlow.segments(anchorSeq: anchor, nextAnchorSeq: next, in: narrative.segments)
-        matched.removeAll { segment in
-            guard segment.anchorSeq == nil else { return false }
-            guard claimTail else { return true }
-            return !claimsThisTurn(segment)
-        }
-        return matched
-    }
-
-    /// An unanchored row belongs here only when it is this turn's own tail, not an older turn's leftover.
-    private func claimsThisTurn(_ segment: TurnNarrativeSegment) -> Bool {
-        NarrativeFlow.claimsUnanchored(
-            segment,
-            forTurn: turn.turn,
-            turnStartedAt: turn.startedAt,
         )
     }
 
@@ -298,7 +262,8 @@ struct TurnSection: View {
 
     /// Segments that this turn draws, including an unanchored tail it is allowed to claim.
     private var turnOwnedSegments: [TurnNarrativeSegment] {
-        segments(from: turn.orderSeq, until: nextAnchorSeq, claimTail: claimsUnanchoredTail)
+        let ids = layoutPlan(for: foldedItems).ownedSegmentIds
+        return narrative.segments.filter { ids.contains($0.segmentId) }
     }
 
     /// The turn has finished and none of its process rows are still live.
