@@ -234,7 +234,10 @@ extension LiveActivityRoutingTests {
             MizarConnection(configuration: configuration, makeTransport: { configuration.baseURL == nil ? blocked as any WebSocketTransport : relay as any WebSocketTransport })
         }
         #expect(connection != nil)
-        #expect(start.duration(to: clock.now) < .seconds(1))
+        // LAN still gets a 400 ms head start, then the relay handshake runs.
+        // A loaded GitHub macOS runner spent 1.023 s here; 3 s stays well
+        // below the 6 s connect deadline that a blocked LAN would hit.
+        #expect(start.duration(to: clock.now) < .seconds(3))
         #expect(await blocked.closed)
         #expect(!(await relay.sent).contains { $0.contains("state.subscribe") })
         await connection?.disconnect()
